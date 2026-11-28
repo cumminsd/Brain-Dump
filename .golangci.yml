@@ -1,0 +1,11 @@
+version: "2"
+run:
+  tests: true
+linters:
+  default: standard
+  enable:
+    - errcheck
+    - govet
+    - ineffassign
+    - staticcheck
+    - unused

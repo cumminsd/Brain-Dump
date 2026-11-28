@@ -1,0 +1,13 @@
+[Desktop Entry]
+Version=1.0
+Name=Brain Dump
+Comment=A braindump application
+# The Exec line includes %u to pass the URL to the application
+Exec=/usr/local/bin/braindump %u
+Terminal=false
+Type=Application
+Icon=braindump
+Categories=Utility;
+StartupWMClass=braindump
+
+ 

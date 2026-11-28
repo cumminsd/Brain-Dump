@@ -1,0 +1,10 @@
+.task
+.wails
+bin
+dist
+coverage.out
+frontend/dist
+frontend/node_modules
+frontend/coverage
+*.tsbuildinfo
+build/linux/*.desktop

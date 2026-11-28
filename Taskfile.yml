@@ -1,0 +1,104 @@
+version: '3'
+
+vars:
+  APP_NAME: "braindump"
+  BIN_DIR: "bin"
+  PACKAGE_MANAGER: '{{.PACKAGE_MANAGER | default "npm"}}'
+  VITE_PORT: '{{.WAILS_VITE_PORT | default 9245}}'
+  GOOS: '{{.GOOS | default OS}}'
+
+includes:
+  common: ./build/Taskfile.yml
+  windows: ./build/windows/Taskfile.yml
+  darwin: ./build/darwin/Taskfile.yml
+  linux: ./build/linux/Taskfile.yml
+  ios: ./build/ios/Taskfile.yml
+  android: ./build/android/Taskfile.yml
+
+tasks:
+  default:
+    desc: Show all available tasks with descriptions
+    silent: true
+    cmds:
+      - task --list
+
+  test:
+    desc: Run the full test suite (unit, integration, regression, performance, load, and frontend)
+    cmds:
+      - task: test:unit
+      - task: test:integration
+      - task: test:regression
+      - task: test:perf
+      - task: test:load
+      - task: test:frontend
+
+  test:unit:
+    desc: Run Go unit tests with race detector
+    cmds:
+      - go test -race ./internal/...
+
+  test:integration:
+    desc: Run Go integration test suite
+    cmds:
+      - go test -race -tags=integration ./tests/integration/...
+
+  test:regression:
+    desc: Run Go regression test suite against golden edge cases
+    cmds:
+      - go test -race -tags=regression ./tests/regression/...
+
+  test:perf:
+    desc: Run Go performance benchmarks and latency assertions
+    cmds:
+      - go test -tags=perf -bench=. -benchmem ./tests/perf/...
+
+  test:load:
+    desc: Run Go concurrency and high-volume load test suite
+    cmds:
+      - go test -race -tags=load ./tests/load/...
+
+  test:frontend:
+    desc: Run frontend unit and component tests via Vitest
+    deps:
+      - task: common:install:frontend:deps
+    dir: frontend
+    cmds:
+      - npm run test
+
+  lint:
+    desc: Run Go and TypeScript/React linters, format checks, and typecheckers
+    deps:
+      - task: common:install:frontend:deps
+    cmds:
+      - test -z "$(gofmt -l main.go cmd internal tests)"
+      - go vet ./...
+      - go vet -tags=integration ./tests/integration/...
+      - go vet -tags=regression ./tests/regression/...
+      - go vet -tags=perf ./tests/perf/...
+      - go vet -tags=load ./tests/load/...
+      - cd frontend && npm run lint && npm run typecheck
+
+  build:
+    desc: Build production Brain Dump desktop binary for target OS
+    cmds:
+      - task: "{{.GOOS}}:build"
+
+  package:
+    desc: Package production installer/bundle for target OS
+    cmds:
+      - task: "{{.GOOS}}:package"
+
+  run:
+    desc: Run compiled Brain Dump binary
+    cmds:
+      - task: "{{.GOOS}}:run"
+
+  dev:
+    desc: Launch Wails v3 live-reload development mode
+    cmds:
+      - wails3 dev -config ./build/config.yml -port {{.VITE_PORT}}
+
+  migrate:dry-run:
+    desc: Preview Obsidian vault migration without modifying files (Phase 4 CLI)
+    cmds:
+      - go run ./cmd/migrate --dry-run {{.CLI_ARGS}}

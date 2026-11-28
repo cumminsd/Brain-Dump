@@ -1,0 +1,192 @@
+package localfs
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/darin/braindump/internal/ports"
+)
+
+// SandboxedMindFS confines all filesystem operations inside a single Mind root
+// and writes files via temp-file + fsync + atomic rename.
+type SandboxedMindFS struct {
+	rootDir string
+	tmpDir  string
+}
+
+// NewSandboxedMindFS initializes a confined MindFS rooted at mindRootDir.
+func NewSandboxedMindFS(mindRootDir string) (ports.MindFS, error) {
+	if strings.TrimSpace(mindRootDir) == "" {
+		return nil, errors.New("mindRootDir must not be empty")
+	}
+	absRoot, err := filepath.Abs(mindRootDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Mind root: %w", err)
+	}
+	tmpDir := filepath.Join(absRoot, ".braindump", "tmp")
+	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
+		return nil, fmt.Errorf("create Mind staging dir: %w", err)
+	}
+	return &SandboxedMindFS{
+		rootDir: absRoot,
+		tmpDir:  tmpDir,
+	}, nil
+}
+
+func (m *SandboxedMindFS) resolveTarget(relPath string, scope ports.WriteScope, isMutating bool) (string, string, error) {
+	cleanRel, err := ports.NormalizeMindPath(relPath, scope, isMutating)
+	if err != nil {
+		return "", "", err
+	}
+	absTarget := filepath.Join(m.rootDir, filepath.FromSlash(cleanRel))
+	relCheck, err := filepath.Rel(m.rootDir, absTarget)
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return "", "", ports.ErrPathOutsideMind
+	}
+	return cleanRel, absTarget, nil
+}
+
+func (m *SandboxedMindFS) ReadFile(_ context.Context, relPath string) ([]byte, error) {
+	_, absTarget, err := m.resolveTarget(relPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(absTarget)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ports.ErrFileNotFound
+		}
+		return nil, err
+	}
+	return data, nil
+}
+
+func (m *SandboxedMindFS) WriteFileAtomic(_ context.Context, relPath string, data []byte, scope ports.WriteScope) error {
+	_, absTarget, err := m.resolveTarget(relPath, scope, true)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(absTarget), 0o750); err != nil {
+		return fmt.Errorf("mkdir parent: %w", err)
+	}
+	if err := os.MkdirAll(m.tmpDir, 0o750); err != nil {
+		return fmt.Errorf("mkdir tmp: %w", err)
+	}
+
+	var randBuf [16]byte
+	if _, err := rand.Read(randBuf[:]); err != nil {
+		return fmt.Errorf("generate staging name: %w", err)
+	}
+	tmpPath := filepath.Join(m.tmpDir, hex.EncodeToString(randBuf[:])+".tmp")
+
+	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o640)
+	if err != nil {
+		return fmt.Errorf("open staging file: %w", err)
+	}
+
+	cleanup := func() {
+		_ = os.Remove(tmpPath)
+	}
+
+	if _, err := f.Write(data); err != nil {
+		_ = f.Close()
+		cleanup()
+		return fmt.Errorf("write staging file: %w", err)
+	}
+	if err := f.Sync(); err != nil {
+		_ = f.Close()
+		cleanup()
+		return fmt.Errorf("fsync staging file: %w", err)
+	}
+	if err := f.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("close staging file: %w", err)
+	}
+	if err := os.Rename(tmpPath, absTarget); err != nil {
+		cleanup()
+		return fmt.Errorf("atomic rename: %w", err)
+	}
+	return nil
+}
+
+func (m *SandboxedMindFS) Rename(_ context.Context, oldRelPath, newRelPath string, scope ports.WriteScope) error {
+	_, absOld, err := m.resolveTarget(oldRelPath, scope, true)
+	if err != nil {
+		return err
+	}
+	_, absNew, err := m.resolveTarget(newRelPath, scope, true)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(filepath.Dir(absNew), 0o750); err != nil {
+		return err
+	}
+	if err := os.Rename(absOld, absNew); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ports.ErrFileNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func (m *SandboxedMindFS) Remove(_ context.Context, relPath string, scope ports.WriteScope) error {
+	_, absTarget, err := m.resolveTarget(relPath, scope, true)
+	if err != nil {
+		return err
+	}
+	if err := os.Remove(absTarget); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ports.ErrFileNotFound
+		}
+		return err
+	}
+	return nil
+}
+
+func (m *SandboxedMindFS) ListFiles(_ context.Context) ([]ports.FileEntry, error) {
+	var entries []ports.FileEntry
+	err := filepath.WalkDir(m.rootDir, func(absPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if absPath == m.rootDir {
+			return nil
+		}
+		rel, err := filepath.Rel(m.rootDir, absPath)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+		if slashRel == ".braindump" || strings.HasPrefix(slashRel, ".braindump/") {
+			if d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		if d.IsDir() {
+			return nil
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		entries = append(entries, ports.FileEntry{
+			RelPath:   slashRel,
+			SizeBytes: info.Size(),
+			ModTime:   info.ModTime(),
+		})
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return entries, nil
+}

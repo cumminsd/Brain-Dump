@@ -1,0 +1,113 @@
+package ports
+
+import (
+	"context"
+	"errors"
+	"net/url"
+	"path"
+	"strings"
+	"time"
+)
+
+var (
+	// ErrPathOutsideMind indicates an attempted path traversal escaping the Mind root.
+	ErrPathOutsideMind = errors.New("path escapes Mind root boundary")
+	// ErrProtectedEventsDir indicates an unauthorized write/move into or out of events/.
+	ErrProtectedEventsDir = errors.New("events/ directory is a protected lockbox")
+	// ErrFileNotFound indicates a requested file does not exist inside the Mind.
+	ErrFileNotFound = errors.New("file not found")
+	// ErrSecretNotFound indicates a required credential or key is missing in SecretStore.
+	ErrSecretNotFound = errors.New("required secret not found")
+	// ErrDisallowedURLScheme indicates an external URL did not use http or https.
+	ErrDisallowedURLScheme = errors.New("external URL must use http or https scheme")
+)
+
+// WriteScope identifies which subsystem is mutating a Mind path.
+type WriteScope int
+
+const (
+	WriteScopeUser WriteScope = iota
+	WriteScopeEventEngine
+	WriteScopeSystem
+)
+
+// NormalizeMindPath validates that a relative path stays strictly inside the Mind root
+// and enforces the guarded events/ lockbox invariant on mutations.
+func NormalizeMindPath(rel string, scope WriteScope, isMutating bool) (string, error) {
+	trimmed := strings.TrimSpace(rel)
+	if trimmed == "" {
+		return "", ErrPathOutsideMind
+	}
+	normalizedSlashes := strings.ReplaceAll(trimmed, "\\", "/")
+	if strings.HasPrefix(normalizedSlashes, "/") {
+		return "", ErrPathOutsideMind
+	}
+
+	cleaned := path.Clean(normalizedSlashes)
+	if cleaned == "." || cleaned == ".." || strings.HasPrefix(cleaned, "../") {
+		return "", ErrPathOutsideMind
+	}
+
+	if isMutating && (cleaned == "events" || strings.HasPrefix(cleaned, "events/")) {
+		if scope != WriteScopeEventEngine && scope != WriteScopeSystem {
+			return "", ErrProtectedEventsDir
+		}
+	}
+
+	return cleaned, nil
+}
+
+// ValidateExternalURL enforces the http/https scheme invariant for external links.
+func ValidateExternalURL(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" {
+		return ErrDisallowedURLScheme
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return ErrDisallowedURLScheme
+	}
+	return nil
+}
+
+// Clock provides deterministic current time access.
+type Clock interface {
+	Now() time.Time
+}
+
+// FileEntry summarizes a file inside a Mind.
+type FileEntry struct {
+	RelPath   string
+	SizeBytes int64
+	ModTime   time.Time
+}
+
+// MindFS defines confined, atomic filesystem operations within a single Mind root.
+type MindFS interface {
+	ReadFile(ctx context.Context, relPath string) ([]byte, error)
+	WriteFileAtomic(ctx context.Context, relPath string, data []byte, scope WriteScope) error
+	Rename(ctx context.Context, oldRelPath, newRelPath string, scope WriteScope) error
+	Remove(ctx context.Context, relPath string, scope WriteScope) error
+	ListFiles(ctx context.Context) ([]FileEntry, error)
+}
+
+// MindFSFactory creates a confined MindFS rooted at mindRootDir.
+type MindFSFactory func(mindRootDir string) (MindFS, error)
+
+// SecretStore manages sensitive credentials and encryption keys outside plain config files.
+type SecretStore interface {
+	GetSecret(ctx context.Context, key string) (string, error)
+	SetSecret(ctx context.Context, key, value string) error
+	DeleteSecret(ctx context.Context, key string) error
+}
+
+// WindowEventBus broadcasts real-time events across panes and windows.
+type WindowEventBus interface {
+	Emit(topic string, payload any)
+	Subscribe(topic string, handler func(payload any)) (unsubscribe func())
+}
+
+// BrowserOpener opens validated http/https URLs in the OS default browser.
+type BrowserOpener interface {
+	OpenURL(ctx context.Context, rawURL string) error
+}
