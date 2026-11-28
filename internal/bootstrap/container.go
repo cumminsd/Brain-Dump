@@ -7,18 +7,25 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/refactor"
+	"github.com/darin/braindump/internal/session"
 )
 
 const AppVersion = "0.1.0"
 
 // Dependencies groups all explicit external ports injected into the composition root.
 type Dependencies struct {
-	Clock         ports.Clock
-	SecretStore   ports.SecretStore
-	EventBus      ports.WindowEventBus
-	BrowserOpener ports.BrowserOpener
-	MindFSFactory ports.MindFSFactory
+	Clock              ports.Clock
+	SecretStore        ports.SecretStore
+	EventBus           ports.WindowEventBus
+	BrowserOpener      ports.BrowserOpener
+	MindFSFactory      ports.MindFSFactory
+	MindScaffolder     mind.DirScaffolder
+	MindRegistry       mind.RegistryStore
+	GlobalSessionStore session.GlobalSessionStore
+	WindowDriver       session.NativeWindowDriver
 }
 
 func (d Dependencies) validate() error {
@@ -36,6 +43,18 @@ func (d Dependencies) validate() error {
 	}
 	if d.MindFSFactory == nil {
 		return errors.New("MindFSFactory dependency is required")
+	}
+	if d.MindScaffolder == nil {
+		return errors.New("MindScaffolder dependency is required")
+	}
+	if d.MindRegistry == nil {
+		return errors.New("MindRegistry dependency is required")
+	}
+	if d.GlobalSessionStore == nil {
+		return errors.New("GlobalSessionStore dependency is required")
+	}
+	if d.WindowDriver == nil {
+		return errors.New("WindowDriver dependency is required")
 	}
 	return nil
 }
@@ -68,13 +87,17 @@ func (s *SystemService) HealthStatus() HealthReport {
 
 // Container holds the validated, wired core services for Brain Dump.
 type Container struct {
-	Config        config.AppConfig
-	Clock         ports.Clock
-	SecretStore   ports.SecretStore
-	EventBus      ports.WindowEventBus
-	BrowserOpener ports.BrowserOpener
-	MindFSFactory ports.MindFSFactory
-	SystemService *SystemService
+	Config            config.AppConfig
+	Clock             ports.Clock
+	SecretStore       ports.SecretStore
+	EventBus          ports.WindowEventBus
+	BrowserOpener     ports.BrowserOpener
+	MindFSFactory     ports.MindFSFactory
+	SystemService     *SystemService
+	MindService       *mind.Service
+	RefactorService   *refactor.Service
+	SessionManager    *session.SessionManager
+	WindowCoordinator *session.WindowCoordinator
 }
 
 // BuildContainer validates required configuration and secrets up front and wires core services.
@@ -92,13 +115,54 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		}
 	}
 
-	return &Container{
-		Config:        cfg,
-		Clock:         deps.Clock,
-		SecretStore:   deps.SecretStore,
-		EventBus:      deps.EventBus,
-		BrowserOpener: deps.BrowserOpener,
+	mindSvc, err := mind.NewService(mind.Dependencies{
+		Clock:           deps.Clock,
+		EventBus:        deps.EventBus,
+		SecretStore:     deps.SecretStore,
+		MindFSFactory:   deps.MindFSFactory,
+		Scaffolder:      deps.MindScaffolder,
+		Registry:        deps.MindRegistry,
+		DefaultMindsDir: cfg.DefaultMindsDir,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("wire MindService: %w", err)
+	}
+
+	refactorSvc, err := refactor.NewService(deps.EventBus)
+	if err != nil {
+		return nil, fmt.Errorf("wire RefactorService: %w", err)
+	}
+
+	sessionMgr, err := session.NewSessionManager(session.ManagerConfig{
+		GlobalStore:   deps.GlobalSessionStore,
 		MindFSFactory: deps.MindFSFactory,
-		SystemService: NewSystemService(deps.Clock),
+		Clock:         deps.Clock,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("wire SessionManager: %w", err)
+	}
+
+	winCoord, err := session.NewWindowCoordinator(session.CoordinatorConfig{
+		SessionManager: sessionMgr,
+		Driver:         deps.WindowDriver,
+		EventBus:       deps.EventBus,
+		Clock:          deps.Clock,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("wire WindowCoordinator: %w", err)
+	}
+
+	return &Container{
+		Config:            cfg,
+		Clock:             deps.Clock,
+		SecretStore:       deps.SecretStore,
+		EventBus:          deps.EventBus,
+		BrowserOpener:     deps.BrowserOpener,
+		MindFSFactory:     deps.MindFSFactory,
+		SystemService:     NewSystemService(deps.Clock),
+		MindService:       mindSvc,
+		RefactorService:   refactorSvc,
+		SessionManager:    sessionMgr,
+		WindowCoordinator: winCoord,
 	}, nil
 }

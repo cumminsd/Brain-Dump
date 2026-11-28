@@ -1,0 +1,694 @@
+package mind
+
+import (
+	"bytes"
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/darin/braindump/internal/ports"
+)
+
+const (
+	CurrentFormatVersion = 1
+	ManifestRelPath      = ".braindump/mind.json"
+
+	TopicMindCreated  = "mind.created"
+	TopicMindOpened   = "mind.opened"
+	TopicMindSwitched = "mind.switched"
+)
+
+var (
+	ErrMindAlreadyExists  = errors.New("mind already initialized at target directory")
+	ErrMindNotInitialized = errors.New("directory is not an initialized Mind (.braindump/mind.json missing)")
+	ErrInvalidManifest    = errors.New("invalid Mind manifest")
+	ErrMindNotFound       = errors.New("requested Mind not found in registry")
+)
+
+var canonicalMindDirs = []string{
+	"events",
+	"templates",
+	"assets/images",
+	"assets/pdfs",
+	"assets/word",
+	"assets/excel",
+	"assets/powerpoint",
+	"assets/audio",
+	"assets/other",
+	".braindump/wal",
+	".braindump/history",
+	".braindump/tmp",
+	".braindump/cache/bookmarks",
+	".braindump/trash/notes",
+	".braindump/trash/events",
+	".braindump/trash/assets",
+}
+
+// CanonicalMindDirs returns the canonical directory structure scaffolded inside every Mind.
+func CanonicalMindDirs() []string {
+	cp := make([]string, len(canonicalMindDirs))
+	copy(cp, canonicalMindDirs)
+	return cp
+}
+
+// ValidationError describes a fail-fast Mind configuration or manifest violation.
+type ValidationError struct {
+	Field  string
+	Reason string
+}
+
+func (e *ValidationError) Error() string {
+	return fmt.Sprintf("mind validation error [%s]: %s", e.Field, e.Reason)
+}
+
+func (e *ValidationError) Unwrap() error {
+	return ErrInvalidManifest
+}
+
+type PropertyType string
+
+const (
+	PropertySelect      PropertyType = "select"
+	PropertyMultiSelect PropertyType = "multi-select"
+	PropertyDate        PropertyType = "date"
+	PropertyText        PropertyType = "text"
+)
+
+type PropertyOption struct {
+	Value string `json:"value"`
+	Color string `json:"color,omitempty"`
+}
+
+type TodoPropertyDef struct {
+	Key     string           `json:"key"`
+	Type    PropertyType     `json:"type"`
+	Options []PropertyOption `json:"options,omitempty"`
+}
+
+type SyncProvider string
+
+const (
+	SyncProviderS3    SyncProvider = "s3"
+	SyncProviderGCS   SyncProvider = "gcs"
+	SyncProviderAzure SyncProvider = "azure"
+	SyncProviderGit   SyncProvider = "git"
+)
+
+type SyncConfig struct {
+	Enabled     bool         `json:"enabled"`
+	Provider    SyncProvider `json:"provider,omitempty"`
+	Target      string       `json:"target,omitempty"`
+	E2EEEnabled bool         `json:"e2eeEnabled,omitempty"`
+	E2EEKeyID   string       `json:"e2eeKeyId,omitempty"`
+}
+
+// Manifest represents the persisted .braindump/mind.json metadata file.
+type Manifest struct {
+	MindID         string            `json:"mindId"`
+	Name           string            `json:"name"`
+	FormatVersion  int               `json:"formatVersion"`
+	CreatedAt      string            `json:"createdAt,omitempty"`
+	TodoProperties []TodoPropertyDef `json:"todoProperties,omitempty"`
+	Sync           *SyncConfig       `json:"sync,omitempty"`
+}
+
+// Validate enforces fail-fast schema invariants without silent defaults or fallbacks.
+func (m Manifest) Validate() error {
+	if strings.TrimSpace(m.MindID) == "" {
+		return &ValidationError{Field: "mindId", Reason: "required field is empty"}
+	}
+	if strings.TrimSpace(m.Name) == "" {
+		return &ValidationError{Field: "name", Reason: "required field is empty"}
+	}
+	if m.FormatVersion != CurrentFormatVersion {
+		return &ValidationError{
+			Field:  "formatVersion",
+			Reason: fmt.Sprintf("unsupported formatVersion %d (expected %d)", m.FormatVersion, CurrentFormatVersion),
+		}
+	}
+
+	seenKeys := make(map[string]bool, len(m.TodoProperties))
+	for i, prop := range m.TodoProperties {
+		key := strings.TrimSpace(prop.Key)
+		if key == "" {
+			return &ValidationError{
+				Field:  fmt.Sprintf("todoProperties[%d].key", i),
+				Reason: "property key must not be empty",
+			}
+		}
+		lowerKey := strings.ToLower(key)
+		if seenKeys[lowerKey] {
+			return &ValidationError{
+				Field:  fmt.Sprintf("todoProperties[%d].key", i),
+				Reason: fmt.Sprintf("duplicate property key %q", key),
+			}
+		}
+		seenKeys[lowerKey] = true
+
+		switch prop.Type {
+		case PropertySelect, PropertyMultiSelect, PropertyDate, PropertyText:
+		default:
+			return &ValidationError{
+				Field:  fmt.Sprintf("todoProperties[%d].type", i),
+				Reason: fmt.Sprintf("unsupported property type %q", prop.Type),
+			}
+		}
+
+		for j, opt := range prop.Options {
+			if strings.TrimSpace(opt.Value) == "" {
+				return &ValidationError{
+					Field:  fmt.Sprintf("todoProperties[%d].options[%d].value", i, j),
+					Reason: "option value must not be empty",
+				}
+			}
+		}
+	}
+
+	if m.Sync != nil {
+		if m.Sync.Enabled {
+			switch m.Sync.Provider {
+			case SyncProviderS3, SyncProviderGCS, SyncProviderAzure, SyncProviderGit:
+			default:
+				return &ValidationError{
+					Field:  "sync.provider",
+					Reason: fmt.Sprintf("unsupported or missing sync provider %q", m.Sync.Provider),
+				}
+			}
+			if strings.TrimSpace(m.Sync.Target) == "" {
+				return &ValidationError{
+					Field:  "sync.target",
+					Reason: "required when sync is enabled",
+				}
+			}
+		}
+		if m.Sync.E2EEEnabled && strings.TrimSpace(m.Sync.E2EEKeyID) == "" {
+			return &ValidationError{
+				Field:  "sync.e2eeKeyId",
+				Reason: "required when E2EE is enabled",
+			}
+		}
+	}
+
+	return nil
+}
+
+func decodeManifestStrict(raw []byte) (Manifest, error) {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+
+	var m Manifest
+	if err := dec.Decode(&m); err != nil {
+		return Manifest{}, &ValidationError{Field: "mind.json", Reason: err.Error()}
+	}
+	if err := dec.Decode(&struct{}{}); err != io.EOF {
+		return Manifest{}, &ValidationError{Field: "mind.json", Reason: "unexpected trailing JSON content"}
+	}
+	if err := m.Validate(); err != nil {
+		return Manifest{}, err
+	}
+	return m, nil
+}
+
+type Mind struct {
+	Manifest Manifest
+	RootDir  string
+	FS       ports.MindFS
+}
+
+type MindSummary struct {
+	MindID  string `json:"mindId"`
+	Name    string `json:"name"`
+	RootDir string `json:"rootDir"`
+	Active  bool   `json:"active"`
+}
+
+type MindLifecycleEvent struct {
+	PreviousMindID string `json:"previousMindId,omitempty"`
+	MindID         string `json:"mindId"`
+	Name           string `json:"name"`
+	RootDir        string `json:"rootDir"`
+	OccurredAt     string `json:"occurredAt"`
+}
+
+type CreateMindRequest struct {
+	RootDir        string
+	MindID         string
+	Name           string
+	TodoProperties []TodoPropertyDef
+	Sync           *SyncConfig
+}
+
+type RegistryEntry struct {
+	MindID  string `json:"mindId"`
+	Name    string `json:"name"`
+	RootDir string `json:"rootDir"`
+}
+
+type RegistrySnapshot struct {
+	ActiveRootDir string          `json:"activeRootDir,omitempty"`
+	Minds         []RegistryEntry `json:"minds,omitempty"`
+}
+
+// DirScaffolder abstracts Mind directory creation and discovery for pure DI testing.
+type DirScaffolder interface {
+	EnsureDirs(rootDir string, relDirs []string) error
+	ListSubdirs(parentDir string) ([]string, error)
+}
+
+// RegistryStore persists known Mind locations and the active Mind pointer.
+type RegistryStore interface {
+	Load(ctx context.Context) (RegistrySnapshot, error)
+	Save(ctx context.Context, snap RegistrySnapshot) error
+}
+
+type Dependencies struct {
+	Clock           ports.Clock
+	EventBus        ports.WindowEventBus
+	SecretStore     ports.SecretStore
+	MindFSFactory   ports.MindFSFactory
+	Scaffolder      DirScaffolder
+	Registry        RegistryStore
+	DefaultMindsDir string
+}
+
+func (d Dependencies) validate() error {
+	if d.Clock == nil {
+		return errors.New("Clock dependency is required")
+	}
+	if d.EventBus == nil {
+		return errors.New("EventBus dependency is required")
+	}
+	if d.SecretStore == nil {
+		return errors.New("SecretStore dependency is required")
+	}
+	if d.MindFSFactory == nil {
+		return errors.New("MindFSFactory dependency is required")
+	}
+	if d.Scaffolder == nil {
+		return errors.New("Scaffolder dependency is required")
+	}
+	if d.Registry == nil {
+		return errors.New("Registry dependency is required")
+	}
+	if strings.TrimSpace(d.DefaultMindsDir) == "" {
+		return errors.New("DefaultMindsDir must not be empty")
+	}
+	return nil
+}
+
+// Service manages Mind initialization, validation, discovery, and active switching.
+type Service struct {
+	deps   Dependencies
+	mu     sync.RWMutex
+	active *Mind
+}
+
+func NewService(deps Dependencies) (*Service, error) {
+	if err := deps.validate(); err != nil {
+		return nil, fmt.Errorf("invalid Mind service dependencies: %w", err)
+	}
+	return &Service{deps: deps}, nil
+}
+
+func cleanRootDir(rootDir string) (string, error) {
+	trimmed := strings.TrimSpace(rootDir)
+	if trimmed == "" {
+		return "", &ValidationError{Field: "rootDir", Reason: "Mind root directory must not be empty"}
+	}
+	return filepath.Clean(trimmed), nil
+}
+
+func generateMindID() (string, error) {
+	var b [8]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", fmt.Errorf("generate mindId: %w", err)
+	}
+	return "mind_" + hex.EncodeToString(b[:]), nil
+}
+
+func (s *Service) verifySecrets(ctx context.Context, m Manifest) error {
+	if m.Sync != nil && m.Sync.E2EEEnabled {
+		if _, err := s.deps.SecretStore.GetSecret(ctx, m.Sync.E2EEKeyID); err != nil {
+			return fmt.Errorf("verify Mind E2EE key %q: %w", m.Sync.E2EEKeyID, err)
+		}
+	}
+	return nil
+}
+
+func (s *Service) upsertRegistry(ctx context.Context, entry RegistryEntry, setActive bool) error {
+	snap, err := s.deps.Registry.Load(ctx)
+	if err != nil {
+		return err
+	}
+	updated := false
+	for i := range snap.Minds {
+		if snap.Minds[i].RootDir == entry.RootDir || snap.Minds[i].MindID == entry.MindID {
+			snap.Minds[i] = entry
+			updated = true
+			break
+		}
+	}
+	if !updated {
+		snap.Minds = append(snap.Minds, entry)
+	}
+	if setActive {
+		snap.ActiveRootDir = entry.RootDir
+	}
+	return s.deps.Registry.Save(ctx, snap)
+}
+
+func (s *Service) CreateMind(ctx context.Context, req CreateMindRequest) (*Mind, error) {
+	rootDir, err := cleanRootDir(req.RootDir)
+	if err != nil {
+		return nil, err
+	}
+
+	mindFS, err := s.deps.MindFSFactory(rootDir)
+	if err != nil {
+		return nil, fmt.Errorf("create MindFS: %w", err)
+	}
+
+	if _, readErr := mindFS.ReadFile(ctx, ManifestRelPath); readErr == nil {
+		return nil, ErrMindAlreadyExists
+	} else if !errors.Is(readErr, ports.ErrFileNotFound) {
+		return nil, fmt.Errorf("probe existing manifest: %w", readErr)
+	}
+
+	mindID := strings.TrimSpace(req.MindID)
+	if mindID == "" {
+		mindID, err = generateMindID()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	manifest := Manifest{
+		MindID:         mindID,
+		Name:           strings.TrimSpace(req.Name),
+		FormatVersion:  CurrentFormatVersion,
+		CreatedAt:      s.deps.Clock.Now().UTC().Format(time.RFC3339),
+		TodoProperties: req.TodoProperties,
+		Sync:           req.Sync,
+	}
+	if err := manifest.Validate(); err != nil {
+		return nil, err
+	}
+	if err := s.verifySecrets(ctx, manifest); err != nil {
+		return nil, err
+	}
+
+	if err := s.deps.Scaffolder.EnsureDirs(rootDir, CanonicalMindDirs()); err != nil {
+		return nil, fmt.Errorf("scaffold canonical Mind directories: %w", err)
+	}
+
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return nil, fmt.Errorf("marshal manifest: %w", err)
+	}
+	encoded = append(encoded, '\n')
+
+	if err := mindFS.WriteFileAtomic(ctx, ManifestRelPath, encoded, ports.WriteScopeSystem); err != nil {
+		return nil, fmt.Errorf("persist %s: %w", ManifestRelPath, err)
+	}
+
+	if err := s.upsertRegistry(ctx, RegistryEntry{
+		MindID:  manifest.MindID,
+		Name:    manifest.Name,
+		RootDir: rootDir,
+	}, false); err != nil {
+		return nil, fmt.Errorf("register Mind: %w", err)
+	}
+
+	created := &Mind{
+		Manifest: manifest,
+		RootDir:  rootDir,
+		FS:       mindFS,
+	}
+
+	s.deps.EventBus.Emit(TopicMindCreated, MindLifecycleEvent{
+		MindID:     manifest.MindID,
+		Name:       manifest.Name,
+		RootDir:    rootDir,
+		OccurredAt: s.deps.Clock.Now().UTC().Format(time.RFC3339),
+	})
+
+	return created, nil
+}
+
+func (s *Service) loadExistingMind(ctx context.Context, rootDir string) (*Mind, error) {
+	cleanRoot, err := cleanRootDir(rootDir)
+	if err != nil {
+		return nil, err
+	}
+
+	mindFS, err := s.deps.MindFSFactory(cleanRoot)
+	if err != nil {
+		return nil, fmt.Errorf("open MindFS: %w", err)
+	}
+
+	raw, err := mindFS.ReadFile(ctx, ManifestRelPath)
+	if err != nil {
+		if errors.Is(err, ports.ErrFileNotFound) {
+			return nil, ErrMindNotInitialized
+		}
+		return nil, fmt.Errorf("read %s: %w", ManifestRelPath, err)
+	}
+
+	manifest, err := decodeManifestStrict(raw)
+	if err != nil {
+		return nil, err
+	}
+	if err := s.verifySecrets(ctx, manifest); err != nil {
+		return nil, err
+	}
+	if err := s.deps.Scaffolder.EnsureDirs(cleanRoot, CanonicalMindDirs()); err != nil {
+		return nil, fmt.Errorf("ensure canonical Mind directories: %w", err)
+	}
+
+	return &Mind{
+		Manifest: manifest,
+		RootDir:  cleanRoot,
+		FS:       mindFS,
+	}, nil
+}
+
+func (s *Service) OpenMind(ctx context.Context, rootDir string) (*Mind, error) {
+	loaded, err := s.loadExistingMind(ctx, rootDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.upsertRegistry(ctx, RegistryEntry{
+		MindID:  loaded.Manifest.MindID,
+		Name:    loaded.Manifest.Name,
+		RootDir: loaded.RootDir,
+	}, true); err != nil {
+		return nil, fmt.Errorf("save active Mind in registry: %w", err)
+	}
+
+	s.mu.Lock()
+	s.active = loaded
+	s.mu.Unlock()
+
+	s.deps.EventBus.Emit(TopicMindOpened, MindLifecycleEvent{
+		MindID:     loaded.Manifest.MindID,
+		Name:       loaded.Manifest.Name,
+		RootDir:    loaded.RootDir,
+		OccurredAt: s.deps.Clock.Now().UTC().Format(time.RFC3339),
+	})
+
+	return loaded, nil
+}
+
+func (s *Service) SwitchMind(ctx context.Context, rootDir string) (*Mind, error) {
+	loaded, err := s.loadExistingMind(ctx, rootDir)
+	if err != nil {
+		return nil, err
+	}
+
+	if err := s.upsertRegistry(ctx, RegistryEntry{
+		MindID:  loaded.Manifest.MindID,
+		Name:    loaded.Manifest.Name,
+		RootDir: loaded.RootDir,
+	}, true); err != nil {
+		return nil, fmt.Errorf("persist switched Mind: %w", err)
+	}
+
+	s.mu.Lock()
+	var prevID string
+	if s.active != nil {
+		prevID = s.active.Manifest.MindID
+	}
+	s.active = loaded
+	s.mu.Unlock()
+
+	s.deps.EventBus.Emit(TopicMindSwitched, MindLifecycleEvent{
+		PreviousMindID: prevID,
+		MindID:         loaded.Manifest.MindID,
+		Name:           loaded.Manifest.Name,
+		RootDir:        loaded.RootDir,
+		OccurredAt:     s.deps.Clock.Now().UTC().Format(time.RFC3339),
+	})
+
+	return loaded, nil
+}
+
+func (s *Service) SwitchMindByID(ctx context.Context, mindID string) (*Mind, error) {
+	targetID := strings.TrimSpace(mindID)
+	if targetID == "" {
+		return nil, ErrMindNotFound
+	}
+	summaries, err := s.ListMinds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range summaries {
+		if m.MindID == targetID {
+			return s.SwitchMind(ctx, m.RootDir)
+		}
+	}
+	return nil, ErrMindNotFound
+}
+
+func (s *Service) ListMinds(ctx context.Context) ([]MindSummary, error) {
+	snap, err := s.deps.Registry.Load(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	byRoot := make(map[string]RegistryEntry, len(snap.Minds))
+	for _, entry := range snap.Minds {
+		byRoot[filepath.Clean(entry.RootDir)] = entry
+	}
+
+	subdirs, err := s.deps.Scaffolder.ListSubdirs(s.deps.DefaultMindsDir)
+	if err != nil {
+		return nil, fmt.Errorf("scan DefaultMindsDir: %w", err)
+	}
+	for _, dir := range subdirs {
+		cleanDir := filepath.Clean(dir)
+		if _, exists := byRoot[cleanDir]; exists {
+			continue
+		}
+		mindFS, fsErr := s.deps.MindFSFactory(cleanDir)
+		if fsErr != nil {
+			continue
+		}
+		raw, readErr := mindFS.ReadFile(ctx, ManifestRelPath)
+		if errors.Is(readErr, ports.ErrFileNotFound) {
+			continue
+		}
+		if readErr != nil {
+			return nil, fmt.Errorf("read discovered Mind %s: %w", cleanDir, readErr)
+		}
+		manifest, decErr := decodeManifestStrict(raw)
+		if decErr != nil {
+			return nil, fmt.Errorf("invalid discovered Mind %s: %w", cleanDir, decErr)
+		}
+		byRoot[cleanDir] = RegistryEntry{
+			MindID:  manifest.MindID,
+			Name:    manifest.Name,
+			RootDir: cleanDir,
+		}
+	}
+
+	s.mu.RLock()
+	activeRoot := snap.ActiveRootDir
+	if s.active != nil {
+		activeRoot = s.active.RootDir
+	}
+	s.mu.RUnlock()
+
+	summaries := make([]MindSummary, 0, len(byRoot))
+	for _, entry := range byRoot {
+		summaries = append(summaries, MindSummary{
+			MindID:  entry.MindID,
+			Name:    entry.Name,
+			RootDir: entry.RootDir,
+			Active:  entry.RootDir == activeRoot,
+		})
+	}
+
+	sort.Slice(summaries, func(i, j int) bool {
+		if summaries[i].Name != summaries[j].Name {
+			return summaries[i].Name < summaries[j].Name
+		}
+		return summaries[i].MindID < summaries[j].MindID
+	})
+
+	return summaries, nil
+}
+
+func (s *Service) ActiveMind() *Mind {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	if s.active == nil {
+		return nil
+	}
+	cp := *s.active
+	return &cp
+}
+
+func (s *Service) UpdateManifest(ctx context.Context, rootDir string, manifest Manifest) (*Mind, error) {
+	cleanRoot, err := cleanRootDir(rootDir)
+	if err != nil {
+		return nil, err
+	}
+	if err := manifest.Validate(); err != nil {
+		return nil, err
+	}
+	if err := s.verifySecrets(ctx, manifest); err != nil {
+		return nil, err
+	}
+
+	mindFS, err := s.deps.MindFSFactory(cleanRoot)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := mindFS.ReadFile(ctx, ManifestRelPath); err != nil {
+		if errors.Is(err, ports.ErrFileNotFound) {
+			return nil, ErrMindNotInitialized
+		}
+		return nil, err
+	}
+
+	encoded, err := json.MarshalIndent(manifest, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	encoded = append(encoded, '\n')
+	if err := mindFS.WriteFileAtomic(ctx, ManifestRelPath, encoded, ports.WriteScopeSystem); err != nil {
+		return nil, err
+	}
+
+	if err := s.upsertRegistry(ctx, RegistryEntry{
+		MindID:  manifest.MindID,
+		Name:    manifest.Name,
+		RootDir: cleanRoot,
+	}, false); err != nil {
+		return nil, err
+	}
+
+	updated := &Mind{
+		Manifest: manifest,
+		RootDir:  cleanRoot,
+		FS:       mindFS,
+	}
+
+	s.mu.Lock()
+	if s.active != nil && s.active.RootDir == cleanRoot {
+		s.active = updated
+	}
+	s.mu.Unlock()
+
+	return updated, nil
+}

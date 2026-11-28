@@ -8,7 +8,9 @@ import (
 
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/testkit"
 )
 
@@ -26,6 +28,12 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 			MindFSFactory: func(_ string) (ports.MindFS, error) {
 				return testkit.NewInMemoryMindFS(), nil
 			},
+			MindScaffolder:     mind.NewMemoryDirScaffolder(),
+			MindRegistry:       mind.NewMemoryRegistryStore(),
+			GlobalSessionStore: session.NewInMemoryGlobalSessionStore(),
+			WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
+				{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
+			}),
 		}
 	}
 
@@ -61,7 +69,7 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 		}
 	})
 
-	t.Run("constructs container and SystemService with injected dependencies", func(t *testing.T) {
+	t.Run("constructs container with Phase 1 Mind, Refactor, and Session services", func(t *testing.T) {
 		t.Parallel()
 		cfg := config.AppConfig{
 			AppDataDir:      "/data",
@@ -76,6 +84,19 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 		}))
 		if err != nil {
 			t.Fatalf("unexpected BuildContainer error: %v", err)
+		}
+
+		if container.MindService == nil {
+			t.Fatal("expected MindService to be wired")
+		}
+		if container.RefactorService == nil {
+			t.Fatal("expected RefactorService to be wired")
+		}
+		if container.SessionManager == nil {
+			t.Fatal("expected SessionManager to be wired")
+		}
+		if container.WindowCoordinator == nil {
+			t.Fatal("expected WindowCoordinator to be wired")
 		}
 
 		status := container.SystemService.HealthStatus()

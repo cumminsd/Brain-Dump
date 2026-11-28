@@ -2,8 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 import { render, screen } from "@testing-library/react";
 import { App, type SystemGateway } from "./App";
 
-describe("Brain Dump Phase 0 Workspace Shell", () => {
-  it("renders workspace chrome and status bar from injected SystemGateway", async () => {
+describe("Brain Dump Phase 1 Workspace Shell", () => {
+  it("renders Dockview workspace, collapsible rail, and status bar from injected SystemGateway", async () => {
     const fakeGateway: SystemGateway = {
       getHealthStatus: vi.fn().mockResolvedValue({
         appName: "Brain Dump",
@@ -15,9 +15,9 @@ describe("Brain Dump Phase 0 Workspace Shell", () => {
 
     render(<App gateway={fakeGateway} />);
 
-    expect(screen.getByRole("banner")).toHaveTextContent("Brain Dump");
+    expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Work Mind");
     expect(screen.getByLabelText("Activity Rail")).toBeInTheDocument();
-    expect(await screen.findByText(/Status: Ready/i)).toBeInTheDocument();
+    expect(await screen.findByText(/Format Verified/i)).toBeInTheDocument();
     expect(fakeGateway.getHealthStatus).toHaveBeenCalledTimes(1);
   });
 });

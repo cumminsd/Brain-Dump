@@ -1,0 +1,151 @@
+export interface SyncStatusSummary {
+  state: "disabled" | "synced" | "syncing" | "offline" | "conflict" | "error";
+  label: string;
+  conflictCount?: number;
+}
+
+export interface SignedUpdateBadge {
+  version: string;
+  verified: boolean;
+}
+
+export interface RichStatusBarProps {
+  mindName: string;
+  saveState: "saved" | "saving" | "unsaved";
+  walActive?: boolean;
+  syncStatus: SyncStatusSummary;
+  recordingTimer?: string | null;
+  openTodoCount: number;
+  assetTrashSummary: string;
+  formatStatus: { ok: boolean; message: string };
+  undockedWindowCount?: number;
+  signedUpdateReady?: SignedUpdateBadge | null;
+  onOpenConflictModal?: () => void;
+  onApplySignedUpdate?: (version: string) => void;
+  onOpenTodos?: () => void;
+}
+
+export function RichStatusBar({
+  mindName,
+  saveState,
+  walActive = true,
+  syncStatus,
+  recordingTimer,
+  openTodoCount,
+  assetTrashSummary,
+  formatStatus,
+  undockedWindowCount = 0,
+  signedUpdateReady,
+  onOpenConflictModal,
+  onApplySignedUpdate,
+  onOpenTodos,
+}: RichStatusBarProps) {
+  const saveLabel =
+    saveState === "saved"
+      ? walActive
+        ? "Saved (WAL Active)"
+        : "Saved"
+      : saveState === "saving"
+        ? "Saving..."
+        : "Unsaved Changes";
+
+  return (
+    <footer
+      aria-label="Workspace Status Bar"
+      style={{
+        background: "#111317",
+        borderTop: "1px solid #282c34",
+        padding: "4px 12px",
+        display: "flex",
+        justifyContent: "space-between",
+        alignItems: "center",
+        fontSize: "11px",
+        color: "#9da5b4",
+        flexShrink: 0,
+      }}
+    >
+      <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
+        <span data-testid="status-mind-name" style={{ color: "#e5c07b", fontWeight: 600 }}>
+          🧠 {mindName}
+        </span>
+
+        <span style={{ color: saveState === "saved" ? "#98c379" : "#e5c07b" }}>
+          💾 {saveLabel}
+        </span>
+
+        {syncStatus.state === "conflict" ? (
+          <button
+            type="button"
+            onClick={onOpenConflictModal}
+            style={{
+              background: "#3e2723",
+              color: "#e5c07b",
+              border: "1px solid #e5c07b",
+              borderRadius: "3px",
+              padding: "1px 6px",
+              fontSize: "11px",
+              cursor: "pointer",
+            }}
+          >
+            ⚠️ {syncStatus.label}
+          </button>
+        ) : (
+          <span>☁️ {syncStatus.label}</span>
+        )}
+
+        {recordingTimer && (
+          <span style={{ color: "#e06c75", fontWeight: 600 }}>
+            🎙️ Recording Active ({recordingTimer})
+          </span>
+        )}
+
+        <button
+          type="button"
+          onClick={onOpenTodos}
+          style={{
+            background: "transparent",
+            border: "none",
+            color: "#9da5b4",
+            fontSize: "11px",
+            cursor: "pointer",
+          }}
+        >
+          ☑️ {openTodoCount} Open Todos
+        </button>
+      </div>
+
+      <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
+        <span>🧹 {assetTrashSummary}</span>
+
+        <span style={{ color: formatStatus.ok ? "#98c379" : "#e06c75" }}>
+          {formatStatus.ok ? "✓" : "⚠"} {formatStatus.message}
+        </span>
+
+        {undockedWindowCount > 0 && (
+          <span>
+            🪟 {undockedWindowCount} Undocked{" "}
+            {undockedWindowCount === 1 ? "Window" : "Windows"}
+          </span>
+        )}
+
+        {signedUpdateReady && signedUpdateReady.verified && (
+          <button
+            type="button"
+            onClick={() => onApplySignedUpdate?.(signedUpdateReady.version)}
+            style={{
+              background: "#2c313c",
+              color: "#e5c07b",
+              border: "1px solid #e5c07b",
+              borderRadius: "3px",
+              padding: "1px 8px",
+              fontSize: "11px",
+              cursor: "pointer",
+            }}
+          >
+            ⬆ Update v{signedUpdateReady.version} Ready
+          </button>
+        )}
+      </div>
+    </footer>
+  );
+}

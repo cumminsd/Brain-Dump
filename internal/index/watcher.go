@@ -1,0 +1,349 @@
+package index
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+
+	"github.com/fsnotify/fsnotify"
+
+	"github.com/darin/braindump/internal/ports"
+)
+
+type FSOp uint32
+
+const (
+	FSOpCreate FSOp = 1 << iota
+	FSOpWrite
+	FSOpRemove
+	FSOpRename
+	FSOpChmod
+)
+
+type WatchEvent struct {
+	RelPath string
+	Op      FSOp
+}
+
+// FSWatcher abstracts filesystem change notifications for deterministic DI testing.
+type FSWatcher interface {
+	WatchRoot(rootDir string) error
+	Events() <-chan WatchEvent
+	Errors() <-chan error
+	Close() error
+}
+
+// FSNotifyWatcher adapts github.com/fsnotify/fsnotify to recursive Mind-scoped WatchEvents.
+type FSNotifyWatcher struct {
+	raw       *fsnotify.Watcher
+	events    chan WatchEvent
+	errs      chan error
+	done      chan struct{}
+	closeOnce sync.Once
+	wg        sync.WaitGroup
+
+	mu      sync.RWMutex
+	rootDir string
+}
+
+func NewFSNotifyWatcher() (FSWatcher, error) {
+	raw, err := fsnotify.NewWatcher()
+	if err != nil {
+		return nil, fmt.Errorf("create fsnotify watcher: %w", err)
+	}
+	return &FSNotifyWatcher{
+		raw:    raw,
+		events: make(chan WatchEvent, 256),
+		errs:   make(chan error, 32),
+		done:   make(chan struct{}),
+	}, nil
+}
+
+func shouldSkipWatchDir(slashRel string) bool {
+	if slashRel == ".braindump" || strings.HasPrefix(slashRel, ".braindump/") {
+		return true
+	}
+	if slashRel == "templates" || strings.HasPrefix(slashRel, "templates/") {
+		return true
+	}
+	if slashRel == ".git" || strings.HasPrefix(slashRel, ".git/") {
+		return true
+	}
+	return false
+}
+
+func (w *FSNotifyWatcher) addTreeAndCatchUp(absRoot, startDir string, emitExistingFiles bool) error {
+	return filepath.WalkDir(startDir, func(absPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			if errors.Is(walkErr, os.ErrNotExist) {
+				return nil
+			}
+			return walkErr
+		}
+		if absPath != absRoot {
+			rel, err := filepath.Rel(absRoot, absPath)
+			if err != nil {
+				return nil
+			}
+			slashRel := filepath.ToSlash(rel)
+			if shouldSkipWatchDir(slashRel) {
+				if d.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if !d.IsDir() {
+				if emitExistingFiles && !shouldSkipIndexPath(slashRel) {
+					select {
+					case w.events <- WatchEvent{RelPath: slashRel, Op: FSOpCreate}:
+					case <-w.done:
+					}
+				}
+				return nil
+			}
+		}
+		if d.IsDir() {
+			if err := w.raw.Add(absPath); err != nil && !errors.Is(err, os.ErrNotExist) {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+func (w *FSNotifyWatcher) WatchRoot(rootDir string) error {
+	if strings.TrimSpace(rootDir) == "" {
+		return errors.New("rootDir must not be empty")
+	}
+	absRoot, err := filepath.Abs(rootDir)
+	if err != nil {
+		return err
+	}
+
+	w.mu.Lock()
+	w.rootDir = absRoot
+	w.mu.Unlock()
+
+	if err := w.addTreeAndCatchUp(absRoot, absRoot, false); err != nil {
+		return err
+	}
+
+	w.wg.Add(1)
+	go w.pump(absRoot)
+	return nil
+}
+
+func (w *FSNotifyWatcher) pump(absRoot string) {
+	defer w.wg.Done()
+	defer close(w.events)
+
+	for {
+		select {
+		case <-w.done:
+			return
+		case ev, ok := <-w.raw.Events:
+			if !ok {
+				return
+			}
+			rel, err := filepath.Rel(absRoot, ev.Name)
+			if err != nil || rel == "." || strings.HasPrefix(rel, "..") {
+				continue
+			}
+			slashRel := filepath.ToSlash(rel)
+			if shouldSkipWatchDir(slashRel) {
+				continue
+			}
+
+			if ev.Has(fsnotify.Create) {
+				if info, statErr := os.Stat(ev.Name); statErr == nil && info.IsDir() {
+					_ = w.addTreeAndCatchUp(absRoot, ev.Name, true)
+					continue
+				}
+			}
+
+			if shouldSkipIndexPath(slashRel) {
+				continue
+			}
+
+			var op FSOp
+			if ev.Has(fsnotify.Create) {
+				op |= FSOpCreate
+			}
+			if ev.Has(fsnotify.Write) {
+				op |= FSOpWrite
+			}
+			if ev.Has(fsnotify.Remove) {
+				op |= FSOpRemove
+			}
+			if ev.Has(fsnotify.Rename) {
+				op |= FSOpRename
+			}
+			if ev.Has(fsnotify.Chmod) {
+				op |= FSOpChmod
+			}
+			if op == 0 || op == FSOpChmod {
+				continue
+			}
+
+			select {
+			case w.events <- WatchEvent{RelPath: slashRel, Op: op}:
+			case <-w.done:
+				return
+			}
+		case err, ok := <-w.raw.Errors:
+			if !ok {
+				return
+			}
+			select {
+			case w.errs <- err:
+			case <-w.done:
+				return
+			default:
+			}
+		}
+	}
+}
+
+func (w *FSNotifyWatcher) Events() <-chan WatchEvent { return w.events }
+func (w *FSNotifyWatcher) Errors() <-chan error      { return w.errs }
+
+func (w *FSNotifyWatcher) Close() error {
+	var closeErr error
+	w.closeOnce.Do(func() {
+		close(w.done)
+		closeErr = w.raw.Close()
+		w.wg.Wait()
+	})
+	return closeErr
+}
+
+// ChannelWatcher is an in-memory FSWatcher fake for deterministic unit tests.
+type ChannelWatcher struct {
+	events    chan WatchEvent
+	errs      chan error
+	closeOnce sync.Once
+}
+
+func NewChannelWatcher(buf int) *ChannelWatcher {
+	if buf <= 0 {
+		buf = 16
+	}
+	return &ChannelWatcher{
+		events: make(chan WatchEvent, buf),
+		errs:   make(chan error, buf),
+	}
+}
+
+func (w *ChannelWatcher) WatchRoot(_ string) error  { return nil }
+func (w *ChannelWatcher) Events() <-chan WatchEvent { return w.events }
+func (w *ChannelWatcher) Errors() <-chan error      { return w.errs }
+func (w *ChannelWatcher) Send(ev WatchEvent)        { w.events <- ev }
+func (w *ChannelWatcher) SendError(err error)       { w.errs <- err }
+
+func (w *ChannelWatcher) Close() error {
+	w.closeOnce.Do(func() {
+		close(w.events)
+	})
+	return nil
+}
+
+type WatcherDeps struct {
+	MindRootDir string
+	Indexer     *Indexer
+	Watcher     FSWatcher
+	EventBus    ports.WindowEventBus
+}
+
+// WatcherService consumes FSWatcher events, updates the SQLite index incrementally, and broadcasts IndexDelta events.
+type WatcherService struct {
+	deps      WatcherDeps
+	cancel    context.CancelFunc
+	wg        sync.WaitGroup
+	closeOnce sync.Once
+}
+
+func NewWatcherService(deps WatcherDeps) (*WatcherService, error) {
+	if strings.TrimSpace(deps.MindRootDir) == "" {
+		return nil, errors.New("MindRootDir must not be empty")
+	}
+	if deps.Indexer == nil {
+		return nil, errors.New("Indexer dependency is required")
+	}
+	if deps.Watcher == nil {
+		return nil, errors.New("Watcher dependency is required")
+	}
+	if deps.EventBus == nil {
+		return nil, errors.New("EventBus dependency is required")
+	}
+	return &WatcherService{deps: deps}, nil
+}
+
+func (s *WatcherService) Start(parentCtx context.Context) error {
+	if err := s.deps.Watcher.WatchRoot(s.deps.MindRootDir); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithCancel(parentCtx)
+	s.cancel = cancel
+
+	s.wg.Add(1)
+	go s.loop(ctx)
+	return nil
+}
+
+func (s *WatcherService) loop(ctx context.Context) {
+	defer s.wg.Done()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case ev, ok := <-s.deps.Watcher.Events():
+			if !ok {
+				return
+			}
+			var (
+				delta *IndexDelta
+				err   error
+			)
+			if ev.Op&(FSOpCreate|FSOpWrite) != 0 {
+				delta, err = s.deps.Indexer.IndexFile(ctx, ev.RelPath)
+			} else if ev.Op&(FSOpRemove|FSOpRename) != 0 {
+				// On rename/remove, re-index if replaced in place or purge if gone.
+				delta, err = s.deps.Indexer.IndexFile(ctx, ev.RelPath)
+			}
+			if err != nil {
+				if !errors.Is(err, context.Canceled) {
+					s.deps.EventBus.Emit(TopicWatcherError, err.Error())
+				}
+				continue
+			}
+			if delta != nil {
+				s.deps.EventBus.Emit(TopicIndexDelta, *delta)
+			}
+		case err, ok := <-s.deps.Watcher.Errors():
+			if !ok {
+				return
+			}
+			if err != nil {
+				s.deps.EventBus.Emit(TopicWatcherError, err.Error())
+			}
+		}
+	}
+}
+
+func (s *WatcherService) Close() error {
+	var closeErr error
+	s.closeOnce.Do(func() {
+		if s.cancel != nil {
+			s.cancel()
+		}
+		closeErr = s.deps.Watcher.Close()
+		s.wg.Wait()
+	})
+	return closeErr
+}

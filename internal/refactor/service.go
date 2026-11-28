@@ -1,0 +1,535 @@
+package refactor
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"runtime"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/darin/braindump/internal/ports"
+)
+
+const TopicRefactorMoved = "refactor.moved"
+
+var (
+	ErrNilEventBus         = errors.New("refactor: WindowEventBus dependency is required")
+	ErrNilMindFS           = errors.New("refactor: MindFS is required")
+	ErrTargetAlreadyExists = errors.New("refactor: target path already exists")
+	ErrInvalidMoveTarget   = errors.New("refactor: invalid move target")
+)
+
+// MovedEvent is broadcast on TopicRefactorMoved when files or folders move/rename.
+type MovedEvent struct {
+	OldPath        string   `json:"oldPath"`
+	NewPath        string   `json:"newPath"`
+	RewrittenFiles []string `json:"rewrittenFiles"`
+}
+
+// Backlink represents an incoming Note-to-Note reference for the UI Backlinks Inspector.
+type Backlink struct {
+	SourcePath string `json:"sourcePath"`
+	LineNumber int    `json:"lineNumber"`
+	Snippet    string `json:"snippet"`
+}
+
+// Service performs link-aware file/folder moves and dynamic Note-to-Note backlink queries.
+type Service struct {
+	mu       sync.Mutex
+	eventBus ports.WindowEventBus
+}
+
+// NewService constructs a link-aware refactoring service with explicit dependencies.
+func NewService(eventBus ports.WindowEventBus) (*Service, error) {
+	if eventBus == nil {
+		return nil, ErrNilEventBus
+	}
+	return &Service{eventBus: eventBus}, nil
+}
+
+// MoveOrRename moves/renames a single Note or directory subtree and rewrites links Mind-wide.
+func (s *Service) MoveOrRename(ctx context.Context, mindFS ports.MindFS, oldRelPath, newRelPath string) (MovedEvent, error) {
+	if s == nil || s.eventBus == nil {
+		return MovedEvent{}, ErrNilEventBus
+	}
+	if mindFS == nil {
+		return MovedEvent{}, ErrNilMindFS
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	oldHasTrailingSlash := hasTrailingPathSlash(oldRelPath)
+	newHasTrailingSlash := hasTrailingPathSlash(newRelPath)
+
+	oldClean, err := ports.NormalizeMindPath(oldRelPath, ports.WriteScopeUser, true)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	newClean, err := ports.NormalizeMindPath(newRelPath, ports.WriteScopeUser, true)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+
+	if isHiddenMetadataPath(oldClean) || isHiddenMetadataPath(newClean) {
+		return MovedEvent{}, ErrInvalidMoveTarget
+	}
+
+	entries, err := mindFS.ListFiles(ctx)
+	if err != nil {
+		return MovedEvent{}, fmt.Errorf("list Mind files: %w", err)
+	}
+
+	allPaths := make([]string, 0, len(entries))
+	exactOldExists := false
+	var subtreeOldFiles []string
+	oldPrefix := oldClean + "/"
+
+	for _, e := range entries {
+		allPaths = append(allPaths, e.RelPath)
+		if e.RelPath == oldClean {
+			exactOldExists = true
+		} else if strings.HasPrefix(e.RelPath, oldPrefix) {
+			subtreeOldFiles = append(subtreeOldFiles, e.RelPath)
+		}
+	}
+
+	idx := buildMindLinkIndex(allPaths)
+
+	isDirMove := oldHasTrailingSlash || (!exactOldExists && len(subtreeOldFiles) > 0)
+	if !exactOldExists && len(subtreeOldFiles) == 0 {
+		return MovedEvent{}, ports.ErrFileNotFound
+	}
+	if oldHasTrailingSlash && len(subtreeOldFiles) == 0 {
+		return MovedEvent{}, ports.ErrFileNotFound
+	}
+
+	moveMap := make(map[string]string)
+	if isDirMove {
+		if newClean == oldClean {
+			ev := MovedEvent{OldPath: oldClean, NewPath: newClean, RewrittenFiles: []string{}}
+			s.eventBus.Emit(TopicRefactorMoved, ev)
+			return ev, nil
+		}
+		if strings.HasPrefix(newClean, oldClean+"/") {
+			return MovedEvent{}, ErrInvalidMoveTarget
+		}
+		if _, existsAsFile := idx.allFiles[newClean]; existsAsFile {
+			return MovedEvent{}, ErrTargetAlreadyExists
+		}
+		for _, oldFile := range subtreeOldFiles {
+			relInside := strings.TrimPrefix(oldFile, oldPrefix)
+			destFile := newClean + "/" + relInside
+			if _, destCleanErr := ports.NormalizeMindPath(destFile, ports.WriteScopeUser, true); destCleanErr != nil {
+				return MovedEvent{}, destCleanErr
+			}
+			if _, collision := idx.allFiles[destFile]; collision {
+				return MovedEvent{}, ErrTargetAlreadyExists
+			}
+			moveMap[oldFile] = destFile
+		}
+	} else {
+		if newHasTrailingSlash {
+			newClean = newClean + "/" + path.Base(oldClean)
+			if _, destErr := ports.NormalizeMindPath(newClean, ports.WriteScopeUser, true); destErr != nil {
+				return MovedEvent{}, destErr
+			}
+		}
+		if newClean == oldClean {
+			ev := MovedEvent{OldPath: oldClean, NewPath: newClean, RewrittenFiles: []string{}}
+			s.eventBus.Emit(TopicRefactorMoved, ev)
+			return ev, nil
+		}
+		if _, collision := idx.allFiles[newClean]; collision {
+			return MovedEvent{}, ErrTargetAlreadyExists
+		}
+		// Prevent overwriting a directory with a file of the same name.
+		newDirPrefix := newClean + "/"
+		for _, p := range allPaths {
+			if strings.HasPrefix(p, newDirPrefix) {
+				return MovedEvent{}, ErrTargetAlreadyExists
+			}
+		}
+		moveMap[oldClean] = newClean
+	}
+
+	// Precompute fast search needle tokens for unmoved files when move set is small.
+	needles := buildFastFilterNeedles(moveMap)
+
+	type fileMutation struct {
+		oldPath        string
+		newPath        string
+		wasMoved       bool
+		contentChanged bool
+		updatedBytes   []byte
+	}
+
+	// Collect Markdown files to inspect and non-Markdown moved files to relocate.
+	var mdTargets []string
+	var binaryMoves [][2]string
+	for _, p := range allPaths {
+		if strings.HasSuffix(p, ".md") {
+			mdTargets = append(mdTargets, p)
+		} else if dest, moved := moveMap[p]; moved {
+			binaryMoves = append(binaryMoves, [2]string{p, dest})
+		}
+	}
+
+	processMD := func(oldPath string) (fileMutation, bool, error) {
+		newPath, wasMoved := moveMap[oldPath]
+		if !wasMoved {
+			newPath = oldPath
+		}
+
+		data, err := mindFS.ReadFile(ctx, oldPath)
+		if err != nil {
+			return fileMutation{}, false, fmt.Errorf("read %s: %w", oldPath, err)
+		}
+
+		// Fast rejection for unmoved files: must contain '[' and at least one moved file token.
+		if !wasMoved {
+			if bytes.IndexByte(data, '[') == -1 {
+				return fileMutation{}, false, nil
+			}
+			if len(needles) > 0 && !containsAnyNeedle(data, needles) {
+				return fileMutation{}, false, nil
+			}
+		} else if bytes.IndexByte(data, '[') == -1 {
+			return fileMutation{
+				oldPath:  oldPath,
+				newPath:  newPath,
+				wasMoved: true,
+			}, true, nil
+		}
+
+		updated, changed := rewriteMarkdownDocument(data, oldPath, newPath, moveMap, idx)
+		if !wasMoved && !changed {
+			return fileMutation{}, false, nil
+		}
+		return fileMutation{
+			oldPath:        oldPath,
+			newPath:        newPath,
+			wasMoved:       wasMoved,
+			contentChanged: changed,
+			updatedBytes:   updated,
+		}, true, nil
+	}
+
+	mutations, err := runBoundedGather(ctx, mdTargets, processMD)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+
+	// Execute writes and moves cleanly.
+	applyMutation := func(m fileMutation) (string, bool, error) {
+		scope := writeScopeForExistingFile(m.newPath)
+		if m.wasMoved {
+			if m.contentChanged {
+				if err := mindFS.WriteFileAtomic(ctx, m.newPath, m.updatedBytes, ports.WriteScopeUser); err != nil {
+					return "", false, fmt.Errorf("write moved %s: %w", m.newPath, err)
+				}
+				if err := mindFS.Remove(ctx, m.oldPath, ports.WriteScopeUser); err != nil {
+					return "", false, fmt.Errorf("remove old %s: %w", m.oldPath, err)
+				}
+				return m.newPath, true, nil
+			}
+			if err := mindFS.Rename(ctx, m.oldPath, m.newPath, ports.WriteScopeUser); err != nil {
+				return "", false, fmt.Errorf("rename %s -> %s: %w", m.oldPath, m.newPath, err)
+			}
+			return "", false, nil
+		}
+
+		if err := mindFS.WriteFileAtomic(ctx, m.newPath, m.updatedBytes, scope); err != nil {
+			return "", false, fmt.Errorf("write rewritten %s: %w", m.newPath, err)
+		}
+		return m.newPath, true, nil
+	}
+
+	rewrittenFiles, err := runBoundedGather(ctx, mutations, applyMutation)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+
+	for _, bm := range binaryMoves {
+		if err := mindFS.Rename(ctx, bm[0], bm[1], ports.WriteScopeUser); err != nil {
+			return MovedEvent{}, fmt.Errorf("rename %s -> %s: %w", bm[0], bm[1], err)
+		}
+	}
+
+	sort.Strings(rewrittenFiles)
+	if rewrittenFiles == nil {
+		rewrittenFiles = []string{}
+	}
+
+	ev := MovedEvent{
+		OldPath:        oldClean,
+		NewPath:        newClean,
+		RewrittenFiles: rewrittenFiles,
+	}
+	s.eventBus.Emit(TopicRefactorMoved, ev)
+	return ev, nil
+}
+
+// NoteBacklinks returns dynamic Note-to-Note backlinks excluding events/.
+func (s *Service) NoteBacklinks(ctx context.Context, mindFS ports.MindFS, targetNoteRelPath string) ([]Backlink, error) {
+	return NoteBacklinks(ctx, mindFS, targetNoteRelPath)
+}
+
+// NoteBacklinks queries dynamic Note-to-Note backlinks across a Mind, excluding events/.
+func NoteBacklinks(ctx context.Context, mindFS ports.MindFS, targetNoteRelPath string) ([]Backlink, error) {
+	if mindFS == nil {
+		return nil, ErrNilMindFS
+	}
+	targetClean, err := ports.NormalizeMindPath(targetNoteRelPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return nil, err
+	}
+	if !strings.HasSuffix(targetClean, ".md") && path.Ext(targetClean) == "" {
+		targetClean += ".md"
+	}
+
+	entries, err := mindFS.ListFiles(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("list Mind files: %w", err)
+	}
+
+	allPaths := make([]string, 0, len(entries))
+	var candidateNotes []string
+	for _, e := range entries {
+		allPaths = append(allPaths, e.RelPath)
+		if !strings.HasSuffix(e.RelPath, ".md") {
+			continue
+		}
+		if e.RelPath == targetClean {
+			continue
+		}
+		if isEventsPath(e.RelPath) {
+			continue
+		}
+		candidateNotes = append(candidateNotes, e.RelPath)
+	}
+
+	idx := buildMindLinkIndex(allPaths)
+	stemNeedle := longestTokenNeedle(strings.TrimSuffix(path.Base(targetClean), ".md"))
+
+	scanNote := func(sourcePath string) ([]Backlink, bool, error) {
+		if err := ctx.Err(); err != nil {
+			return nil, false, err
+		}
+		data, err := mindFS.ReadFile(ctx, sourcePath)
+		if err != nil {
+			if errors.Is(err, ports.ErrFileNotFound) {
+				return nil, false, nil
+			}
+			return nil, false, fmt.Errorf("read %s: %w", sourcePath, err)
+		}
+		if bytes.IndexByte(data, '[') == -1 {
+			return nil, false, nil
+		}
+		if len(stemNeedle) > 0 && !bytes.Contains(data, stemNeedle) {
+			return nil, false, nil
+		}
+		found := collectBacklinksInDocument(data, sourcePath, targetClean, idx)
+		if len(found) == 0 {
+			return nil, false, nil
+		}
+		return found, true, nil
+	}
+
+	nested, err := runBoundedGather(ctx, candidateNotes, scanNote)
+	if err != nil {
+		return nil, err
+	}
+
+	var backlinks []Backlink
+	for _, group := range nested {
+		backlinks = append(backlinks, group...)
+	}
+
+	sort.Slice(backlinks, func(i, j int) bool {
+		if backlinks[i].SourcePath != backlinks[j].SourcePath {
+			return backlinks[i].SourcePath < backlinks[j].SourcePath
+		}
+		return backlinks[i].LineNumber < backlinks[j].LineNumber
+	})
+	if backlinks == nil {
+		backlinks = []Backlink{}
+	}
+	return backlinks, nil
+}
+
+func hasTrailingPathSlash(p string) bool {
+	trimmed := strings.TrimSpace(p)
+	return strings.HasSuffix(trimmed, "/") || strings.HasSuffix(trimmed, "\\")
+}
+
+func isEventsPath(rel string) bool {
+	return rel == "events" || strings.HasPrefix(rel, "events/")
+}
+
+func isHiddenMetadataPath(rel string) bool {
+	return rel == ".braindump" || strings.HasPrefix(rel, ".braindump/")
+}
+
+func writeScopeForExistingFile(relPath string) ports.WriteScope {
+	if isEventsPath(relPath) {
+		return ports.WriteScopeSystem
+	}
+	return ports.WriteScopeUser
+}
+
+func buildFastFilterNeedles(moveMap map[string]string) [][]byte {
+	if len(moveMap) > 16 {
+		return nil
+	}
+	var needles [][]byte
+	seen := make(map[string]struct{}, len(moveMap))
+	for oldFile := range moveMap {
+		base := path.Base(oldFile)
+		stem := strings.TrimSuffix(base, ".md")
+		tok := longestTokenNeedle(stem)
+		if len(tok) == 0 {
+			return nil
+		}
+		s := string(tok)
+		if _, ok := seen[s]; !ok {
+			seen[s] = struct{}{}
+			needles = append(needles, tok)
+		}
+	}
+	return needles
+}
+
+// longestTokenNeedle picks an RFC-3986 unreserved ASCII substring guaranteed to appear identically
+// whether raw or URL-percent-encoded. Returns nil for short or non-ASCII stems so no file is skipped.
+func longestTokenNeedle(stem string) []byte {
+	parts := strings.FieldsFunc(stem, func(r rune) bool {
+		isUpper := r >= 'A' && r <= 'Z'
+		isLower := r >= 'a' && r <= 'z'
+		isDigit := r >= '0' && r <= '9'
+		return !isUpper && !isLower && !isDigit && r != '-' && r != '_'
+	})
+	best := ""
+	for _, p := range parts {
+		if len(p) > len(best) {
+			best = p
+		}
+	}
+	if len(best) < 2 {
+		return nil
+	}
+	return []byte(best)
+}
+
+func containsAnyNeedle(data []byte, needles [][]byte) bool {
+	for _, n := range needles {
+		if bytes.Contains(data, n) {
+			return true
+		}
+	}
+	return false
+}
+
+// runBoundedGather executes fn over items synchronously for small slices and with a bounded worker pool for batch I/O.
+func runBoundedGather[In any, Out any](
+	ctx context.Context,
+	items []In,
+	fn func(In) (Out, bool, error),
+) ([]Out, error) {
+	if len(items) == 0 {
+		return nil, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	if len(items) < 24 {
+		out := make([]Out, 0, len(items))
+		for _, item := range items {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			val, keep, err := fn(item)
+			if err != nil {
+				return nil, err
+			}
+			if keep {
+				out = append(out, val)
+			}
+		}
+		return out, nil
+	}
+
+	workers := runtime.GOMAXPROCS(0) * 2
+	if workers < 4 {
+		workers = 4
+	}
+	if workers > 16 {
+		workers = 16
+	}
+	if workers > len(items) {
+		workers = len(items)
+	}
+
+	var (
+		mu       sync.Mutex
+		out      = make([]Out, 0, len(items))
+		firstErr error
+		nextIdx  int
+		wg       sync.WaitGroup
+	)
+
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			var local []Out
+			for {
+				mu.Lock()
+				if firstErr != nil || nextIdx >= len(items) {
+					mu.Unlock()
+					break
+				}
+				idx := nextIdx
+				nextIdx++
+				mu.Unlock()
+
+				if err := ctx.Err(); err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					break
+				}
+
+				val, keep, err := fn(items[idx])
+				if err != nil {
+					mu.Lock()
+					if firstErr == nil {
+						firstErr = err
+					}
+					mu.Unlock()
+					break
+				}
+				if keep {
+					local = append(local, val)
+				}
+			}
+			if len(local) > 0 {
+				mu.Lock()
+				out = append(out, local...)
+				mu.Unlock()
+			}
+		}()
+	}
+
+	wg.Wait()
+	if firstErr != nil {
+		return nil, firstErr
+	}
+	return out, nil
+}
