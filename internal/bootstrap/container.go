@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/events"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/refactor"
@@ -125,6 +126,7 @@ type Container struct {
 	WebPageFetcher    weblinks.PageFetcher
 	SystemService     *SystemService
 	MindService       *mind.Service
+	EventService      *events.Service
 	RefactorService   *refactor.Service
 	TemplateService   *templates.Service
 	SessionManager    *session.SessionManager
@@ -213,6 +215,11 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		return nil, fmt.Errorf("wire TemplateService: %w", err)
 	}
 
+	eventSvc, err := events.NewServiceWithTemplates(deps.Clock, deps.EventBus, templateSvc)
+	if err != nil {
+		return nil, fmt.Errorf("wire EventService: %w", err)
+	}
+
 	return &Container{
 		Config:            cfg,
 		Logger:            logger,
@@ -224,6 +231,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		WebPageFetcher:    deps.WebPageFetcher,
 		SystemService:     NewSystemService(deps.Clock, deps.MindRegistry, deps.GlobalSessionStore),
 		MindService:       mindSvc,
+		EventService:      eventSvc,
 		RefactorService:   refactorSvc,
 		TemplateService:   templateSvc,
 		SessionManager:    sessionMgr,

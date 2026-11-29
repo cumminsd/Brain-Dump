@@ -1,0 +1,470 @@
+package events_test
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/testkit"
+)
+
+func newTestService(t *testing.T) (*events.Service, *testkit.FixedClock, *testkit.InMemoryEventBus, *testkit.InMemoryMindFS) {
+	t.Helper()
+	loc := time.FixedZone("MST", -7*3600)
+	clk := testkit.NewFixedClock(time.Date(2026, 11, 28, 14, 30, 0, 0, loc))
+	bus := testkit.NewInMemoryEventBus()
+	fs := testkit.NewInMemoryMindFSWithClock(clk)
+	svc, err := events.NewService(clk, bus)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+	return svc, clk, bus, fs
+}
+
+func TestNewService_FailFastOnNilDeps(t *testing.T) {
+	t.Parallel()
+	clk := testkit.NewFixedClock(time.Now())
+	bus := testkit.NewInMemoryEventBus()
+
+	if _, err := events.NewService(nil, bus); !errors.Is(err, events.ErrNilClock) {
+		t.Fatalf("expected ErrNilClock, got %v", err)
+	}
+	if _, err := events.NewService(clk, nil); !errors.Is(err, events.ErrNilEventBus) {
+		t.Fatalf("expected ErrNilEventBus, got %v", err)
+	}
+}
+
+func TestCreateEvent_GuardedNamingAndCollision(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, bus, fs := newTestService(t)
+
+	if err := fs.WriteFileAtomic(ctx, "Projects/Project-Alpha.md", []byte("# Project Alpha\n\nNotes here.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	var created []events.EventRecord
+	unsub := bus.Subscribe(events.TopicEventCreated, func(p any) {
+		if rec, ok := p.(events.EventRecord); ok {
+			created = append(created, rec)
+		}
+	})
+	defer unsub()
+
+	rec1, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title: "Q4 Architecture Sync",
+		Body:  "Discussed storage with [[Projects/Project-Alpha]].",
+		Tags:  []string{"architecture", "q4-planning"},
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent 1 failed: %v", err)
+	}
+	if rec1.RelPath != "events/2026-11-28T14-30-00.md" {
+		t.Fatalf("unexpected RelPath: %q", rec1.RelPath)
+	}
+	if !strings.HasPrefix(rec1.ID, "evt_") {
+		t.Fatalf("expected evt_ prefix on ID, got %q", rec1.ID)
+	}
+
+	// Same-second collision must append -<short-id> instead of overwriting.
+	rec2, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title: "Follow-up Sync",
+		Body:  "Second event in same second.",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent 2 failed: %v", err)
+	}
+	if rec2.RelPath == rec1.RelPath {
+		t.Fatalf("same-second collision overwrote %q", rec1.RelPath)
+	}
+	if !strings.HasPrefix(rec2.RelPath, "events/2026-11-28T14-30-00-") || !strings.HasSuffix(rec2.RelPath, ".md") {
+		t.Fatalf("unexpected collision path: %q", rec2.RelPath)
+	}
+	if len(created) != 2 {
+		t.Fatalf("expected 2 TopicEventCreated broadcasts, got %d", len(created))
+	}
+
+	// Verify Project-Alpha.md footer was updated automatically.
+	noteBytes, err := fs.ReadFile(ctx, "Projects/Project-Alpha.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteStr := string(noteBytes)
+	if !strings.Contains(noteStr, events.FooterStartMarker) || !strings.Contains(noteStr, "[[events/2026-11-28T14-30-00|2026-11-28 14:30 — Q4 Architecture Sync]]") {
+		t.Fatalf("expected Project-Alpha.md footer to contain new event link, got:\n%s", noteStr)
+	}
+}
+
+func TestCreateEvent_WithTemplateAndQuickCapture(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, _, fs := newTestService(t)
+
+	tpl := "# {{title}}\nDate: {{date}} {{time}}\n- [ ] Action item\n"
+	if err := fs.WriteFileAtomic(ctx, "templates/meeting.md", []byte(tpl), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	rec, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title:        "Design Review",
+		TemplateName: "meeting",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent with template failed: %v", err)
+	}
+	if !strings.Contains(rec.RawMarkdown, "Date: 2026-11-28 14:30") {
+		t.Fatalf("expected rendered template in RawMarkdown, got:\n%s", rec.RawMarkdown)
+	}
+
+	// QuickCapture
+	qc, err := svc.QuickCaptureEvent(ctx, fs, "Call vendor about SLA [[Projects/Alpha]]", []string{"People/Sarah"})
+	if err != nil {
+		t.Fatalf("QuickCaptureEvent failed: %v", err)
+	}
+	if qc.Title != "Call vendor about SLA [[Projects/Alpha]]" {
+		t.Fatalf("unexpected QuickCapture title: %q", qc.Title)
+	}
+	if !strings.Contains(qc.RawMarkdown, "[[People/Sarah]]") {
+		t.Fatalf("expected linked note in QuickCapture frontmatter, got:\n%s", qc.RawMarkdown)
+	}
+
+	if _, err := svc.QuickCaptureEvent(ctx, fs, "   \n\t ", nil); !errors.Is(err, events.ErrEmptyQuickCapture) {
+		t.Fatalf("expected ErrEmptyQuickCapture for blank input, got %v", err)
+	}
+}
+
+func TestReconcileNoteFooter_SortingCodeFenceSafetyAndVerifyOnOpen(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, _, fs := newTestService(t)
+
+	loc := time.FixedZone("MST", -7*3600)
+	t1 := time.Date(2026, 11, 25, 10, 0, 0, 0, loc)
+	t2 := time.Date(2026, 11, 28, 14, 30, 0, 0, loc)
+	t3 := time.Date(2026, 11, 29, 9, 15, 0, 0, loc)
+
+	note := strings.Join([]string{
+		"# Project Alpha",
+		"",
+		"Example fence:",
+		"```markdown",
+		"<!-- braindump:events:start -->",
+		"fake inside code block",
+		"<!-- braindump:events:end -->",
+		"```",
+		"",
+		"<!-- braindump:events:start -->",
+		"## Events",
+		"",
+		"- [[events/2026-11-25T10-00-00|2026-11-25 10:00 — Kickoff]]",
+		"<!-- braindump:events:end -->",
+		"",
+	}, "\n")
+
+	reconciled := svc.ReconcileNoteFooter(note, []events.LinkedEventRef{
+		{RelPath: "events/2026-11-25T10-00-00.md", OccurredAt: t1, Title: "Kickoff"},
+		{RelPath: "events/2026-11-29T09-15-00.md", OccurredAt: t3, Title: "Retro"},
+		{RelPath: "events/2026-11-28T14-30-00.md", OccurredAt: t2, Title: "Arch Sync"},
+	})
+
+	// Code block must be untouched.
+	if !strings.Contains(reconciled, "fake inside code block") {
+		t.Fatalf("fenced code block marker was corrupted:\n%s", reconciled)
+	}
+	// Real footer must be sorted newest at top: t3, t2, t1.
+	idx3 := strings.Index(reconciled, "2026-11-29 09:15 — Retro")
+	idx2 := strings.Index(reconciled, "2026-11-28 14:30 — Arch Sync")
+	idx1 := strings.Index(reconciled, "2026-11-25 10:00 — Kickoff")
+	if !(idx3 > 0 && idx3 < idx2 && idx2 < idx1) {
+		t.Fatalf("expected newest-first order (t3 < t2 < t1), got:\n%s", reconciled)
+	}
+
+	// VerifyOnOpen repairs stale note on disk and is idempotent on second call.
+	if err := fs.WriteFileAtomic(ctx, "Projects/Alpha.md", []byte(note), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	res1, err := svc.VerifyOnOpen(ctx, fs, "Projects/Alpha.md", []events.LinkedEventRef{
+		{RelPath: "events/2026-11-25T10-00-00.md", OccurredAt: t1, Title: "Kickoff"},
+		{RelPath: "events/2026-11-28T14-30-00.md", OccurredAt: t2, Title: "Arch Sync"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !res1.Repaired {
+		t.Fatalf("expected Repaired=true on stale footer")
+	}
+	res2, err := svc.VerifyOnOpen(ctx, fs, "Projects/Alpha.md", []events.LinkedEventRef{
+		{RelPath: "events/2026-11-25T10-00-00.md", OccurredAt: t1, Title: "Kickoff"},
+		{RelPath: "events/2026-11-28T14-30-00.md", OccurredAt: t2, Title: "Arch Sync"},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res2.Repaired {
+		t.Fatalf("expected Repaired=false when already reconciled")
+	}
+}
+
+func TestStreamEventBufferDelta_LiveKeystrokePreview(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, bus, _ := newTestService(t)
+
+	var mu sync.Mutex
+	var previews []events.LivePreviewPayload
+	unsub := bus.Subscribe(events.TopicEventLivePreview, func(p any) {
+		mu.Lock()
+		defer mu.Unlock()
+		if payload, ok := p.(events.LivePreviewPayload); ok {
+			previews = append(previews, payload)
+		}
+	})
+	defer unsub()
+
+	raw := `---
+type: event
+id: evt_123
+created_at: 2026-11-28T14:30:00-07:00
+title: Live Sync
+links:
+  - "[[People/Sarah-Chen]]"
+---
+
+Working on [[Projects/Project-Alpha|Alpha]] and ` + "`[[Ignored/InlineCode]]`" + `.
+` + "```" + `
+[[Ignored/CodeFence]]
+` + "```" + `
+`
+	emitted, err := svc.StreamEventBufferDelta(ctx, "events/2026-11-28T14-30-00.md", raw)
+	if err != nil {
+		t.Fatalf("StreamEventBufferDelta failed: %v", err)
+	}
+	if len(emitted) != 2 {
+		t.Fatalf("expected 2 live preview targets, got %d: %+v", len(emitted), emitted)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(previews) != 2 {
+		t.Fatalf("expected 2 bus deliveries, got %d", len(previews))
+	}
+	if previews[0].TargetNote != "People/Sarah-Chen.md" || previews[1].TargetNote != "Projects/Project-Alpha.md" {
+		t.Fatalf("unexpected targets: %+v", previews)
+	}
+	if !strings.Contains(previews[0].FormattedLine, "2026-11-28 14:30 — Live Sync") {
+		t.Fatalf("unexpected formatted line: %q", previews[0].FormattedLine)
+	}
+}
+
+func TestRescheduleEvent_UpdatesFrontmatterAudioLinksAndFooters(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, bus, fs := newTestService(t)
+
+	loc := time.FixedZone("MST", -7*3600)
+	oldTS := "2026-11-28T14-30-00"
+	oldEventPath := "events/" + oldTS + ".md"
+	oldAudioPath := "assets/audio/" + oldTS + ".opus"
+
+	eventMD := `---
+type: event
+id: evt_resched1
+created_at: 2026-11-28T14:30:00-07:00
+title: Q4 Architecture Sync
+links:
+  - "[[Projects/Project-Alpha]]"
+audio: "[[assets/audio/2026-11-28T14-30-00.opus]]"
+---
+
+# Q4 Architecture Sync
+
+Notes for [[Projects/Project-Alpha]].
+`
+	otherEventMD := `---
+type: event
+id: evt_other
+created_at: 2026-11-28T16:00:00-07:00
+title: Follow-up
+---
+
+See [[events/2026-11-28T14-30-00|Q4 Architecture Sync]].
+`
+	noteMD := `# Project Alpha
+
+<!-- braindump:events:start -->
+## Events
+
+- [[events/2026-11-28T16-00-00|2026-11-28 16:00 — Follow-up]]
+- [[events/2026-11-28T14-30-00|2026-11-28 14:30 — Q4 Architecture Sync]]
+<!-- braindump:events:end -->
+`
+	if err := fs.WriteFileAtomic(ctx, oldEventPath, []byte(eventMD), ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "events/2026-11-28T16-00-00.md", []byte(otherEventMD), ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, oldAudioPath, []byte("opus-bytes"), ports.WriteScopeSystem); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "Projects/Project-Alpha.md", []byte(noteMD), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	var busEvents []events.RescheduleResult
+	unsub := bus.Subscribe(events.TopicEventRescheduled, func(p any) {
+		if r, ok := p.(events.RescheduleResult); ok {
+			busEvents = append(busEvents, r)
+		}
+	})
+	defer unsub()
+
+	newTime := time.Date(2026, 11, 29, 9, 0, 0, 0, loc)
+	res, err := svc.RescheduleEvent(ctx, fs, oldEventPath, newTime)
+	if err != nil {
+		t.Fatalf("RescheduleEvent failed: %v", err)
+	}
+	if res.NewPath != "events/2026-11-29T09-00-00.md" {
+		t.Fatalf("unexpected NewPath: %q", res.NewPath)
+	}
+	if res.NewAudioPath != "assets/audio/2026-11-29T09-00-00.opus" {
+		t.Fatalf("unexpected NewAudioPath: %q", res.NewAudioPath)
+	}
+	if len(busEvents) != 1 {
+		t.Fatalf("expected 1 TopicEventRescheduled event, got %d", len(busEvents))
+	}
+
+	// Old event and audio should be gone.
+	if _, err := fs.ReadFile(ctx, oldEventPath); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected old event to be removed, got %v", err)
+	}
+	if _, err := fs.ReadFile(ctx, oldAudioPath); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected old audio to be removed, got %v", err)
+	}
+
+	// New event should have updated created_at and audio frontmatter.
+	newEventBytes, err := fs.ReadFile(ctx, res.NewPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	newEventStr := string(newEventBytes)
+	if !strings.Contains(newEventStr, "created_at: 2026-11-29T09:00:00-07:00") {
+		t.Fatalf("created_at not updated:\n%s", newEventStr)
+	}
+	if !strings.Contains(newEventStr, "[[assets/audio/2026-11-29T09-00-00.opus]]") {
+		t.Fatalf("audio frontmatter not updated:\n%s", newEventStr)
+	}
+
+	// Other event link should be rewritten.
+	otherBytes, err := fs.ReadFile(ctx, "events/2026-11-28T16-00-00.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(otherBytes), "[[events/2026-11-29T09-00-00|Q4 Architecture Sync]]") {
+		t.Fatalf("other event link not rewritten:\n%s", string(otherBytes))
+	}
+
+	// Note footer should be rewritten AND re-sorted so 2026-11-29 is now ABOVE 2026-11-28.
+	noteBytes, err := fs.ReadFile(ctx, "Projects/Project-Alpha.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	noteStr := string(noteBytes)
+	idxNew := strings.Index(noteStr, "2026-11-29 09:00 — Q4 Architecture Sync")
+	idxOld := strings.Index(noteStr, "2026-11-28 16:00 — Follow-up")
+	if !(idxNew > 0 && idxNew < idxOld) {
+		t.Fatalf("expected rescheduled event to sort to top of Note footer, got:\n%s", noteStr)
+	}
+}
+
+func TestCompileDailyNote_ChronologicalOldestToNewest(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, _, fs := newTestService(t)
+
+	loc := time.FixedZone("MST", -7*3600)
+	_, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title:      "Afternoon Sync",
+		Body:       "Afternoon body",
+		OccurredAt: time.Date(2026, 11, 28, 15, 0, 0, 0, loc),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title:      "Morning Standup",
+		Body:       "Morning body",
+		OccurredAt: time.Date(2026, 11, 28, 9, 0, 0, 0, loc),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title:      "Next Day",
+		Body:       "Different date",
+		OccurredAt: time.Date(2026, 11, 29, 9, 0, 0, 0, loc),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	daily, err := svc.CompileDailyNote(ctx, fs, "2026-11-28")
+	if err != nil {
+		t.Fatalf("CompileDailyNote failed: %v", err)
+	}
+	if daily.URI != "daily://2026-11-28" || !daily.ReadOnly {
+		t.Fatalf("unexpected DailyNote header: %+v", daily)
+	}
+	if len(daily.Cards) != 2 {
+		t.Fatalf("expected 2 cards for 2026-11-28, got %d", len(daily.Cards))
+	}
+	if daily.Cards[0].Title != "Morning Standup" || daily.Cards[1].Title != "Afternoon Sync" {
+		t.Fatalf("expected oldest-to-newest order, got %q then %q", daily.Cards[0].Title, daily.Cards[1].Title)
+	}
+	if daily.Cards[0].Body != "Morning body" {
+		t.Fatalf("unexpected card body: %q", daily.Cards[0].Body)
+	}
+
+	if _, err := svc.CompileDailyNote(ctx, fs, "not-a-date"); !errors.Is(err, events.ErrInvalidDate) {
+		t.Fatalf("expected ErrInvalidDate, got %v", err)
+	}
+}
+
+func TestCreateEvent_SanitizesYAMLNewlineInjectionAndUTF8QuickCapture(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 11, 29, 10, 0, 0, 0, time.UTC))
+	svc, err := events.NewService(clk, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs := testkit.NewInMemoryMindFSWithClock(clk)
+	_ = fs.WriteFileAtomic(ctx, "Projects/Alpha.md", []byte("# Alpha\n"), ports.WriteScopeUser)
+
+	// Title containing newlines and closing frontmatter delimiter must not break YAML or inject keys.
+	rec, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title: "Sync\n---\ninjected: evil\n<!-- braindump:events:end -->]]",
+		Links: []string{"[[Projects/Alpha]]", "[[templates/Meeting]]"},
+		Body:  "Body",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent failed: %v", err)
+	}
+	if strings.Contains(rec.RawMarkdown, "\ninjected: evil\n") {
+		t.Fatalf("YAML frontmatter injection succeeded:\n%s", rec.RawMarkdown)
+	}
+
+	// QuickCapture with multi-byte UTF-8 emojis > 80 bytes must truncate cleanly on rune boundaries.
+	emojiText := strings.Repeat("🧠", 90)
+	qRec, err := svc.QuickCaptureEvent(ctx, fs, emojiText, nil)
+	if err != nil {
+		t.Fatalf("QuickCaptureEvent failed: %v", err)
+	}
+	if len([]rune(qRec.Title)) != 80 {
+		t.Fatalf("expected 80 runes in QuickCapture title, got %d", len([]rune(qRec.Title)))
+	}
+}

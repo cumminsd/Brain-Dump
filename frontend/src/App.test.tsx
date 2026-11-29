@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { render, screen } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { App, type SystemGateway } from "./App";
 
 describe("Brain Dump Workspace Shell", () => {
@@ -47,5 +47,54 @@ describe("Brain Dump Workspace Shell", () => {
 
     expect(await screen.findByText(/Detached Workspace Window \(detached-2\)/i)).toBeInTheDocument();
     window.history.replaceState({}, "", "/");
+  });
+
+  it("routes daily:// and todos://board tabs to DailyNoteView and TodoBoardView", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0",
+        ready: true,
+        checkedAt: "2026-11-28T13:15:00Z",
+      }),
+    };
+
+    const { container } = render(<App gateway={fakeGateway} />);
+    expect(await screen.findByText(/Format Verified/i)).toBeInTheDocument();
+
+    // Open Today's Virtual Daily Note via Activity Rail Calendar -> Open Today's Virtual Daily Note
+    const calendarBtn = screen.getByRole("button", { name: "Calendar" });
+    fireEvent.click(calendarBtn);
+    const openTodayBtn = await screen.findByRole("button", { name: /Open Today's Virtual Daily Note/i });
+    fireEvent.click(openTodayBtn);
+    expect(await screen.findByText("Read-Only")).toBeInTheDocument();
+    expect(screen.getByRole("region", { name: /^Daily Note /i })).toBeInTheDocument();
+
+    // Open Todos board tab via initialPanes and verify TodoBoardView renders
+    render(
+      <App
+        gateway={fakeGateway}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-todos",
+                uri: "todos://board",
+                title: "Todos",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+    expect(await screen.findByText(/Work Mind Todos/i)).toBeInTheDocument();
+    expect(container).toBeTruthy();
   });
 });
