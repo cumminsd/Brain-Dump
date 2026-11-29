@@ -26,6 +26,8 @@ const (
 	TopicWALActive = "durability.wal_active"
 	// TopicSaved is emitted on WindowEventBus when a buffer is atomically saved to disk.
 	TopicSaved = "durability.saved"
+	// TopicSaveError is emitted on WindowEventBus when a background WAL sync or save fails.
+	TopicSaveError = "durability.error"
 )
 
 var (
@@ -49,6 +51,12 @@ type StatusEvent struct {
 	RelPath   string    `json:"relPath"`
 	SHA256    string    `json:"sha256"`
 	Timestamp time.Time `json:"timestamp"`
+}
+
+// ErrorEvent is broadcast on WindowEventBus when a background persistence step fails.
+type ErrorEvent struct {
+	Path string `json:"path"`
+	Err  string `json:"err"`
 }
 
 // Config configures the Auto-Save Coordinator with explicit dependencies.
@@ -108,8 +116,17 @@ type Coordinator struct {
 	closed  bool
 	buffers map[string]*bufferState
 
+	// ticks tracks in-flight background timer callbacks so Close can drain them.
+	ticks sync.WaitGroup
+
 	ioMu    sync.Mutex
-	ioLocks map[string]*sync.Mutex
+	ioLocks map[string]*pathLockEntry
+}
+
+// pathLockEntry is a per-path mutex with a reference count so idle entries can be evicted.
+type pathLockEntry struct {
+	mu   sync.Mutex
+	refs int
 }
 
 // NewCoordinator validates dependencies and constructs an Auto-Save Coordinator.
@@ -146,7 +163,7 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		idleDelay:   idleDelay,
 		maxInterval: maxInterval,
 		buffers:     make(map[string]*bufferState),
-		ioLocks:     make(map[string]*sync.Mutex),
+		ioLocks:     make(map[string]*pathLockEntry),
 	}, nil
 }
 
@@ -173,15 +190,45 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
-func (c *Coordinator) pathLock(cleanRel string) *sync.Mutex {
+// lockPath acquires the per-path I/O lock and returns its release func, which also evicts
+// the entry once no goroutine holds or awaits it.
+func (c *Coordinator) lockPath(cleanRel string) func() {
 	c.ioMu.Lock()
-	defer c.ioMu.Unlock()
 	lk, ok := c.ioLocks[cleanRel]
 	if !ok {
-		lk = &sync.Mutex{}
+		lk = &pathLockEntry{}
 		c.ioLocks[cleanRel] = lk
 	}
-	return lk
+	lk.refs++
+	c.ioMu.Unlock()
+
+	lk.mu.Lock()
+	return func() {
+		lk.mu.Unlock()
+		c.ioMu.Lock()
+		lk.refs--
+		if lk.refs == 0 {
+			delete(c.ioLocks, cleanRel)
+		}
+		c.ioMu.Unlock()
+	}
+}
+
+// backgroundTick runs a timer-driven Tick, surfacing failures on the EventBus. It is a no-op
+// once the coordinator is closed; Close waits for any tick already admitted here.
+func (c *Coordinator) backgroundTick() {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return
+	}
+	c.ticks.Add(1)
+	c.mu.Unlock()
+	defer c.ticks.Done()
+
+	c.tick(context.Background(), func(path string, err error) {
+		c.bus.Emit(TopicSaveError, ErrorEvent{Path: path, Err: err.Error()})
+	})
 }
 
 // UpdateBuffer records an in-memory editor mutation and schedules WAL + auto-save timers.
@@ -232,24 +279,26 @@ func (c *Coordinator) UpdateBuffer(_ context.Context, relPath string, content []
 func (c *Coordinator) scheduleTimersLocked(buf *bufferState) {
 	if buf.walTimer == nil {
 		buf.walTimer = time.AfterFunc(c.walDelay, func() {
-			_ = c.Tick(context.Background())
+			c.backgroundTick()
 		})
 	}
 	if buf.idleTimer != nil {
 		buf.idleTimer.Stop()
 	}
-	buf.idleTimer = time.AfterFunc(c.idleDelay, func() {
-		_ = c.Tick(context.Background())
-	})
+	buf.idleTimer = time.AfterFunc(c.idleDelay, c.backgroundTick)
 	if buf.maxTimer == nil {
-		buf.maxTimer = time.AfterFunc(c.maxInterval, func() {
-			_ = c.Tick(context.Background())
-		})
+		buf.maxTimer = time.AfterFunc(c.maxInterval, c.backgroundTick)
 	}
 }
 
 // Tick evaluates all open buffers against the injected Clock and runs any due WAL or disk flushes.
 func (c *Coordinator) Tick(ctx context.Context) error {
+	var errs []error
+	c.tick(ctx, func(_ string, err error) { errs = append(errs, err) })
+	return errors.Join(errs...)
+}
+
+func (c *Coordinator) tick(ctx context.Context, report func(path string, err error)) {
 	now := c.clock.Now().UTC()
 
 	var toFlush []string
@@ -275,24 +324,21 @@ func (c *Coordinator) Tick(ctx context.Context) error {
 	sort.Strings(toWAL)
 	sort.Strings(toFlush)
 
-	var errs []error
 	for _, rel := range toWAL {
 		if err := c.syncWALForPath(ctx, rel); err != nil {
-			errs = append(errs, err)
+			report(rel, err)
 		}
 	}
 	for _, rel := range toFlush {
 		if err := c.flushPath(ctx, rel); err != nil {
-			errs = append(errs, err)
+			report(rel, err)
 		}
 	}
-	return errors.Join(errs...)
 }
 
 func (c *Coordinator) syncWALForPath(ctx context.Context, cleanRel string) error {
-	lk := c.pathLock(cleanRel)
-	lk.Lock()
-	defer lk.Unlock()
+	unlock := c.lockPath(cleanRel)
+	defer unlock()
 
 	c.mu.Lock()
 	buf, ok := c.buffers[cleanRel]
@@ -318,9 +364,7 @@ func (c *Coordinator) syncWALForPath(ctx context.Context, cleanRel string) error
 		}
 		if buf.rev > rev {
 			buf.firstUnwalledAt = buf.lastEditAt
-			buf.walTimer = time.AfterFunc(c.walDelay, func() {
-				_ = c.Tick(context.Background())
-			})
+			buf.walTimer = time.AfterFunc(c.walDelay, c.backgroundTick)
 		}
 	}
 	c.mu.Unlock()
@@ -335,9 +379,8 @@ func (c *Coordinator) syncWALForPath(ctx context.Context, cleanRel string) error
 }
 
 func (c *Coordinator) flushPath(ctx context.Context, cleanRel string) error {
-	lk := c.pathLock(cleanRel)
-	lk.Lock()
-	defer lk.Unlock()
+	unlock := c.lockPath(cleanRel)
+	defer unlock()
 
 	c.mu.Lock()
 	buf, ok := c.buffers[cleanRel]
@@ -366,6 +409,7 @@ func (c *Coordinator) flushPath(ctx context.Context, cleanRel string) error {
 	}
 	if buf.rev == rev {
 		buf.dirty = false
+		buf.content = nil // do not pin clean file contents in RAM
 		buf.stopTimers()
 	} else {
 		buf.firstDirtyAt = buf.lastEditAt
@@ -432,6 +476,9 @@ func (c *Coordinator) Close(ctx context.Context) error {
 		buf.stopTimers()
 	}
 	c.mu.Unlock()
+
+	// Drain background ticks admitted before closed was set, so shutdown never races a write.
+	c.ticks.Wait()
 
 	return flushErr
 }

@@ -59,16 +59,24 @@ func (c AppConfig) Validate() error {
 
 // LoadDesktopConfig resolves explicit OS directories at the composition root.
 func LoadDesktopConfig() (AppConfig, error) {
-	cfgDir, err := os.UserConfigDir()
+	return LoadDesktopConfigWith(os.UserConfigDir, os.UserHomeDir, os.Getenv)
+}
+
+// LoadDesktopConfigWith builds the desktop configuration from injected OS resolvers.
+func LoadDesktopConfigWith(
+	userConfigDir, userHomeDir func() (string, error),
+	getenv func(string) string,
+) (AppConfig, error) {
+	cfgDir, err := userConfigDir()
 	if err != nil || strings.TrimSpace(cfgDir) == "" {
 		return AppConfig{}, &FatalConfigError{Field: "AppDataDir", Reason: "unable to resolve OS user config directory"}
 	}
-	homeDir, err := os.UserHomeDir()
+	homeDir, err := userHomeDir()
 	if err != nil || strings.TrimSpace(homeDir) == "" {
 		return AppConfig{}, &FatalConfigError{Field: "DefaultMindsDir", Reason: "unable to resolve OS user home directory"}
 	}
 
-	logLevel := os.Getenv("BRAINDUMP_LOG_LEVEL")
+	logLevel := getenv("BRAINDUMP_LOG_LEVEL")
 	if logLevel == "" {
 		logLevel = "info"
 	}

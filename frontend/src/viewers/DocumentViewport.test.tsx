@@ -245,7 +245,7 @@ describe("spreadsheets", () => {
         mode="tab"
         initialState={initialState}
         deps={makeDeps({
-          "assets/excel/Book.xlsx": buildXlsx({
+          "assets/excel/Book.xlsx": await buildXlsx({
             Budget: [["Item", "Cost"], ["Pens", "3"], ["Paper", "9"]],
             Notes: [["Hello"]],
           }),

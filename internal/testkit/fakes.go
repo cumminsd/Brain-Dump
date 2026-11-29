@@ -1,7 +1,9 @@
 package testkit
 
 import (
+	"bytes"
 	"context"
+	"io"
 	"sort"
 	"sync"
 	"time"
@@ -40,10 +42,33 @@ type memFile struct {
 type InMemoryMindFS struct {
 	mu    sync.RWMutex
 	files map[string]memFile
+	clock ports.Clock
 }
 
+type wallClock struct{}
+
+func (wallClock) Now() time.Time { return time.Now().UTC() }
+
+// NewInMemoryMindFS returns an in-memory MindFS stamped by the UTC wall clock.
 func NewInMemoryMindFS() *InMemoryMindFS {
-	return &InMemoryMindFS{files: make(map[string]memFile)}
+	return NewInMemoryMindFSWithClock(wallClock{})
+}
+
+// NewInMemoryMindFSWithClock returns an in-memory MindFS whose mod times come from clock.
+// It panics on a nil clock: that is a test-wiring bug, not a runtime condition.
+func NewInMemoryMindFSWithClock(clock ports.Clock) *InMemoryMindFS {
+	if clock == nil {
+		panic("testkit: NewInMemoryMindFSWithClock requires a non-nil clock")
+	}
+	return &InMemoryMindFS{files: make(map[string]memFile), clock: clock}
+}
+
+func (fs *InMemoryMindFS) OpenReader(ctx context.Context, relPath string) (io.ReadCloser, error) {
+	data, err := fs.ReadFile(ctx, relPath)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
 }
 
 func (fs *InMemoryMindFS) ReadFile(_ context.Context, relPath string) ([]byte, error) {
@@ -72,7 +97,7 @@ func (fs *InMemoryMindFS) WriteFileAtomic(_ context.Context, relPath string, dat
 
 	fs.mu.Lock()
 	defer fs.mu.Unlock()
-	fs.files[clean] = memFile{data: cp, modTime: time.Now().UTC()}
+	fs.files[clean] = memFile{data: cp, modTime: fs.clock.Now()}
 	return nil
 }
 

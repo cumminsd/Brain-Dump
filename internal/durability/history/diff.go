@@ -176,14 +176,16 @@ func myersDiff(a, b []string) []DiffLine {
 	maxD := n + m
 	offset := maxD
 	v := make([]int, 2*maxD+1)
+	// trace[d] holds only the active [-d..d] window of v as it stood before step d,
+	// so memory grows with the edit distance D (O(D^2)) instead of O(D*(N+M)).
 	trace := make([][]int, 0, 64)
 
 	var finalD int
 found:
 	for d := 0; d <= maxD; d++ {
-		vCopy := make([]int, len(v))
-		copy(vCopy, v)
-		trace = append(trace, vCopy)
+		window := make([]int, 2*d+1)
+		copy(window, v[offset-d:offset+d+1])
+		trace = append(trace, window)
 
 		for k := -d; k <= d; k += 2 {
 			var x int
@@ -209,15 +211,15 @@ found:
 	x := n
 	y := m
 	for d := finalD; d > 0; d-- {
-		vPrev := trace[d]
+		vPrev := trace[d] // index with k+d
 		k := x - y
 		var prevK int
-		if k == -d || (k != d && vPrev[offset+k-1] < vPrev[offset+k+1]) {
+		if k == -d || (k != d && vPrev[d+k-1] < vPrev[d+k+1]) {
 			prevK = k + 1
 		} else {
 			prevK = k - 1
 		}
-		prevX := vPrev[offset+prevK]
+		prevX := vPrev[d+prevK]
 		prevY := prevX - prevK
 
 		for x > prevX && y > prevY {

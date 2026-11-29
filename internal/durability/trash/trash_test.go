@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,55 @@ func TestService_PurgeExpired_7DayRetentionViaInjectedClock(t *testing.T) {
 	items, _ := svc.ListTrash(ctx)
 	if len(items) != 1 || items[0].TrashPath != delRecent.Item.TrashPath {
 		t.Fatalf("expected only recent item remaining in trash, got %+v", items)
+	}
+}
+
+// streamingFS forbids ReadFile on binary assets and serves them through OpenReader instead.
+type streamingFS struct {
+	ports.MindFS
+	openReaders int
+}
+
+func (s *streamingFS) ReadFile(ctx context.Context, rel string) ([]byte, error) {
+	if strings.HasPrefix(rel, "assets/") || strings.Contains(rel, "/assets/") {
+		return nil, errors.New("ReadFile must not load binary assets into memory")
+	}
+	return s.MindFS.ReadFile(ctx, rel)
+}
+
+func (s *streamingFS) OpenReader(ctx context.Context, rel string) (io.ReadCloser, error) {
+	s.openReaders++
+	data, err := s.MindFS.ReadFile(ctx, rel)
+	if err != nil {
+		return nil, err
+	}
+	return io.NopCloser(bytes.NewReader(data)), nil
+}
+
+func TestService_SoftDeleteAndRestore_StreamHashBinaryAssets(t *testing.T) {
+	ctx := context.Background()
+	inner := testkit.NewInMemoryMindFS()
+	payload := bytes.Repeat([]byte{0xAB, 0xCD}, 4096)
+	if err := inner.WriteFileAtomic(ctx, "assets/images/pic.png", payload, ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	fs := &streamingFS{MindFS: inner}
+	svc, err := trash.NewService(fs, testkit.NewFixedClock(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := svc.SoftDelete(ctx, "assets/images/pic.png")
+	if err != nil {
+		t.Fatalf("SoftDelete should stream-hash via OpenReader: %v", err)
+	}
+	if res.Item.SizeBytes != int64(len(payload)) {
+		t.Fatalf("SizeBytes = %d, want %d", res.Item.SizeBytes, len(payload))
+	}
+	if _, err := svc.Restore(ctx, res.Item.ID); err != nil {
+		t.Fatalf("Restore should stream-verify via OpenReader: %v", err)
+	}
+	if fs.openReaders == 0 {
+		t.Fatal("OpenReader was never used")
 	}
 }

@@ -64,6 +64,8 @@ type WorkspaceTabsUpdatedEvent struct {
 	Windows      map[string]WindowLayoutState `json:"windows"`
 }
 
+const detachedWindowTitle = "Brain Dump — Detached Workspace"
+
 // CoordinatorConfig wires dependencies into WindowCoordinator.
 type CoordinatorConfig struct {
 	SessionManager *SessionManager
@@ -80,6 +82,7 @@ type WindowCoordinator struct {
 	clock   ports.Clock
 	unsubFn func()
 
+	persistMu sync.Mutex // serializes disk persists; always acquired before mu
 	mu        sync.Mutex
 	undockSeq uint64
 	global    UISession
@@ -120,8 +123,11 @@ func NewWindowCoordinator(cfg CoordinatorConfig) (*WindowCoordinator, error) {
 		if !ok {
 			return
 		}
-		_, _ = c.ApplyFileMove(context.Background(), oldPath, newPath)
+		if _, err := c.ApplyFileMove(context.Background(), oldPath, newPath); err != nil {
+			c.emitError("apply file move", err)
+		}
 	})
+	cfg.SessionManager.SetFlushErrorHandler(func(err error) { c.emitError("flush session", err) })
 	return c, nil
 }
 
@@ -132,40 +138,34 @@ func (c *WindowCoordinator) Bootstrap(ctx context.Context) (RestoredSession, err
 		return RestoredSession{}, fmt.Errorf("list displays: %w", err)
 	}
 
-	c.mu.Lock()
 	restored, err := c.mgr.Restore(ctx, displays)
 	if err != nil {
-		c.mu.Unlock()
 		return RestoredSession{}, err
 	}
 
 	for _, win := range restored.Global.Windows {
 		title := "Brain Dump"
 		if !win.IsPrimary {
-			title = "Brain Dump — Detached Workspace"
+			title = detachedWindowTitle
 		}
 		if err := c.driver.SpawnWindow(ctx, SpawnWindowOptions{
 			Geometry: win,
 			Title:    title,
-			URL:      fmt.Sprintf("/?windowId=%s", win.WindowID),
+			URL:      windowURL(win.WindowID),
 		}); err != nil {
-			c.mu.Unlock()
 			return RestoredSession{}, fmt.Errorf("spawn window %q: %w", win.WindowID, err)
 		}
 	}
 
+	c.mu.Lock()
 	c.global = cloneUISession(restored.Global)
 	c.workspace = cloneMindWorkspace(restored.Workspace)
-	if err := c.persistLocked(ctx); err != nil {
-		c.mu.Unlock()
-		return RestoredSession{}, err
-	}
-	emitPayload := RestoredSession{
-		Global:    cloneUISession(c.global),
-		Workspace: cloneMindWorkspace(c.workspace),
-	}
 	c.mu.Unlock()
 
+	if err := c.persist(ctx); err != nil {
+		return RestoredSession{}, err
+	}
+	emitPayload := c.restoredSnapshot()
 	c.bus.Emit(TopicSessionRestored, emitPayload)
 	return emitPayload, nil
 }
@@ -178,8 +178,6 @@ func (c *WindowCoordinator) SetWorkspaceState(ctx context.Context, mindPath stri
 	}
 
 	c.mu.Lock()
-	defer c.mu.Unlock()
-
 	nowStr := c.clock.Now().UTC().Format(time.RFC3339)
 	c.workspace = normalizeWorkspace(ws, nowStr)
 	c.global.ActiveMindPath = mindPath
@@ -191,7 +189,9 @@ func (c *WindowCoordinator) SetWorkspaceState(ctx context.Context, mindPath stri
 	} else {
 		c.global.Windows = clampAllWindows(c.global.Windows, displays)
 	}
-	return c.persistLocked(ctx)
+	c.mu.Unlock()
+
+	return c.persist(ctx)
 }
 
 // Snapshot returns an immutable copy of current global and Mind workspace states.
@@ -201,45 +201,65 @@ func (c *WindowCoordinator) Snapshot() (UISession, MindWorkspace) {
 	return cloneUISession(c.global), cloneMindWorkspace(c.workspace)
 }
 
+// undockPlan is the immutable result of validating an UndockRequest under c.mu.
+type undockPlan struct {
+	srcWindowID    string
+	targetWindowID string
+	geometry       WindowGeometry
+}
+
 // UndockGroupToNewWindow tears a pane or tab selection out of source window into a new native OS window.
+//
+// c.mu is held only to plan and to commit; the native SpawnWindow call and disk persist run unlocked so a
+// driver that calls back into the coordinator cannot deadlock.
 func (c *WindowCoordinator) UndockGroupToNewWindow(ctx context.Context, req UndockRequest) (WindowGeometry, WindowLayoutState, error) {
 	displays, err := c.driver.ListDisplays(ctx)
 	if err != nil {
 		return WindowGeometry{}, WindowLayoutState{}, fmt.Errorf("list displays: %w", err)
 	}
 
-	c.mu.Lock()
-	srcWindowID := req.SourceWindowID
-	if srcWindowID == "" {
-		srcWindowID = PrimaryWindowID
-	}
-	srcLayout, ok := c.workspace.Windows[srcWindowID]
-	if !ok {
-		c.mu.Unlock()
-		return WindowGeometry{}, WindowLayoutState{}, fmt.Errorf("%w: %s", ErrWindowNotFound, srcWindowID)
+	plan, err := c.planUndock(req, displays)
+	if err != nil {
+		return WindowGeometry{}, WindowLayoutState{}, err
 	}
 
-	paneIdx := -1
-	for i, p := range srcLayout.Panes {
-		if p.PaneID == req.SourcePaneID {
-			paneIdx = i
-			break
+	if err := c.driver.SpawnWindow(ctx, SpawnWindowOptions{
+		Geometry: plan.geometry,
+		Title:    detachedWindowTitle,
+		URL:      windowURL(plan.targetWindowID),
+	}); err != nil {
+		return WindowGeometry{}, WindowLayoutState{}, fmt.Errorf("spawn detached window: %w", err)
+	}
+
+	layout, err := c.commitUndock(req, plan)
+	if err != nil {
+		// State changed while the window was being spawned; do not leak the orphan window.
+		if closeErr := c.driver.CloseWindow(ctx, plan.targetWindowID); closeErr != nil {
+			c.emitError("close window", closeErr)
 		}
-	}
-	if paneIdx < 0 {
-		c.mu.Unlock()
-		return WindowGeometry{}, WindowLayoutState{}, fmt.Errorf("%w: %s", ErrPaneNotFound, req.SourcePaneID)
+		return WindowGeometry{}, WindowLayoutState{}, err
 	}
 
-	srcPane := srcLayout.Panes[paneIdx]
-	tornOutTabs, remainingTabs := partitionTabsForUndock(srcPane.Tabs, req.TabIDs)
-	if len(tornOutTabs) == 0 {
-		c.mu.Unlock()
-		return WindowGeometry{}, WindowLayoutState{}, ErrEmptyUndockGroup
+	if err := c.persist(ctx); err != nil {
+		return WindowGeometry{}, WindowLayoutState{}, err
 	}
 
-	ensureActiveTab(tornOutTabs)
-	tornOutTabs = OrderTabsPinnedFirst(tornOutTabs)
+	c.bus.Emit(TopicWindowUndocked, WindowUndockedEvent{
+		WindowGeometry: plan.geometry,
+		WindowLayout:   layout,
+		SourceWindowID: plan.srcWindowID,
+	})
+	return plan.geometry, cloneWindowLayout(layout), nil
+}
+
+func (c *WindowCoordinator) planUndock(req UndockRequest, displays []DisplayBounds) (undockPlan, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	src, err := c.locateUndockSourceLocked(req)
+	if err != nil {
+		return undockPlan{}, err
+	}
 
 	c.undockSeq++
 	targetWindowID := strings.TrimSpace(req.TargetWindowID)
@@ -247,59 +267,88 @@ func (c *WindowCoordinator) UndockGroupToNewWindow(ctx context.Context, req Undo
 		targetWindowID = fmt.Sprintf("undock-%d", c.undockSeq)
 	}
 
-	targetGeom := req.Geometry
-	targetGeom.WindowID = targetWindowID
-	targetGeom.IsPrimary = false
-	targetGeom.ZOrder = len(c.global.Windows)
-	clampedGeom := ClampWindowGeometry(targetGeom, displays)
+	geom := req.Geometry
+	geom.WindowID = targetWindowID
+	geom.IsPrimary = false
+	geom.ZOrder = len(c.global.Windows)
+	return undockPlan{
+		srcWindowID:    src.windowID,
+		targetWindowID: targetWindowID,
+		geometry:       ClampWindowGeometry(geom, displays),
+	}, nil
+}
 
-	if err := c.driver.SpawnWindow(ctx, SpawnWindowOptions{
-		Geometry: clampedGeom,
-		Title:    "Brain Dump — Detached Workspace",
-		URL:      fmt.Sprintf("/?windowId=%s", targetWindowID),
-	}); err != nil {
-		c.mu.Unlock()
-		return WindowGeometry{}, WindowLayoutState{}, fmt.Errorf("spawn detached window: %w", err)
+// commitUndock re-validates the source against current state and applies the tear-out.
+func (c *WindowCoordinator) commitUndock(req UndockRequest, plan undockPlan) (WindowLayoutState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	src, err := c.locateUndockSourceLocked(req)
+	if err != nil {
+		return WindowLayoutState{}, err
 	}
 
-	updatedSrcLayout := cloneWindowLayout(srcLayout)
-	if len(remainingTabs) == 0 && len(updatedSrcLayout.Panes) > 1 {
-		updatedSrcLayout.Panes = append(updatedSrcLayout.Panes[:paneIdx], updatedSrcLayout.Panes[paneIdx+1:]...)
+	updatedSrc := cloneWindowLayout(src.layout)
+	if len(src.remaining) == 0 && len(updatedSrc.Panes) > 1 {
+		updatedSrc.Panes = append(updatedSrc.Panes[:src.paneIdx], updatedSrc.Panes[src.paneIdx+1:]...)
 	} else {
-		ensureActiveTab(remainingTabs)
-		updatedSrcLayout.Panes[paneIdx].Tabs = OrderTabsPinnedFirst(remainingTabs)
+		ensureActiveTab(src.remaining)
+		updatedSrc.Panes[src.paneIdx].Tabs = OrderTabsPinnedFirst(src.remaining)
 	}
 
-	newWinLayout := WindowLayoutState{
-		WindowID:       targetWindowID,
+	newLayout := WindowLayoutState{
+		WindowID:       plan.targetWindowID,
 		DockviewLayout: append(json.RawMessage(nil), req.DockviewLayout...),
-		Panes: []PaneState{
-			{
-				PaneID: req.SourcePaneID,
-				Tabs:   tornOutTabs,
-			},
-		},
+		Panes:          []PaneState{{PaneID: req.SourcePaneID, Tabs: src.tornOut}},
 	}
 
-	c.workspace.Windows[srcWindowID] = updatedSrcLayout
-	c.workspace.Windows[targetWindowID] = newWinLayout
-	c.upsertWindowGeometryLocked(clampedGeom)
+	c.workspace.Windows[plan.srcWindowID] = updatedSrc
+	c.workspace.Windows[plan.targetWindowID] = newLayout
+	c.upsertWindowGeometryLocked(plan.geometry)
+	return cloneWindowLayout(newLayout), nil
+}
 
-	if err := c.persistLocked(ctx); err != nil {
-		c.mu.Unlock()
-		return WindowGeometry{}, WindowLayoutState{}, err
+type undockSource struct {
+	windowID  string
+	layout    WindowLayoutState
+	paneIdx   int
+	tornOut   []TabState
+	remaining []TabState
+}
+
+func (c *WindowCoordinator) locateUndockSourceLocked(req UndockRequest) (undockSource, error) {
+	srcWindowID := req.SourceWindowID
+	if srcWindowID == "" {
+		srcWindowID = PrimaryWindowID
+	}
+	layout, ok := c.workspace.Windows[srcWindowID]
+	if !ok {
+		return undockSource{}, fmt.Errorf("%w: %s", ErrWindowNotFound, srcWindowID)
 	}
 
-	geomCopy := clampedGeom
-	layoutCopy := cloneWindowLayout(newWinLayout)
-	c.mu.Unlock()
+	paneIdx := -1
+	for i, p := range layout.Panes {
+		if p.PaneID == req.SourcePaneID {
+			paneIdx = i
+			break
+		}
+	}
+	if paneIdx < 0 {
+		return undockSource{}, fmt.Errorf("%w: %s", ErrPaneNotFound, req.SourcePaneID)
+	}
 
-	c.bus.Emit(TopicWindowUndocked, WindowUndockedEvent{
-		WindowGeometry: geomCopy,
-		WindowLayout:   layoutCopy,
-		SourceWindowID: srcWindowID,
-	})
-	return geomCopy, layoutCopy, nil
+	tornOut, remaining := partitionTabsForUndock(layout.Panes[paneIdx].Tabs, req.TabIDs)
+	if len(tornOut) == 0 {
+		return undockSource{}, ErrEmptyUndockGroup
+	}
+	ensureActiveTab(tornOut)
+	return undockSource{
+		windowID:  srcWindowID,
+		layout:    layout,
+		paneIdx:   paneIdx,
+		tornOut:   OrderTabsPinnedFirst(tornOut),
+		remaining: remaining,
+	}, nil
 }
 
 // RedockWindowToMain merges all open tabs from an undocked OS window back into the primary window and closes it.
@@ -309,13 +358,47 @@ func (c *WindowCoordinator) RedockWindowToMain(ctx context.Context, undockedWind
 		return WindowLayoutState{}, ErrCannotRedockMain
 	}
 
-	c.mu.Lock()
-	detachedLayout, ok := c.workspace.Windows[trimmedID]
-	if !ok {
-		c.mu.Unlock()
+	if !c.hasWindowLayout(trimmedID) {
 		return WindowLayoutState{}, fmt.Errorf("%w: %s", ErrWindowNotFound, trimmedID)
 	}
 
+	if err := c.driver.CloseWindow(ctx, trimmedID); err != nil {
+		return WindowLayoutState{}, fmt.Errorf("close undocked window %q: %w", trimmedID, err)
+	}
+	if err := c.driver.FocusWindow(ctx, PrimaryWindowID); err != nil {
+		c.emitError("focus window", err)
+	}
+
+	mainCopy, err := c.commitRedock(trimmedID, targetPaneID)
+	if err != nil {
+		return WindowLayoutState{}, err
+	}
+	if err := c.persist(ctx); err != nil {
+		return WindowLayoutState{}, err
+	}
+
+	c.bus.Emit(TopicWindowRedocked, WindowRedockedEvent{
+		ClosedWindowID: trimmedID,
+		MainLayout:     mainCopy,
+	})
+	return mainCopy, nil
+}
+
+func (c *WindowCoordinator) hasWindowLayout(windowID string) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	_, ok := c.workspace.Windows[windowID]
+	return ok
+}
+
+func (c *WindowCoordinator) commitRedock(detachedID, targetPaneID string) (WindowLayoutState, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	detachedLayout, ok := c.workspace.Windows[detachedID]
+	if !ok {
+		return WindowLayoutState{}, fmt.Errorf("%w: %s", ErrWindowNotFound, detachedID)
+	}
 	mainLayout, ok := c.workspace.Windows[PrimaryWindowID]
 	if !ok {
 		mainLayout = WindowLayoutState{
@@ -343,33 +426,36 @@ func (c *WindowCoordinator) RedockWindowToMain(ctx context.Context, undockedWind
 	updatedMain.Panes[destIdx].Tabs = mergedTabs
 
 	c.workspace.Windows[PrimaryWindowID] = updatedMain
-	delete(c.workspace.Windows, trimmedID)
-	c.removeWindowGeometryLocked(trimmedID)
-
-	if err := c.driver.CloseWindow(ctx, trimmedID); err != nil {
-		c.mu.Unlock()
-		return WindowLayoutState{}, fmt.Errorf("close undocked window %q: %w", trimmedID, err)
-	}
-	_ = c.driver.FocusWindow(ctx, PrimaryWindowID)
-
-	if err := c.persistLocked(ctx); err != nil {
-		c.mu.Unlock()
-		return WindowLayoutState{}, err
-	}
-
-	mainCopy := cloneWindowLayout(updatedMain)
-	c.mu.Unlock()
-
-	c.bus.Emit(TopicWindowRedocked, WindowRedockedEvent{
-		ClosedWindowID: trimmedID,
-		MainLayout:     mainCopy,
-	})
-	return mainCopy, nil
+	delete(c.workspace.Windows, detachedID)
+	c.removeWindowGeometryLocked(detachedID)
+	return cloneWindowLayout(updatedMain), nil
 }
 
 // ApplyFileMove updates open tab URIs and titles across main and all undocked windows when files/folders move.
 func (c *WindowCoordinator) ApplyFileMove(ctx context.Context, oldPath, newPath string) (int, error) {
+	updatedCount, mindPath, winSnap := c.rewriteTabsLocked(oldPath, newPath)
+	if updatedCount == 0 {
+		return 0, nil
+	}
+
+	if err := c.persist(ctx); err != nil {
+		return updatedCount, err
+	}
+
+	c.bus.Emit(TopicWorkspaceTabsUpdated, WorkspaceTabsUpdatedEvent{
+		MindPath:     mindPath,
+		OldPath:      oldPath,
+		NewPath:      newPath,
+		UpdatedCount: updatedCount,
+		Windows:      winSnap,
+	})
+	return updatedCount, nil
+}
+
+func (c *WindowCoordinator) rewriteTabsLocked(oldPath, newPath string) (int, string, map[string]WindowLayoutState) {
 	c.mu.Lock()
+	defer c.mu.Unlock()
+
 	updatedCount := 0
 	for winID, layout := range c.workspace.Windows {
 		winChanged := false
@@ -396,29 +482,10 @@ func (c *WindowCoordinator) ApplyFileMove(ctx context.Context, oldPath, newPath 
 			c.workspace.Windows[winID] = nextLayout
 		}
 	}
-
 	if updatedCount == 0 {
-		c.mu.Unlock()
-		return 0, nil
+		return 0, "", nil
 	}
-
-	if err := c.persistLocked(ctx); err != nil {
-		c.mu.Unlock()
-		return updatedCount, err
-	}
-
-	mindPath := c.global.ActiveMindPath
-	winSnap := cloneMindWorkspace(c.workspace).Windows
-	c.mu.Unlock()
-
-	c.bus.Emit(TopicWorkspaceTabsUpdated, WorkspaceTabsUpdatedEvent{
-		MindPath:     mindPath,
-		OldPath:      oldPath,
-		NewPath:      newPath,
-		UpdatedCount: updatedCount,
-		Windows:      winSnap,
-	})
-	return updatedCount, nil
+	return updatedCount, c.global.ActiveMindPath, cloneMindWorkspace(c.workspace).Windows
 }
 
 // SwitchMind saves the outgoing Mind's workspace, reconciles OS windows, and restores the incoming Mind.
@@ -429,46 +496,57 @@ func (c *WindowCoordinator) SwitchMind(ctx context.Context, nextMindPath string)
 	}
 
 	c.mu.Lock()
+	outgoingMind := c.global.ActiveMindPath
+	outgoingWS := cloneMindWorkspace(c.workspace)
 	prevWindows := append([]WindowGeometry(nil), c.global.Windows...)
-	restored, err := c.mgr.SwitchMind(ctx, c.global.ActiveMindPath, c.workspace, prevWindows, nextMindPath, displays)
+	c.mu.Unlock()
+
+	restored, err := c.mgr.SwitchMind(ctx, outgoingMind, outgoingWS, prevWindows, nextMindPath, displays)
 	if err != nil {
-		c.mu.Unlock()
 		return RestoredSession{}, err
 	}
 
-	nextWinSet := make(map[string]WindowGeometry, len(restored.Global.Windows))
-	for _, w := range restored.Global.Windows {
-		nextWinSet[w.WindowID] = w
+	c.reconcileWindows(ctx, prevWindows, restored.Global.Windows)
+
+	c.mu.Lock()
+	c.global = cloneUISession(restored.Global)
+	c.workspace = cloneMindWorkspace(restored.Workspace)
+	c.mu.Unlock()
+
+	emitPayload := c.restoredSnapshot()
+	c.bus.Emit(TopicSessionRestored, emitPayload)
+	return emitPayload, nil
+}
+
+// reconcileWindows closes undocked windows absent from the incoming Mind and spawns the incoming ones.
+// Per-window driver failures are reported as session.error and do not abort the Mind switch.
+func (c *WindowCoordinator) reconcileWindows(ctx context.Context, prev, next []WindowGeometry) {
+	nextIDs := make(map[string]struct{}, len(next))
+	for _, w := range next {
+		nextIDs[w.WindowID] = struct{}{}
 	}
-	for _, oldWin := range prevWindows {
+	for _, oldWin := range prev {
 		if oldWin.WindowID == PrimaryWindowID || oldWin.IsPrimary {
 			continue
 		}
-		if _, keep := nextWinSet[oldWin.WindowID]; !keep {
-			_ = c.driver.CloseWindow(ctx, oldWin.WindowID)
+		if _, keep := nextIDs[oldWin.WindowID]; !keep {
+			if err := c.driver.CloseWindow(ctx, oldWin.WindowID); err != nil {
+				c.emitError("close window", fmt.Errorf("window %q: %w", oldWin.WindowID, err))
+			}
 		}
 	}
-	for _, newWin := range restored.Global.Windows {
+	for _, newWin := range next {
 		if newWin.WindowID == PrimaryWindowID || newWin.IsPrimary {
 			continue
 		}
-		_ = c.driver.SpawnWindow(ctx, SpawnWindowOptions{
+		if err := c.driver.SpawnWindow(ctx, SpawnWindowOptions{
 			Geometry: newWin,
-			Title:    "Brain Dump — Detached Workspace",
-			URL:      fmt.Sprintf("/?windowId=%s", newWin.WindowID),
-		})
+			Title:    detachedWindowTitle,
+			URL:      windowURL(newWin.WindowID),
+		}); err != nil {
+			c.emitError("spawn window", fmt.Errorf("window %q: %w", newWin.WindowID, err))
+		}
 	}
-
-	c.global = cloneUISession(restored.Global)
-	c.workspace = cloneMindWorkspace(restored.Workspace)
-	emitPayload := RestoredSession{
-		Global:    cloneUISession(c.global),
-		Workspace: cloneMindWorkspace(c.workspace),
-	}
-	c.mu.Unlock()
-
-	c.bus.Emit(TopicSessionRestored, emitPayload)
-	return emitPayload, nil
 }
 
 // Close unsubscribes EventBus listeners and flushes any pending debounced writes.
@@ -480,16 +558,38 @@ func (c *WindowCoordinator) Close() error {
 	return c.mgr.Flush(context.Background())
 }
 
-func (c *WindowCoordinator) persistLocked(ctx context.Context) error {
+// persist snapshots current state under c.mu, then writes it to disk with c.mu released.
+// persistMu orders concurrent persists so an older snapshot can never land after a newer one.
+func (c *WindowCoordinator) persist(ctx context.Context) error {
+	c.persistMu.Lock()
+	defer c.persistMu.Unlock()
+
+	c.mu.Lock()
 	nowStr := c.clock.Now().UTC().Format(time.RFC3339)
 	c.workspace = normalizeWorkspace(c.workspace, nowStr)
-	if strings.TrimSpace(c.global.ActiveMindPath) != "" {
-		if err := c.mgr.SaveMindWorkspace(ctx, c.global.ActiveMindPath, c.workspace); err != nil {
+	ws := cloneMindWorkspace(c.workspace)
+	global := cloneUISession(c.global)
+	c.mu.Unlock()
+
+	if strings.TrimSpace(global.ActiveMindPath) != "" {
+		if err := c.mgr.SaveMindWorkspace(ctx, global.ActiveMindPath, ws); err != nil {
 			return err
 		}
 	}
-	return c.mgr.SaveGlobalSession(ctx, c.global)
+	return c.mgr.SaveGlobalSession(ctx, global)
 }
+
+func (c *WindowCoordinator) restoredSnapshot() RestoredSession {
+	g, ws := c.Snapshot()
+	return RestoredSession{Global: g, Workspace: ws}
+}
+
+// emitError reports a failure that has no caller to return to on the session.error topic.
+func (c *WindowCoordinator) emitError(operation string, err error) {
+	c.bus.Emit(TopicSessionError, SessionErrorEvent{Operation: operation, Message: err.Error()})
+}
+
+func windowURL(windowID string) string { return fmt.Sprintf("/?windowId=%s", windowID) }
 
 func (c *WindowCoordinator) upsertWindowGeometryLocked(geom WindowGeometry) {
 	for i, existing := range c.global.Windows {

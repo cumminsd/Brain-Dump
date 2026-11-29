@@ -69,22 +69,25 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const containerRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
     const propsRef = useRef(props);
+    // Last text the editor itself reported; lets the value effect skip re-serializing on echo.
+    const lastEmittedRef = useRef<string | null>(null);
     const [selection, setSelection] = useState<SelectionInfo>({
       hasSelection: false,
       activeColor: null,
     });
 
-    useEffect(() => {
-      propsRef.current = props;
-    });
+    // Assigned during render so event handlers never see stale callbacks.
+    propsRef.current = props;
 
     useImperativeHandle(ref, () => ({ getView: () => viewRef.current }), []);
 
     useEffect(() => {
+      const parent = containerRef.current;
+      if (!parent) return undefined;
       const initial = propsRef.current;
       const latest = () => propsRef.current;
       const view = new EditorView({
-        parent: containerRef.current!,
+        parent,
         state: EditorState.create({
           doc: initial.value,
           extensions: [
@@ -119,10 +122,16 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             }),
             EditorView.updateListener.of((update) => {
               if (update.docChanged && !update.transactions.some((t) => t.annotation(externalValue))) {
-                latest().onChange?.(update.state.doc.toString());
+                const text = update.state.doc.toString();
+                lastEmittedRef.current = text;
+                latest().onChange?.(text);
               }
               if (update.docChanged || update.selectionSet) {
-                setSelection(readSelection(update.state));
+                const next = readSelection(update.state);
+                // Keep the previous object when nothing changed so typing does not re-render.
+                setSelection((prev) =>
+                  prev.hasSelection === next.hasSelection && prev.activeColor === next.activeColor ? prev : next,
+                );
               }
             }),
           ],
@@ -137,7 +146,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
 
     useEffect(() => {
       const view = viewRef.current;
-      if (!view || props.value === view.state.doc.toString()) return;
+      if (!view || props.value === lastEmittedRef.current) return;
+      if (props.value === view.state.doc.toString()) return;
+      lastEmittedRef.current = null;
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: props.value },
         annotations: externalValue.of(true),

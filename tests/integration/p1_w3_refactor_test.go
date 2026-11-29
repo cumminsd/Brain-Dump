@@ -167,7 +167,7 @@ func TestPhase1W3_Integration_SignedGitHubReleaseHTTPAndAtomicApply(t *testing.T
 	var manifestSigHex string
 
 	mux := http.NewServeMux()
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewTLSServer(mux)
 	defer srv.Close()
 
 	artifactURL := srv.URL + "/releases/download/v0.2.0/braindump-linux-amd64"

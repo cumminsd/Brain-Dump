@@ -3,6 +3,7 @@ package ports
 import (
 	"context"
 	"errors"
+	"io"
 	"net/url"
 	"path"
 	"strings"
@@ -70,6 +71,19 @@ func ValidateExternalURL(rawURL string) error {
 	return nil
 }
 
+// CanonicalExternalURL returns the re-serialized form of a validated http/https URL,
+// so launchers never receive the caller's raw (possibly padded or oddly cased) string.
+func CanonicalExternalURL(rawURL string) (string, error) {
+	if err := ValidateExternalURL(rawURL); err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil {
+		return "", ErrDisallowedURLScheme
+	}
+	return parsed.String(), nil
+}
+
 // Clock provides deterministic current time access.
 type Clock interface {
 	Now() time.Time
@@ -85,6 +99,8 @@ type FileEntry struct {
 // MindFS defines confined, atomic filesystem operations within a single Mind root.
 type MindFS interface {
 	ReadFile(ctx context.Context, relPath string) ([]byte, error)
+	// OpenReader streams a file without loading it fully into memory; callers must Close it.
+	OpenReader(ctx context.Context, relPath string) (io.ReadCloser, error)
 	WriteFileAtomic(ctx context.Context, relPath string, data []byte, scope WriteScope) error
 	Rename(ctx context.Context, oldRelPath, newRelPath string, scope WriteScope) error
 	Remove(ctx context.Context, relPath string, scope WriteScope) error

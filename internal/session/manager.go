@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -35,9 +36,14 @@ type SessionManager struct {
 	clock            ports.Clock
 	debounceInterval time.Duration
 
-	mu      sync.Mutex
-	timer   *time.Timer
-	pending *pendingSnapshot
+	// flushMu serializes Flush end-to-end (take snapshot + write) so a slower, older flush can
+	// never overwrite the result of a newer one.
+	flushMu sync.Mutex
+
+	mu           sync.Mutex
+	timer        *time.Timer
+	pending      *pendingSnapshot
+	onFlushError func(error)
 }
 
 // NewSessionManager validates dependencies fail-fast and constructs a SessionManager.
@@ -194,7 +200,13 @@ func (m *SessionManager) SwitchMind(
 
 	nextWindows := []WindowGeometry{ClampWindowGeometry(primary, displays)}
 	zIdx := 1
+	winIDs := make([]string, 0, len(incomingWS.Windows))
 	for winID := range incomingWS.Windows {
+		winIDs = append(winIDs, winID)
+	}
+	sort.Strings(winIDs) // deterministic z-order and cascade offsets
+
+	for _, winID := range winIDs {
 		if winID == PrimaryWindowID {
 			continue
 		}
@@ -231,6 +243,14 @@ func (m *SessionManager) SwitchMind(
 	}, nil
 }
 
+// SetFlushErrorHandler registers the callback that receives errors from debounced (timer-driven)
+// flushes, which have no caller to return to. WindowCoordinator wires this to session.error.
+func (m *SessionManager) SetFlushErrorHandler(fn func(error)) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.onFlushError = fn
+}
+
 // ScheduleSave queues a 300ms debounced workspace + global session persistence.
 func (m *SessionManager) ScheduleSave(mindPath string, ws MindWorkspace, global UISession) {
 	m.mu.Lock()
@@ -246,12 +266,22 @@ func (m *SessionManager) ScheduleSave(mindPath string, ws MindWorkspace, global 
 		m.timer.Stop()
 	}
 	m.timer = time.AfterFunc(m.debounceInterval, func() {
-		_ = m.Flush(context.Background())
+		if err := m.Flush(context.Background()); err != nil {
+			m.mu.Lock()
+			handler := m.onFlushError
+			m.mu.Unlock()
+			if handler != nil {
+				handler(err)
+			}
+		}
 	})
 }
 
 // Flush synchronously writes any pending debounced session changes immediately.
 func (m *SessionManager) Flush(ctx context.Context) error {
+	m.flushMu.Lock()
+	defer m.flushMu.Unlock()
+
 	m.mu.Lock()
 	if m.timer != nil {
 		m.timer.Stop()

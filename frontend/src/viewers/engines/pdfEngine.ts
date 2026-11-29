@@ -13,13 +13,25 @@ export function createPdfJsEngine(): PdfEngine {
       const doc = await task.promise;
       return {
         numPages: doc.numPages,
-        async renderPage(pageNumber, canvas, scale) {
+        async renderPage(pageNumber, canvas, scale, signal) {
+          if (signal?.aborted) return;
           const page = await doc.getPage(pageNumber);
           const viewport = page.getViewport({ scale: scale * (window.devicePixelRatio || 1) });
           canvas.width = viewport.width;
           canvas.height = viewport.height;
           canvas.style.width = `${viewport.width / (window.devicePixelRatio || 1)}px`;
-          await page.render({ canvas, viewport }).promise;
+          if (signal?.aborted) return;
+          const renderTask = page.render({ canvas, viewport });
+          const cancel = () => renderTask.cancel();
+          signal?.addEventListener("abort", cancel, { once: true });
+          try {
+            await renderTask.promise;
+          } catch (err) {
+            // A cancelled render is expected, not a failure.
+            if (!(err instanceof pdfjs.RenderingCancelledException)) throw err;
+          } finally {
+            signal?.removeEventListener("abort", cancel);
+          }
         },
         destroy() {
           void task.destroy();

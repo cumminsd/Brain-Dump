@@ -1,0 +1,230 @@
+package localfs_test
+
+import (
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/darin/braindump/internal/adapters/localfs"
+	"github.com/darin/braindump/internal/ports"
+)
+
+func newFS(t *testing.T) (ports.MindFS, string) {
+	t.Helper()
+	root := t.TempDir()
+	fs, err := localfs.NewSandboxedMindFS(root)
+	if err != nil {
+		t.Fatalf("construct: %v", err)
+	}
+	canonical, _ := filepath.EvalSymlinks(root)
+	return fs, canonical
+}
+
+func TestNewSandboxedMindFS_Validation(t *testing.T) {
+	t.Parallel()
+
+	if _, err := localfs.NewSandboxedMindFS("   "); err == nil {
+		t.Fatal("expected error for blank root")
+	}
+
+	// A root that cannot host .braindump/tmp (a regular file) must fail fast.
+	file := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := localfs.NewSandboxedMindFS(file); err == nil {
+		t.Fatal("expected error when root is a file")
+	}
+}
+
+func TestSandboxedMindFS_WriteReadRoundTrip(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs, _ := newFS(t)
+
+	if err := fs.WriteFileAtomic(ctx, "Notes/a.md", []byte("hello"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	got, err := fs.ReadFile(ctx, "Notes/a.md")
+	if err != nil || string(got) != "hello" {
+		t.Fatalf("got %q, %v", got, err)
+	}
+	if _, err := fs.ReadFile(ctx, "Notes/missing.md"); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("got %v, want ErrFileNotFound", err)
+	}
+	if _, err := fs.ReadFile(ctx, "../etc/passwd"); !errors.Is(err, ports.ErrPathOutsideMind) {
+		t.Fatalf("got %v, want ErrPathOutsideMind", err)
+	}
+}
+
+func TestSandboxedMindFS_EventsLockbox(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs, _ := newFS(t)
+
+	if err := fs.WriteFileAtomic(ctx, "events/2026-01-01T00-00-00.md", []byte("e"), ports.WriteScopeUser); !errors.Is(err, ports.ErrProtectedEventsDir) {
+		t.Fatalf("user write: got %v, want ErrProtectedEventsDir", err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "events/2026-01-01T00-00-00.md", []byte("e"), ports.WriteScopeEventEngine); err != nil {
+		t.Fatalf("engine write: %v", err)
+	}
+}
+
+func TestSandboxedMindFS_OpenReader(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs, _ := newFS(t)
+	if err := fs.WriteFileAtomic(ctx, "a.bin", []byte("stream-me"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	r, err := fs.OpenReader(ctx, "a.bin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	got, _ := io.ReadAll(r)
+	if string(got) != "stream-me" {
+		t.Fatalf("got %q", got)
+	}
+
+	if _, err := fs.OpenReader(ctx, "nope.bin"); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("got %v, want ErrFileNotFound", err)
+	}
+	if _, err := fs.OpenReader(ctx, "/abs"); !errors.Is(err, ports.ErrPathOutsideMind) {
+		t.Fatalf("got %v, want ErrPathOutsideMind", err)
+	}
+}
+
+func TestSandboxedMindFS_RenameAndRemove(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs, _ := newFS(t)
+	if err := fs.WriteFileAtomic(ctx, "a.md", []byte("x"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fs.Rename(ctx, "a.md", "sub/b.md", ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.ReadFile(ctx, "a.md"); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("old path still readable: %v", err)
+	}
+	if err := fs.Rename(ctx, "ghost.md", "c.md", ports.WriteScopeUser); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("got %v, want ErrFileNotFound", err)
+	}
+	if err := fs.Rename(ctx, "sub/b.md", "events/x.md", ports.WriteScopeUser); !errors.Is(err, ports.ErrProtectedEventsDir) {
+		t.Fatalf("got %v, want ErrProtectedEventsDir", err)
+	}
+	if err := fs.Rename(ctx, "../x.md", "y.md", ports.WriteScopeUser); !errors.Is(err, ports.ErrPathOutsideMind) {
+		t.Fatalf("got %v, want ErrPathOutsideMind", err)
+	}
+	if err := fs.Rename(ctx, "sub/b.md", "../y.md", ports.WriteScopeUser); !errors.Is(err, ports.ErrPathOutsideMind) {
+		t.Fatalf("got %v, want ErrPathOutsideMind", err)
+	}
+
+	if err := fs.Remove(ctx, "sub/b.md", ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.Remove(ctx, "sub/b.md", ports.WriteScopeUser); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("got %v, want ErrFileNotFound", err)
+	}
+	if err := fs.Remove(ctx, "events/x.md", ports.WriteScopeUser); !errors.Is(err, ports.ErrProtectedEventsDir) {
+		t.Fatalf("got %v, want ErrProtectedEventsDir", err)
+	}
+}
+
+func TestSandboxedMindFS_ListFilesExcludesBraindumpAndSymlinks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs, root := newFS(t)
+
+	if err := fs.WriteFileAtomic(ctx, "Notes/a.md", []byte("a"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, ".braindump", "index.sqlite"), []byte("db"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outside := filepath.Join(t.TempDir(), "outside.md")
+	_ = os.WriteFile(outside, []byte("o"), 0o600)
+	_ = os.Symlink(outside, filepath.Join(root, "Notes", "link.md"))
+
+	entries, err := fs.ListFiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].RelPath != "Notes/a.md" || entries[0].SizeBytes != 1 {
+		t.Fatalf("unexpected entries: %+v", entries)
+	}
+}
+
+func TestSandboxedMindFS_SymlinkEscapeRejected(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs, root := newFS(t)
+
+	outside := t.TempDir()
+	secret := filepath.Join(outside, "secret.md")
+	if err := os.WriteFile(secret, []byte("top secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if err := os.Symlink(secret, filepath.Join(root, "leak.md")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "events"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(root, "events"), filepath.Join(root, "alias")); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	assertOutside := func(name string, err error) {
+		t.Helper()
+		if !errors.Is(err, ports.ErrPathOutsideMind) {
+			t.Fatalf("%s: got %v, want ErrPathOutsideMind", name, err)
+		}
+	}
+
+	_, err := fs.ReadFile(ctx, "escape/secret.md")
+	assertOutside("read via dir symlink", err)
+	_, err = fs.ReadFile(ctx, "leak.md")
+	assertOutside("read via file symlink", err)
+	_, err = fs.OpenReader(ctx, "leak.md")
+	assertOutside("open reader via file symlink", err)
+	assertOutside("write via dir symlink", fs.WriteFileAtomic(ctx, "escape/new.md", []byte("x"), ports.WriteScopeUser))
+	assertOutside("write via events alias", fs.WriteFileAtomic(ctx, "alias/e.md", []byte("x"), ports.WriteScopeUser))
+	assertOutside("rename source", fs.Rename(ctx, "leak.md", "stolen.md", ports.WriteScopeUser))
+	assertOutside("rename dest", fs.Rename(ctx, "escape/secret.md", "stolen.md", ports.WriteScopeUser))
+	assertOutside("remove", fs.Remove(ctx, "escape/secret.md", ports.WriteScopeUser))
+
+	if _, err := os.Stat(secret); err != nil {
+		t.Fatalf("outside file was disturbed: %v", err)
+	}
+}
+
+func TestNewSandboxedMindFS_CanonicalizesSymlinkedRoot(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	real := t.TempDir()
+	link := filepath.Join(t.TempDir(), "mind-link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("symlinks unsupported: %v", err)
+	}
+
+	fs, err := localfs.NewSandboxedMindFS(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "a.md", []byte("ok"), ports.WriteScopeUser); err != nil {
+		t.Fatalf("write through symlinked root should work: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(real, "a.md")); err != nil {
+		t.Fatalf("file not written under physical root: %v", err)
+	}
+}

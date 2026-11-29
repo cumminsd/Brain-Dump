@@ -1,5 +1,5 @@
 import { EditorSelection, StateEffect, StateField, type Extension } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, ViewPlugin } from "@codemirror/view";
 import { HIGHLIGHT_BACKGROUNDS, HIGHLIGHT_COLORS } from "./highlightExtension";
 
 export type AssetImportMode = "link" | "embed";
@@ -144,6 +144,14 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
   let nextId = 0;
   const { onImportClipboardAsset, resolveUrlTitle, fileImportMode = "link" } = options;
 
+  // Async work can outlive the editor; once a view is destroyed nothing may be dispatched to it.
+  const destroyedViews = new WeakSet<EditorView>();
+  const destroyTracker = ViewPlugin.define((view) => ({
+    destroy() {
+      destroyedViews.add(view);
+    },
+  }));
+
   const reportError = (error: unknown) => {
     if (!options.onClipboardError) throw error;
     options.onClipboardError(error);
@@ -161,6 +169,7 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
     view.dispatch({ effects: addAnchor.of({ id, from, to }) });
     void work()
       .then((text) => {
+        if (destroyedViews.has(view)) return;
         const anchor = view.state.field(anchorField).get(id);
         if (!anchor) return;
         const current = view.state.sliceDoc(anchor.from, anchor.to);
@@ -176,6 +185,7 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
         }
       })
       .catch((error: unknown) => {
+        if (destroyedViews.has(view)) return;
         view.dispatch({ effects: dropAnchor.of(id) });
         reportError(error);
       });
@@ -276,6 +286,7 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
 
   return [
     anchorField,
+    destroyTracker,
     EditorView.domEventHandlers({
       paste,
       drop,

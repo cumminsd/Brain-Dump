@@ -104,6 +104,7 @@ type SearchResult struct {
 type IndexStats struct {
 	FilesIndexed  int
 	FilesRemoved  int
+	FilesSkipped  int // unchanged (mtime, size) files not re-parsed by IndexAll
 	NotesCount    int
 	EventsCount   int
 	AssetsCount   int

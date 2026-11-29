@@ -9,6 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/fsnotify/fsnotify"
 
@@ -38,6 +40,9 @@ type FSWatcher interface {
 	Close() error
 }
 
+// watchDebounce coalesces bursts of raw fsnotify events for one path into a single WatchEvent.
+const watchDebounce = 50 * time.Millisecond
+
 // FSNotifyWatcher adapts github.com/fsnotify/fsnotify to recursive Mind-scoped WatchEvents.
 type FSNotifyWatcher struct {
 	raw       *fsnotify.Watcher
@@ -49,6 +54,26 @@ type FSNotifyWatcher struct {
 
 	mu      sync.RWMutex
 	rootDir string
+
+	droppedErrs atomic.Int64
+}
+
+// reportErr surfaces err on Errors() without blocking. If the channel is full the error is
+// counted and a summary is delivered as soon as there is room, so drops are never silent.
+func (w *FSNotifyWatcher) reportErr(err error) {
+	select {
+	case w.errs <- err:
+		if n := w.droppedErrs.Swap(0); n > 0 {
+			summary := fmt.Errorf("watcher error channel overflowed: %d errors dropped", n)
+			select {
+			case w.errs <- summary:
+			default:
+				w.droppedErrs.Add(n)
+			}
+		}
+	default:
+		w.droppedErrs.Add(1)
+	}
 }
 
 func NewFSNotifyWatcher() (FSWatcher, error) {
@@ -142,10 +167,33 @@ func (w *FSNotifyWatcher) pump(absRoot string) {
 	defer w.wg.Done()
 	defer close(w.events)
 
+	type pending struct {
+		op    FSOp
+		timer *time.Timer
+	}
+	pendings := make(map[string]*pending)
+	fire := make(chan string, 256)
+	defer func() {
+		for _, p := range pendings {
+			p.timer.Stop()
+		}
+	}()
+
 	for {
 		select {
 		case <-w.done:
 			return
+		case rel := <-fire:
+			p, ok := pendings[rel]
+			if !ok {
+				continue
+			}
+			delete(pendings, rel)
+			select {
+			case w.events <- WatchEvent{RelPath: rel, Op: p.op}:
+			case <-w.done:
+				return
+			}
 		case ev, ok := <-w.raw.Events:
 			if !ok {
 				return
@@ -161,7 +209,9 @@ func (w *FSNotifyWatcher) pump(absRoot string) {
 
 			if ev.Has(fsnotify.Create) {
 				if info, statErr := os.Stat(ev.Name); statErr == nil && info.IsDir() {
-					_ = w.addTreeAndCatchUp(absRoot, ev.Name, true)
+					if err := w.addTreeAndCatchUp(absRoot, ev.Name, true); err != nil {
+						w.reportErr(fmt.Errorf("watch new directory %s: %w", slashRel, err))
+					}
 					continue
 				}
 			}
@@ -190,21 +240,23 @@ func (w *FSNotifyWatcher) pump(absRoot string) {
 				continue
 			}
 
-			select {
-			case w.events <- WatchEvent{RelPath: slashRel, Op: op}:
-			case <-w.done:
-				return
+			if p, ok := pendings[slashRel]; ok {
+				p.op |= op
+				p.timer.Reset(watchDebounce)
+				continue
 			}
+			key := slashRel
+			pendings[key] = &pending{op: op, timer: time.AfterFunc(watchDebounce, func() {
+				select {
+				case fire <- key:
+				case <-w.done:
+				}
+			})}
 		case err, ok := <-w.raw.Errors:
 			if !ok {
 				return
 			}
-			select {
-			case w.errs <- err:
-			case <-w.done:
-				return
-			default:
-			}
+			w.reportErr(err)
 		}
 	}
 }
@@ -262,7 +314,9 @@ type WatcherDeps struct {
 // WatcherService consumes FSWatcher events, updates the SQLite index incrementally, and broadcasts IndexDelta events.
 type WatcherService struct {
 	deps      WatcherDeps
+	mu        sync.Mutex // guards cancel and closed between Start and Close
 	cancel    context.CancelFunc
+	closed    bool
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 }
@@ -283,7 +337,18 @@ func NewWatcherService(deps WatcherDeps) (*WatcherService, error) {
 	return &WatcherService{deps: deps}, nil
 }
 
+// ErrWatcherClosed indicates Start was called after Close.
+var ErrWatcherClosed = errors.New("index: watcher service is closed")
+
 func (s *WatcherService) Start(parentCtx context.Context) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return ErrWatcherClosed
+	}
+	if s.cancel != nil {
+		return errors.New("index: watcher service already started")
+	}
 	if err := s.deps.Watcher.WatchRoot(s.deps.MindRootDir); err != nil {
 		return err
 	}
@@ -339,8 +404,12 @@ func (s *WatcherService) loop(ctx context.Context) {
 func (s *WatcherService) Close() error {
 	var closeErr error
 	s.closeOnce.Do(func() {
-		if s.cancel != nil {
-			s.cancel()
+		s.mu.Lock()
+		s.closed = true
+		cancel := s.cancel
+		s.mu.Unlock()
+		if cancel != nil {
+			cancel()
 		}
 		closeErr = s.deps.Watcher.Close()
 		s.wg.Wait()

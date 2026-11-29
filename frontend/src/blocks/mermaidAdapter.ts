@@ -1,3 +1,5 @@
+import DOMPurify from "dompurify";
+
 export interface MermaidRenderResult {
   svg: string;
 }
@@ -7,16 +9,35 @@ export interface MermaidAdapter {
   render(id: string, definition: string): Promise<MermaidRenderResult>;
 }
 
-/** Real Mermaid renderer. Mermaid loads lazily on first use, in strict security mode. */
-export function createMermaidAdapter(): MermaidAdapter {
-  let mermaid: Promise<typeof import("mermaid").default> | undefined;
+type MermaidModule = (typeof import("mermaid"))["default"];
+
+const loadMermaid = (): Promise<MermaidModule> => import("mermaid").then((m) => m.default);
+
+/**
+ * Real Mermaid renderer. Mermaid loads lazily on first use, in strict security mode.
+ * HTML labels are off because `sanitizeSvg` forbids <foreignObject>, which HTML labels need.
+ */
+export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMermaid): MermaidAdapter {
+  let mermaid: Promise<MermaidModule> | undefined;
 
   return {
     async render(id, definition) {
-      mermaid ??= import("mermaid").then(({ default: m }) => {
-        m.initialize({ startOnLoad: false, securityLevel: "strict" });
-        return m;
-      });
+      if (!mermaid) {
+        const loading = load().then((m) => {
+          m.initialize({
+            startOnLoad: false,
+            securityLevel: "strict",
+            htmlLabels: false,
+            flowchart: { htmlLabels: false },
+          });
+          return m;
+        });
+        // A failed import must not poison the session: let the next render retry.
+        loading.catch(() => {
+          if (mermaid === loading) mermaid = undefined;
+        });
+        mermaid = loading;
+      }
       const { svg } = await (await mermaid).render(id, definition);
       return { svg };
     },
@@ -30,26 +51,33 @@ export function getDefaultMermaidAdapter(): MermaidAdapter {
   return sharedAdapter;
 }
 
-const FORBIDDEN_TAGS = "script, iframe, object, embed";
+const SAFE_HREF = /^(https?:|#)/i;
+const HREF_ATTRIBUTES = ["href", "xlink:href"];
+
+// Own instance so these hooks never affect other DOMPurify users.
+const purify = DOMPurify(window);
+
+purify.addHook("uponSanitizeAttribute", (_node, data) => {
+  if (HREF_ATTRIBUTES.includes(data.attrName) && !SAFE_HREF.test(data.attrValue.trim())) {
+    data.keepAttr = false;
+  }
+});
+
+// A <use> without a same-document reference would load an external resource.
+purify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.nodeName.toLowerCase() === "use" && !HREF_ATTRIBUTES.some((a) => node.getAttribute(a)?.startsWith("#"))) {
+    node.remove();
+  }
+});
 
 /**
  * Defense in depth: strips active content from SVG even though Mermaid runs
- * in strict mode. Parsing through an inert <template> never executes anything.
+ * in strict mode. Only http(s) and in-document (#) link targets survive.
  */
 export function sanitizeSvg(svg: string): string {
-  const template = document.createElement("template");
-  template.innerHTML = svg;
-
-  template.content.querySelectorAll(FORBIDDEN_TAGS).forEach((el) => el.remove());
-  template.content.querySelectorAll("*").forEach((el) => {
-    for (const attr of Array.from(el.attributes)) {
-      const name = attr.name.toLowerCase();
-      const isHandler = name.startsWith("on");
-      const isScriptUrl =
-        (name === "href" || name === "xlink:href") &&
-        /^\s*javascript:/i.test(attr.value);
-      if (isHandler || isScriptUrl) el.removeAttribute(attr.name);
-    }
+  return purify.sanitize(svg, {
+    USE_PROFILES: { svg: true, svgFilters: true },
+    ADD_TAGS: ["use"], // same-document references only; the hooks above drop the rest
+    FORBID_TAGS: ["foreignObject", "script", "iframe", "object", "embed", "style"],
   });
-  return template.innerHTML;
 }

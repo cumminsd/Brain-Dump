@@ -235,3 +235,55 @@ func TestService_PurgeExpired_30DayRetentionViaInjectedClock(t *testing.T) {
 		t.Fatalf("expected only snapNew remaining, got %+v, err=%v", remaining, err)
 	}
 }
+
+func TestService_CloseIsIdempotentAndReleasesCodecs(t *testing.T) {
+	t.Parallel()
+	svc, err := history.NewService(testkit.NewInMemoryMindFS(), testkit.NewFixedClock(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	if err := svc.Close(); err != nil {
+		t.Fatalf("second Close: %v", err)
+	}
+}
+
+func TestService_ReadSnapshotRejectsOversizedDeclaredSize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	svc, err := history.NewService(fs, testkit.NewFixedClock(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	snap, _, err := svc.CaptureSnapshot(ctx, "Notes/a.md", []byte("hello"))
+	if err != nil {
+		t.Fatalf("CaptureSnapshot: %v", err)
+	}
+
+	// Tamper with the index so SizeBytes claims an absurd size.
+	raw, err := fs.ReadFile(ctx, ".braindump/history/index.json")
+	if err != nil {
+		t.Fatalf("read index: %v", err)
+	}
+	tampered := bytes.Replace(raw, []byte(`"sizeBytes":5`), []byte(`"sizeBytes":9000000000000`), 1)
+	if bytes.Equal(raw, tampered) {
+		t.Fatalf("failed to tamper index: %s", raw)
+	}
+	if err := fs.WriteFileAtomic(ctx, ".braindump/history/index.json", tampered, ports.WriteScopeSystem); err != nil {
+		t.Fatalf("write index: %v", err)
+	}
+	svc2, err := history.NewService(fs, testkit.NewFixedClock(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)))
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc2.Close()
+
+	if _, _, err := svc2.ReadSnapshot(ctx, snap.ID); !errors.Is(err, history.ErrCorruptSnapshot) {
+		t.Fatalf("expected ErrCorruptSnapshot for oversized SizeBytes, got %v", err)
+	}
+}

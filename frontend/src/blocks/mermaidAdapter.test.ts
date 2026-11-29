@@ -1,0 +1,68 @@
+import { describe, expect, it, vi } from "vitest";
+import { createMermaidAdapter, sanitizeSvg } from "./mermaidAdapter";
+
+describe("sanitizeSvg", () => {
+  it("keeps ordinary diagram markup", () => {
+    const out = sanitizeSvg('<svg viewBox="0 0 10 10"><g><rect width="5" height="5"></rect><text>A</text></g></svg>');
+    expect(out).toContain("<rect");
+    expect(out).toContain("<text>A</text>");
+  });
+  it("removes script, iframe, object, embed and event handlers", () => {
+    const out = sanitizeSvg(
+      '<svg onload="x()"><script>alert(1)</script><iframe src="https://e.x"></iframe><object data="a"></object><embed src="a"/><rect onclick="x()"/></svg>',
+    );
+    expect(out).not.toMatch(/script|iframe|object|embed|onload|onclick/i);
+  });
+  it("removes <foreignObject> and the HTML smuggled inside it", () => {
+    const out = sanitizeSvg('<svg><foreignObject><div><img src=x onerror="x()"></div></foreignObject></svg>');
+    expect(out).not.toMatch(/foreignobject|<div|<img|onerror/i);
+  });
+  it("removes <style> blocks", () => {
+    const out = sanitizeSvg("<svg><style>rect{fill:url(https://evil.example/x)}</style><rect/></svg>");
+    expect(out).not.toMatch(/<style|evil\.example/i);
+  });
+  it.each(["javascript:alert(1)", "data:text/html,<script>1</script>", "vbscript:msgbox(1)", "  JaVaScRiPt:alert(1)"])(
+    "strips %s hrefs",
+    (href) => {
+      const out = sanitizeSvg(`<svg><a href="${href}"><text>x</text></a><a xlink:href="${href}"><text>y</text></a></svg>`);
+      expect(out).not.toMatch(/href=/i);
+    },
+  );
+  it("keeps http(s) and fragment hrefs", () => {
+    const out = sanitizeSvg('<svg><a href="https://example.com"><text>x</text></a><a href="#node1"><text>y</text></a></svg>');
+    expect(out).toContain('href="https://example.com"');
+    expect(out).toContain('href="#node1"');
+  });
+  it("drops <use> pointing at external resources but keeps same-document references", () => {
+    const external = sanitizeSvg('<svg><use href="https://evil.example/s.svg#a"></use><use xlink:href="data:image/svg+xml,<svg/>"></use></svg>');
+    expect(external).not.toMatch(/<use/i);
+    expect(sanitizeSvg('<svg><defs><g id="a"></g></defs><use href="#a"></use></svg>')).toContain("<use");
+  });
+});
+
+describe("createMermaidAdapter", () => {
+  const fakeMermaid = () => ({
+    initialize: vi.fn(),
+    render: vi.fn().mockResolvedValue({ svg: "<svg></svg>" }),
+  });
+
+  it("retries the lazy import after a transient load failure instead of caching the rejection", async () => {
+    const mermaid = fakeMermaid();
+    const load = vi.fn().mockRejectedValueOnce(new Error("chunk failed")).mockResolvedValue(mermaid);
+    const adapter = createMermaidAdapter(load as never);
+    await expect(adapter.render("a", "graph TD")).rejects.toThrow("chunk failed");
+    await expect(adapter.render("a", "graph TD")).resolves.toEqual({ svg: "<svg></svg>" });
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  it("initializes once in strict mode with HTML labels off so labels survive sanitizing", async () => {
+    const mermaid = fakeMermaid();
+    const adapter = createMermaidAdapter((async () => mermaid) as never);
+    await adapter.render("a", "graph TD");
+    await adapter.render("b", "graph TD");
+    expect(mermaid.initialize).toHaveBeenCalledTimes(1);
+    expect(mermaid.initialize).toHaveBeenCalledWith(
+      expect.objectContaining({ securityLevel: "strict", htmlLabels: false }),
+    );
+  });
+});

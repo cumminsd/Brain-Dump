@@ -14,8 +14,11 @@ function Scalar({ value }: { value: unknown }) {
   );
 }
 
-function JsonNode({ name, value }: { name: string; value: unknown }) {
-  const [expanded, setExpanded] = useState(true);
+/** Nodes deeper than this start collapsed so huge documents do not mount every node up front. */
+const AUTO_EXPAND_DEPTH = 2;
+
+function JsonNode({ name, value, depth }: { name: string; value: unknown; depth: number }) {
+  const [expanded, setExpanded] = useState(depth < AUTO_EXPAND_DEPTH);
 
   if (!isContainer(value)) {
     return (
@@ -43,7 +46,7 @@ function JsonNode({ name, value }: { name: string; value: unknown }) {
       {expanded && (
         <ul className="bd-json-children">
           {entries.map(([key, child]) => (
-            <JsonNode key={key} name={key} value={child} />
+            <JsonNode key={key} name={key} value={child} depth={depth + 1} />
           ))}
         </ul>
       )}
@@ -95,7 +98,7 @@ export function JsonBlock({ code, language, onCopy, onEditSource }: CodeBlockRen
       <div className="bd-json-panes">
         {result.valid && (
           <ul className="bd-json-tree" data-testid="json-tree-view">
-            <JsonNode name="root" value={result.value} />
+            <JsonNode name="root" value={result.value} depth={0} />
           </ul>
         )}
         <pre className="bd-code" data-testid="json-pretty-view">

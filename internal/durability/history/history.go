@@ -20,6 +20,9 @@ const (
 	// DefaultRetention is the 30-day retention window for local file snapshots.
 	DefaultRetention = 30 * 24 * time.Hour
 
+	// maxSnapshotBytes caps the decompressed size accepted by ReadSnapshot and the zstd decoder.
+	maxSnapshotBytes = 64 << 20
+
 	indexPath = ".braindump/history/index.json"
 	blobsDir  = ".braindump/history/blobs"
 )
@@ -63,6 +66,17 @@ type Service struct {
 	decoder     *zstd.Decoder
 	indexLoaded bool
 	index       historyIndex
+	closeOnce   sync.Once
+	closeErr    error
+}
+
+// Close releases the zstd encoder and decoder worker pools. It is idempotent.
+func (s *Service) Close() error {
+	s.closeOnce.Do(func() {
+		s.closeErr = s.encoder.Close()
+		s.decoder.Close()
+	})
+	return s.closeErr
 }
 
 // NewService constructs a local version history Service with fail-fast dependency validation.
@@ -74,7 +88,7 @@ func NewService(fs ports.MindFS, clock ports.Clock) (*Service, error) {
 	if err != nil {
 		return nil, fmt.Errorf("init zstd encoder: %w", err)
 	}
-	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(0))
+	dec, err := zstd.NewReader(nil, zstd.WithDecoderConcurrency(0), zstd.WithDecoderMaxMemory(maxSnapshotBytes))
 	if err != nil {
 		_ = enc.Close()
 		return nil, fmt.Errorf("init zstd decoder: %w", err)
@@ -272,6 +286,10 @@ func (s *Service) ReadSnapshot(ctx context.Context, snapshotID string) ([]byte, 
 
 	if !found {
 		return nil, Snapshot{}, ErrSnapshotNotFound
+	}
+
+	if target.SizeBytes < 0 || target.SizeBytes > maxSnapshotBytes {
+		return nil, Snapshot{}, fmt.Errorf("%w: snapshot %s declares invalid size %d", ErrCorruptSnapshot, snapshotID, target.SizeBytes)
 	}
 
 	compressed, err := s.fs.ReadFile(ctx, target.BlobPath)

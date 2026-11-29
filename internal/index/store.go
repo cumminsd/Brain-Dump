@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS events (
 );
 CREATE INDEX IF NOT EXISTS idx_events_date_occurred ON events(event_date, occurred_at_iso);
 CREATE INDEX IF NOT EXISTS idx_events_occurred ON events(occurred_at_iso);
+CREATE INDEX IF NOT EXISTS idx_events_audio ON events(audio_asset_path);
 
 CREATE TABLE IF NOT EXISTS links (
 	id INTEGER PRIMARY KEY AUTOINCREMENT,

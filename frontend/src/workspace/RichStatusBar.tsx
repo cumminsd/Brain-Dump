@@ -89,6 +89,22 @@ export function RichStatusBar({
           >
             ⚠️ {syncStatus.label}
           </button>
+        ) : syncStatus.state === "error" || syncStatus.state === "offline" ? (
+          <span
+            role={syncStatus.state === "error" ? "alert" : "status"}
+            data-testid={`sync-status-${syncStatus.state}`}
+            data-sync-alert="true"
+            style={{
+              background: syncStatus.state === "error" ? "#3b1d20" : "#3a2f1a",
+              color: syncStatus.state === "error" ? "#e06c75" : "#e5c07b",
+              border: `1px solid ${syncStatus.state === "error" ? "#e06c75" : "#e5c07b"}`,
+              borderRadius: "3px",
+              padding: "1px 6px",
+              fontWeight: 600,
+            }}
+          >
+            {syncStatus.state === "error" ? "❌" : "📴"} {syncStatus.label}
+          </span>
         ) : (
           <span>☁️ {syncStatus.label}</span>
         )}

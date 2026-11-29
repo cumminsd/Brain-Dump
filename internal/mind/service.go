@@ -344,6 +344,8 @@ func (s *Service) verifySecrets(ctx context.Context, m Manifest) error {
 	return nil
 }
 
+// upsertRegistry performs a registry Load→modify→Save cycle. The caller must hold s.mu for
+// writing so concurrent Mind operations cannot lose each other's updates.
 func (s *Service) upsertRegistry(ctx context.Context, entry RegistryEntry, setActive bool) error {
 	snap, err := s.deps.Registry.Load(ctx)
 	if err != nil {
@@ -420,12 +422,15 @@ func (s *Service) CreateMind(ctx context.Context, req CreateMindRequest) (*Mind,
 		return nil, fmt.Errorf("persist %s: %w", ManifestRelPath, err)
 	}
 
-	if err := s.upsertRegistry(ctx, RegistryEntry{
+	s.mu.Lock()
+	regErr := s.upsertRegistry(ctx, RegistryEntry{
 		MindID:  manifest.MindID,
 		Name:    manifest.Name,
 		RootDir: rootDir,
-	}, false); err != nil {
-		return nil, fmt.Errorf("register Mind: %w", err)
+	}, false)
+	s.mu.Unlock()
+	if regErr != nil {
+		return nil, fmt.Errorf("register Mind: %w", regErr)
 	}
 
 	created := &Mind{
@@ -487,15 +492,15 @@ func (s *Service) OpenMind(ctx context.Context, rootDir string) (*Mind, error) {
 		return nil, err
 	}
 
+	s.mu.Lock()
 	if err := s.upsertRegistry(ctx, RegistryEntry{
 		MindID:  loaded.Manifest.MindID,
 		Name:    loaded.Manifest.Name,
 		RootDir: loaded.RootDir,
 	}, true); err != nil {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("save active Mind in registry: %w", err)
 	}
-
-	s.mu.Lock()
 	s.active = loaded
 	s.mu.Unlock()
 
@@ -515,15 +520,15 @@ func (s *Service) SwitchMind(ctx context.Context, rootDir string) (*Mind, error)
 		return nil, err
 	}
 
+	s.mu.Lock()
 	if err := s.upsertRegistry(ctx, RegistryEntry{
 		MindID:  loaded.Manifest.MindID,
 		Name:    loaded.Manifest.Name,
 		RootDir: loaded.RootDir,
 	}, true); err != nil {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("persist switched Mind: %w", err)
 	}
-
-	s.mu.Lock()
 	var prevID string
 	if s.active != nil {
 		prevID = s.active.Manifest.MindID
@@ -560,7 +565,9 @@ func (s *Service) SwitchMindByID(ctx context.Context, mindID string) (*Mind, err
 }
 
 func (s *Service) ListMinds(ctx context.Context) ([]MindSummary, error) {
+	s.mu.RLock()
 	snap, err := s.deps.Registry.Load(ctx)
+	s.mu.RUnlock()
 	if err != nil {
 		return nil, err
 	}
@@ -670,14 +677,6 @@ func (s *Service) UpdateManifest(ctx context.Context, rootDir string, manifest M
 		return nil, err
 	}
 
-	if err := s.upsertRegistry(ctx, RegistryEntry{
-		MindID:  manifest.MindID,
-		Name:    manifest.Name,
-		RootDir: cleanRoot,
-	}, false); err != nil {
-		return nil, err
-	}
-
 	updated := &Mind{
 		Manifest: manifest,
 		RootDir:  cleanRoot,
@@ -685,6 +684,14 @@ func (s *Service) UpdateManifest(ctx context.Context, rootDir string, manifest M
 	}
 
 	s.mu.Lock()
+	if err := s.upsertRegistry(ctx, RegistryEntry{
+		MindID:  manifest.MindID,
+		Name:    manifest.Name,
+		RootDir: cleanRoot,
+	}, false); err != nil {
+		s.mu.Unlock()
+		return nil, err
+	}
 	if s.active != nil && s.active.RootDir == cleanRoot {
 		s.active = updated
 	}

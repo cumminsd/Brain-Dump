@@ -28,6 +28,7 @@ const (
 	TopicWindowRedocked       = "workspace.window.redocked"
 	TopicWorkspaceTabsUpdated = "workspace.tabs.updated"
 	TopicSessionRestored      = "workspace.session.restored"
+	TopicSessionError         = "session.error"
 )
 
 var (
@@ -233,6 +234,24 @@ func normalizeRelForMove(raw string) string {
 		return ""
 	}
 	return cleaned
+}
+
+// SessionErrorEvent is broadcast on TopicSessionError when a driver call, disk persist, or
+// debounced flush fails somewhere that cannot return the error to a caller.
+type SessionErrorEvent struct {
+	Operation string `json:"operation"`
+	Message   string `json:"message"`
+}
+
+func cloneUISession(in UISession) UISession {
+	out := in
+	if in.RecentMinds != nil {
+		out.RecentMinds = append([]string(nil), in.RecentMinds...)
+	}
+	if in.Windows != nil {
+		out.Windows = append([]WindowGeometry(nil), in.Windows...)
+	}
+	return out
 }
 
 func cloneTabState(in TabState) TabState {

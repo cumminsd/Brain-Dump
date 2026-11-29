@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"embed"
-	"log"
+	"errors"
+	"log/slog"
+	"os"
 	"sync"
 	"time"
 
@@ -13,9 +15,9 @@ import (
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/session"
-	"github.com/darin/braindump/internal/testkit"
 	"github.com/darin/braindump/internal/weblinks"
 	"github.com/wailsapp/wails/v3/pkg/application"
+	"github.com/wailsapp/wails/v3/pkg/events"
 )
 
 //go:embed all:frontend/dist
@@ -23,11 +25,11 @@ var assets embed.FS
 
 type wailsEventBusAdapter struct {
 	app   *application.App
-	local *testkit.InMemoryEventBus
+	local *system.InProcessEventBus
 }
 
 func newWailsEventBusAdapter() *wailsEventBusAdapter {
-	return &wailsEventBusAdapter{local: testkit.NewInMemoryEventBus()}
+	return &wailsEventBusAdapter{local: system.NewInProcessEventBus()}
 }
 
 func (w *wailsEventBusAdapter) attach(app *application.App) {
@@ -63,19 +65,22 @@ func (d *wailsWindowDriver) attach(app *application.App) {
 	d.app = app
 }
 
-func (d *wailsWindowDriver) registerWindow(id string, win *application.WebviewWindow) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	d.windows[id] = win
-}
-
 func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWindowOptions) error {
 	d.mu.Lock()
-	defer d.mu.Unlock()
-	if d.app == nil {
+	app := d.app
+	existing := d.windows[opts.Geometry.WindowID]
+	d.mu.Unlock()
+
+	if app == nil {
+		return errors.New("wails application not attached to window driver")
+	}
+	if existing != nil {
+		existing.Show()
+		existing.Focus()
 		return nil
 	}
-	win := d.app.Window.NewWithOptions(application.WebviewWindowOptions{
+
+	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             opts.Geometry.WindowID,
 		Title:            opts.Title,
 		X:                opts.Geometry.X,
@@ -85,7 +90,9 @@ func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWin
 		BackgroundColour: application.NewRGB(24, 26, 31),
 		URL:              opts.URL,
 	})
+	d.mu.Lock()
 	d.windows[opts.Geometry.WindowID] = win
+	d.mu.Unlock()
 	return nil
 }
 
@@ -114,26 +121,38 @@ func (d *wailsWindowDriver) ListDisplays(_ context.Context) ([]session.DisplayBo
 	d.mu.Lock()
 	app := d.app
 	d.mu.Unlock()
-	if app != nil {
-		screens := app.Screen.GetAll()
-		if len(screens) > 0 {
-			out := make([]session.DisplayBounds, 0, len(screens))
-			for _, sc := range screens {
-				out = append(out, session.DisplayBounds{
-					ID:        sc.ID,
-					X:         sc.X,
-					Y:         sc.Y,
-					Width:     sc.Size.Width,
-					Height:    sc.Size.Height,
-					IsPrimary: sc.IsPrimary,
-				})
-			}
-			return out, nil
-		}
+	if app == nil {
+		return nil, errors.New("wails application not attached to window driver")
 	}
-	return []session.DisplayBounds{
-		{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
-	}, nil
+	screens := app.Screen.GetAll()
+	if len(screens) == 0 {
+		return nil, errors.New("no connected displays reported by Wails screen service")
+	}
+	out := make([]session.DisplayBounds, 0, len(screens))
+	for _, sc := range screens {
+		out = append(out, session.DisplayBounds{
+			ID:        sc.ID,
+			X:         sc.X,
+			Y:         sc.Y,
+			Width:     sc.Size.Width,
+			Height:    sc.Size.Height,
+			IsPrimary: sc.IsPrimary,
+		})
+	}
+	return out, nil
+}
+
+func parseSlogLevel(level string) slog.Level {
+	switch level {
+	case "debug":
+		return slog.LevelDebug
+	case "warn":
+		return slog.LevelWarn
+	case "error":
+		return slog.LevelError
+	default:
+		return slog.LevelInfo
+	}
 }
 
 func main() {
@@ -141,22 +160,30 @@ func main() {
 
 	cfg, err := config.LoadDesktopConfig()
 	if err != nil {
-		log.Fatalf("startup failed: %v", err)
+		slog.Error("startup failed", "error", err)
+		os.Exit(1)
 	}
+
+	slogLevel := parseSlogLevel(cfg.LogLevel)
+	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slogLevel}))
+	slog.SetDefault(logger)
 
 	secretStore, err := system.NewLocalVaultSecretStore(cfg.AppDataDir)
 	if err != nil {
-		log.Fatalf("secret store initialization failed: %v", err)
+		logger.Error("secret store initialization failed", "error", err)
+		os.Exit(1)
 	}
 
 	mindRegistry, err := mind.NewFileRegistryStore(cfg.AppDataDir)
 	if err != nil {
-		log.Fatalf("Mind registry initialization failed: %v", err)
+		logger.Error("Mind registry initialization failed", "error", err)
+		os.Exit(1)
 	}
 
 	globalSessionStore, err := session.NewFileGlobalSessionStore(cfg.AppDataDir)
 	if err != nil {
-		log.Fatalf("global UI session store initialization failed: %v", err)
+		logger.Error("global UI session store initialization failed", "error", err)
+		os.Exit(1)
 	}
 
 	bus := newWailsEventBusAdapter()
@@ -169,7 +196,8 @@ func main() {
 		256*1024,
 	)
 	if err != nil {
-		log.Fatalf("web page fetcher initialization failed: %v", err)
+		logger.Error("web page fetcher initialization failed", "error", err)
+		os.Exit(1)
 	}
 
 	container, err := bootstrap.BuildContainer(ctx, cfg, bootstrap.Dependencies{
@@ -183,14 +211,19 @@ func main() {
 		GlobalSessionStore: globalSessionStore,
 		WindowDriver:       winDriver,
 		WebPageFetcher:     webPageFetcher,
+		Logger:             logger,
 	})
 	if err != nil {
-		log.Fatalf("composition root wiring failed: %v", err)
+		logger.Error("composition root wiring failed", "error", err)
+		os.Exit(1)
 	}
 
-	app := application.New(application.Options{
+	var app *application.App
+	app = application.New(application.Options{
 		Name:        "Brain Dump",
 		Description: "Local-first Markdown knowledge, event, and task workspace",
+		Logger:      logger,
+		LogLevel:    slogLevel,
 		Services: []application.Service{
 			application.NewService(container.SystemService),
 		},
@@ -200,21 +233,25 @@ func main() {
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
+		OnShutdown: func() {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := container.Close(shutdownCtx); err != nil {
+				logger.Error("graceful shutdown error", "error", err)
+			}
+		},
 	})
 	bus.attach(app)
 	winDriver.attach(app)
 
-	mainWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             "main",
-		Title:            "Brain Dump",
-		Width:            1280,
-		Height:           820,
-		BackgroundColour: application.NewRGB(24, 26, 31),
-		URL:              "/",
+	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
+		if _, err := container.WindowCoordinator.Bootstrap(ctx); err != nil {
+			logger.Error("window session bootstrap failed", "error", err)
+		}
 	})
-	winDriver.registerWindow("main", mainWin)
 
 	if err := app.Run(); err != nil {
-		log.Fatal(err)
+		logger.Error("application run failed", "error", err)
+		os.Exit(1)
 	}
 }

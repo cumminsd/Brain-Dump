@@ -63,19 +63,6 @@ export interface WorkspaceLayoutProps {
   renderTabContent?: (tab: WorkspaceTab) => ReactNode;
 }
 
-function ensureResizeObserverAvailable(): boolean {
-  if (typeof globalThis.ResizeObserver !== "undefined") {
-    return true;
-  }
-  class NoopResizeObserver implements ResizeObserver {
-    observe(): void {}
-    unobserve(): void {}
-    disconnect(): void {}
-  }
-  globalThis.ResizeObserver = NoopResizeObserver;
-  return false;
-}
-
 function buildInitialToolPanel(partial?: Partial<LeftToolPanelState>): LeftToolPanelState {
   return {
     expanded: partial?.expanded ?? true,
@@ -113,6 +100,10 @@ export function WorkspaceLayout({
     buildInitialToolPanel(initialToolPanel),
   );
   const [splitCounter, setSplitCounter] = useState(1);
+  const [operationError, setOperationError] = useState<string | null>(null);
+  const reportFailure = (action: string, err: unknown) => {
+    setOperationError(`Could not ${action}: ${err instanceof Error ? err.message : String(err)}`);
+  };
 
   const dockviewHostRef = useRef<HTMLDivElement | null>(null);
   const dockviewApiRef = useRef<DockviewApi | null>(null);
@@ -123,10 +114,8 @@ export function WorkspaceLayout({
     if (!hostEl) {
       return undefined;
     }
-    const hadNativeResizeObserver = ensureResizeObserverAvailable();
     const api = createDockview(hostEl, {
       theme: themeAbyss,
-      disableAutoResizing: !hadNativeResizeObserver,
       createComponent: ({ id }) => {
         const element = document.createElement("div");
         element.dataset.dockviewPanelId = id;
@@ -136,9 +125,6 @@ export function WorkspaceLayout({
         };
       },
     });
-    if (!hadNativeResizeObserver) {
-      api.layout(960, 600);
-    }
     dockviewApiRef.current = api;
     return () => {
       dockviewApiRef.current = null;
@@ -202,13 +188,13 @@ export function WorkspaceLayout({
 
     const handle = window.setTimeout(() => {
       const serializedLayout = dockviewApiRef.current?.toJSON() ?? null;
-      void saveFn({
+      saveFn({
         windowId,
         mindPath,
         dockviewLayout: serializedLayout,
         panes,
         toolPanel,
-      });
+      }).catch((err: unknown) => reportFailure("save the workspace session", err));
     }, 300);
 
     return () => {
@@ -226,12 +212,26 @@ export function WorkspaceLayout({
       return;
     }
     const { extractedTabs } = extractPaneForUndock(tabState, paneId);
-    await gateway.undockPaneToNewWindow({
-      sourceWindowId: windowId,
-      sourcePaneId: paneId,
-      tabs: extractedTabs,
-    });
+    try {
+      await gateway.undockPaneToNewWindow({
+        sourceWindowId: windowId,
+        sourcePaneId: paneId,
+        tabs: extractedTabs,
+      });
+    } catch (err) {
+      // Keep the tabs where they are: the new window never opened.
+      reportFailure("undock the pane to a new window", err);
+      return;
+    }
     dispatch({ type: "CLOSE_ALL_UNPINNED", paneId });
+  };
+
+  const handleRedock = async () => {
+    try {
+      await gateway?.redockWindowToMain(windowId);
+    } catch (err) {
+      reportFailure("dock the window back to the main window", err);
+    }
   };
 
   const handleSplitPane = (paneId: string) => {
@@ -260,6 +260,32 @@ export function WorkspaceLayout({
         overflow: "hidden",
       }}
     >
+      {operationError && (
+        <div
+          role="alert"
+          style={{
+            background: "#3b1d20",
+            color: "#e06c75",
+            borderBottom: "1px solid #e06c75",
+            padding: "6px 12px",
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            fontSize: "12px",
+          }}
+        >
+          <span>{operationError}</span>
+          <button
+            type="button"
+            aria-label="Dismiss error"
+            onClick={() => setOperationError(null)}
+            style={{ background: "transparent", border: "none", color: "inherit", cursor: "pointer" }}
+          >
+            ✕
+          </button>
+        </div>
+      )}
+
       {isDetachedWindow && (
         <div
           role="region"
@@ -277,7 +303,7 @@ export function WorkspaceLayout({
           <span>🪟 Detached Workspace Window ({windowId})</span>
           <button
             type="button"
-            onClick={() => void gateway?.redockWindowToMain(windowId)}
+            onClick={() => void handleRedock()}
             style={{
               background: "#61afef",
               color: "#111317",

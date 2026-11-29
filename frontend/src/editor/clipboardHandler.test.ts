@@ -217,4 +217,56 @@ describe("clipboardHandler — Smart Paste, Drop & Dual-Format Copy/Cut", () => 
 
     view.destroy();
   });
+
+  it("does not dispatch into a view destroyed while an async import was in flight", async () => {
+    let resolveImport!: (path: string) => void;
+    const onImportClipboardAsset = vi.fn(
+      () => new Promise<string>((resolve) => (resolveImport = resolve)),
+    );
+    const onClipboardError = vi.fn();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "x",
+        extensions: [clipboardHandlerExtension({ onImportClipboardAsset, onClipboardError })],
+      }),
+      parent: document.createElement("div"),
+    });
+    const { event } = createClipboardEvent("paste", {
+      files: [new File(["b"], "a.png", { type: "image/png" })],
+    });
+    view.contentDOM.dispatchEvent(event);
+    expect(onImportClipboardAsset).toHaveBeenCalled();
+
+    view.destroy();
+    const dispatch = vi.spyOn(view, "dispatch");
+    resolveImport("assets/images/a.png");
+    await new Promise((r) => setTimeout(r, 0));
+
+    expect(dispatch).not.toHaveBeenCalled();
+    expect(onClipboardError).not.toHaveBeenCalled();
+  });
+
+  it("does not dispatch into a destroyed view when the async work fails", async () => {
+    let rejectImport!: (e: Error) => void;
+    const onImportClipboardAsset = vi.fn(
+      () => new Promise<string>((_resolve, reject) => (rejectImport = reject)),
+    );
+    const onClipboardError = vi.fn();
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "",
+        extensions: [clipboardHandlerExtension({ onImportClipboardAsset, onClipboardError })],
+      }),
+      parent: document.createElement("div"),
+    });
+    const { event } = createClipboardEvent("paste", {
+      files: [new File(["b"], "a.png", { type: "image/png" })],
+    });
+    view.contentDOM.dispatchEvent(event);
+    view.destroy();
+    const dispatch = vi.spyOn(view, "dispatch");
+    rejectImport(new Error("boom"));
+    await new Promise((r) => setTimeout(r, 0));
+    expect(dispatch).not.toHaveBeenCalled();
+  });
 });

@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -41,6 +42,7 @@ var (
 	ErrVersionDowngrade     = errors.New("updater: release version is older than current version")
 	ErrPlatformNotSupported = errors.New("updater: no release artifact for target OS/arch")
 	ErrUpdateNotReady       = errors.New("updater: no verified staged update ready to apply")
+	ErrInsecureURL          = fmt.Errorf("%w: updater: https:// URL is required", ports.ErrDisallowedURLScheme)
 )
 
 // PlatformArtifact describes a single OS/arch binary inside a signed release manifest.
@@ -214,19 +216,19 @@ func (s *Service) CheckForUpdate(ctx context.Context) (*AvailableUpdate, error) 
 
 	signed, err := s.manifestClient.FetchLatestManifest(ctx)
 	if err != nil {
-		return nil, s.failLocked(fmt.Errorf("fetch release manifest: %w", err))
+		return nil, s.failLocked("Could not check for updates", fmt.Errorf("fetch release manifest: %w", err))
 	}
 
 	manifest, manifestVer, err := verifyManifestPayload(s.pubKey, signed)
 	if err != nil {
-		return nil, s.failLocked(err)
+		return nil, s.failLocked("Update manifest could not be verified", err)
 	}
 
 	cmp := manifestVer.Compare(s.currentSemVer)
 	if cmp < 0 {
 		s.available = nil
 		s.staged = nil
-		return nil, s.failLocked(fmt.Errorf("%w: remote %s < current %s", ErrVersionDowngrade, manifestVer, s.currentSemVer))
+		return nil, s.failLocked("", fmt.Errorf("%w: remote %s < current %s", ErrVersionDowngrade, manifestVer, s.currentSemVer))
 	}
 	if cmp == 0 {
 		s.available = nil
@@ -241,12 +243,12 @@ func (s *Service) CheckForUpdate(ctx context.Context) (*AvailableUpdate, error) 
 
 	artifact, found := findArtifactForPlatform(manifest.Artifacts, s.targetOS, s.targetArch)
 	if !found {
-		return nil, s.failLocked(fmt.Errorf("%w: %s/%s", ErrPlatformNotSupported, s.targetOS, s.targetArch))
+		return nil, s.failLocked("", fmt.Errorf("%w: %s/%s", ErrPlatformNotSupported, s.targetOS, s.targetArch))
 	}
 
 	expectedDigest, err := validateArtifactMetadata(artifact)
 	if err != nil {
-		return nil, s.failLocked(err)
+		return nil, s.failLocked("Update metadata is invalid", err)
 	}
 
 	canonicalLatest := manifestVer.String()
@@ -305,26 +307,26 @@ func (s *Service) ApplyUpdate(ctx context.Context) error {
 	defer s.mu.Unlock()
 
 	if s.staged == nil || s.staged.stagedPath == "" {
-		return s.failLocked(ErrUpdateNotReady)
+		return s.failLocked("", ErrUpdateNotReady)
 	}
 	if s.staged.semVer.Compare(s.currentSemVer) <= 0 {
-		return s.failLocked(ErrVersionDowngrade)
+		return s.failLocked("", ErrVersionDowngrade)
 	}
 
 	// Re-verify staged binary immediately prior to apply (defends against TOCTOU staging tampering).
 	stagedBytes, err := os.ReadFile(s.staged.stagedPath)
 	if err != nil {
 		s.staged = nil
-		return s.failLocked(fmt.Errorf("read staged binary: %w", err))
+		return s.failLocked("Could not read the staged update", fmt.Errorf("read staged binary: %w", err))
 	}
 	if err := verifyBinaryPayload(s.pubKey, stagedBytes, s.staged.digest, s.staged.binarySig, s.staged.update.Artifact.SizeBytes); err != nil {
 		_ = os.Remove(s.staged.stagedPath)
 		s.staged = nil
-		return s.failLocked(err)
+		return s.failLocked("Staged update failed verification", err)
 	}
 
 	if err := s.applier.ApplyStagedBinary(ctx, s.staged.stagedPath); err != nil {
-		return s.failLocked(fmt.Errorf("apply staged binary: %w", err))
+		return s.failLocked("Could not apply the update", fmt.Errorf("apply staged binary: %w", err))
 	}
 
 	s.currentSemVer = s.staged.semVer
@@ -340,26 +342,26 @@ func (s *Service) ApplyUpdate(ctx context.Context) error {
 
 func (s *Service) stageAvailableLocked(ctx context.Context) (string, error) {
 	if s.available == nil {
-		return "", s.failLocked(ErrUpdateNotReady)
+		return "", s.failLocked("", ErrUpdateNotReady)
 	}
 	rel := s.available
 	if rel.semVer.Compare(s.currentSemVer) <= 0 {
 		s.available = nil
-		return "", s.failLocked(ErrVersionDowngrade)
+		return "", s.failLocked("", ErrVersionDowngrade)
 	}
 
 	binaryBytes, err := s.downloader.DownloadArtifact(ctx, rel.update.Artifact.URL)
 	if err != nil {
-		return "", s.failLocked(fmt.Errorf("download release artifact: %w", err))
+		return "", s.failLocked("Could not download the update", fmt.Errorf("download release artifact: %w", err))
 	}
 
 	if err := verifyBinaryPayload(s.pubKey, binaryBytes, rel.digest, rel.binarySig, rel.update.Artifact.SizeBytes); err != nil {
-		return "", s.failLocked(err)
+		return "", s.failLocked("Downloaded update failed verification", err)
 	}
 
 	stagedPath, err := writeStagedBinaryAtomic(s.stagingDir, s.targetOS, rel.semVer.String(), binaryBytes)
 	if err != nil {
-		return "", s.failLocked(fmt.Errorf("stage verified binary: %w", err))
+		return "", s.failLocked("Could not stage the update", fmt.Errorf("stage verified binary: %w", err))
 	}
 
 	stagedRel := *rel
@@ -382,13 +384,43 @@ func (s *Service) setStatusLocked(ev StatusEvent) {
 	s.eventBus.Emit(TopicUpdateStatus, ev)
 }
 
-func (s *Service) failLocked(err error) error {
+// failLocked emits a sanitized error status and returns err unchanged. The StatusEvent only carries a
+// user-facing category (never filesystem paths or raw dependency errors); the full detail stays in err.
+func (s *Service) failLocked(fallbackCategory string, err error) error {
 	s.setStatusLocked(StatusEvent{
 		State:          StateError,
 		CurrentVersion: s.currentSemVer.String(),
-		Error:          err.Error(),
+		Error:          userFacingCategory(err, fallbackCategory),
 	})
 	return err
+}
+
+func userFacingCategory(err error, fallback string) string {
+	switch {
+	case errors.Is(err, ErrInvalidSignature), errors.Is(err, ErrMissingSignature):
+		return "Update signature verification failed"
+	case errors.Is(err, ErrChecksumMismatch):
+		return "Update integrity check failed"
+	case errors.Is(err, ErrVersionDowngrade):
+		return "Update rejected: release is older than the installed version"
+	case errors.Is(err, ErrPlatformNotSupported):
+		return "No update is available for this platform"
+	case errors.Is(err, ErrUpdateNotReady):
+		return "No verified update is ready to apply"
+	case errors.Is(err, ErrInsecureURL):
+		return "Update source must use https"
+	default:
+		return fallback
+	}
+}
+
+// requireHTTPS rejects every URL that is not an absolute https:// URL.
+func requireHTTPS(rawURL string) error {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Host == "" || !strings.EqualFold(parsed.Scheme, "https") {
+		return ErrInsecureURL
+	}
+	return nil
 }
 
 func verifyManifestPayload(pubKey ed25519.PublicKey, signed SignedManifest) (ReleaseManifest, SemVer, error) {
@@ -425,8 +457,8 @@ func findArtifactForPlatform(artifacts []PlatformArtifact, goos, goarch string) 
 
 func validateArtifactMetadata(a PlatformArtifact) ([sha256.Size]byte, error) {
 	var digest [sha256.Size]byte
-	if err := ports.ValidateExternalURL(a.URL); err != nil {
-		return digest, err
+	if err := requireHTTPS(a.URL); err != nil {
+		return digest, fmt.Errorf("artifact URL: %w", err)
 	}
 	if len(a.Signature) == 0 {
 		return digest, ErrMissingSignature

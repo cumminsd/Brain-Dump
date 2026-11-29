@@ -118,4 +118,27 @@ describe("WebBookmarkCard — Cached Metadata, Loading/Offline Fallbacks & Safe 
     fireEvent.click(openBtn);
     expect(onOpenExternalUrl).not.toHaveBeenCalled();
   });
+
+  it.each(["image/svg+xml", "image/svg+xml;charset=utf-8", "text/html", "image/bmp"])(
+    "does not render %s data URLs as favicons",
+    (mime) => {
+      render(
+        <WebBookmarkCard
+          url="https://example.com/"
+          metadata={{ ...cachedMeta, faviconDataUrl: `data:${mime},%3Csvg%3E` }}
+        />,
+      );
+      expect(screen.queryByTestId("bookmark-favicon")).toBeNull();
+    },
+  );
+
+  it.each(["png", "jpeg", "gif", "webp", "x-icon", "vnd.microsoft.icon"])("renders data:image/%s favicons", (type) => {
+    render(
+      <WebBookmarkCard
+        url="https://example.com/"
+        metadata={{ ...cachedMeta, faviconDataUrl: `data:image/${type};base64,AAAA` }}
+      />,
+    );
+    expect(screen.getByTestId("bookmark-favicon")).toBeInTheDocument();
+  });
 });

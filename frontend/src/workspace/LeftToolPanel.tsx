@@ -1,4 +1,4 @@
-import type { MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, type MouseEvent as ReactMouseEvent } from "react";
 
 export type ActivityToolId =
   | "explorer"
@@ -46,6 +46,14 @@ export interface LeftToolPanelProps {
   isRecording?: boolean;
   onChange: (next: LeftToolPanelState) => void;
   onOpenUri?: (uri: string, title?: string) => void;
+  /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
+  todayDate?: string;
+}
+
+/** Today's date in the user's local timezone as `YYYY-MM-DD`. */
+function localIsoDate(now: Date): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
 interface ToolDefinition {
@@ -86,6 +94,7 @@ export function LeftToolPanel({
   isRecording = false,
   onChange,
   onOpenUri,
+  todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
 
@@ -117,6 +126,10 @@ export function LeftToolPanel({
     });
   };
 
+  // Removes an in-progress drag's window listeners; also run on unmount.
+  const stopDragRef = useRef<(() => void) | null>(null);
+  useEffect(() => () => stopDragRef.current?.(), []);
+
   const handleResizeStart = (ev: ReactMouseEvent<HTMLDivElement>) => {
     ev.preventDefault();
     const startX = ev.clientX;
@@ -129,12 +142,15 @@ export function LeftToolPanel({
         drawerWidth: clampDrawerWidth(startWidth + delta),
       });
     };
-    const onUp = () => {
+    const stop = () => {
       window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      window.removeEventListener("mouseup", stop);
+      stopDragRef.current = null;
     };
+    stopDragRef.current?.();
+    stopDragRef.current = stop;
     window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    window.addEventListener("mouseup", stop);
   };
 
   return (
@@ -286,7 +302,11 @@ export function LeftToolPanel({
             <div>
               <button
                 type="button"
-                onClick={() => onOpenUri?.("daily://2026-11-28", "2026-11-28")}
+                onClick={() => {
+                  // Resolved at click time so an app left open past midnight still opens the right day.
+                  const today = todayDate ?? localIsoDate(new Date());
+                  onOpenUri?.(`daily://${today}`, today);
+                }}
                 style={{
                   background: "#2c313c",
                   color: "#61afef",

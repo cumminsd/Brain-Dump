@@ -1,5 +1,6 @@
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
-import { createRef } from "react";
+import { Text } from "@codemirror/state";
+import { createRef, Profiler, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import {
@@ -103,6 +104,78 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
       lineNumber: 4,
       checked: true,
       lineText: "- [x] Ship editor [category:: Engineering]",
+    });
+  });
+
+  describe("keystroke hot path", () => {
+    function Controlled({ onCommit }: { onCommit?: () => void }) {
+      const [value, setValue] = useState("hello");
+      return (
+        <Profiler id="editor" onRender={() => onCommit?.()}>
+          <MarkdownLiveEditor ref={handleRef} value={value} onChange={setValue} />
+        </Profiler>
+      );
+    }
+    const handleRef = createRef<MarkdownLiveEditorHandle>();
+
+    it("serializes the document once per keystroke (not again when the value prop echoes back)", () => {
+      render(<Controlled />);
+      const view = handleRef.current!.getView()!;
+      const toString = vi.spyOn(Text.prototype, "toString");
+      act(() => {
+        view.dispatch({ changes: { from: 5, insert: "!" } });
+      });
+      expect(view.state.doc.toString()).toBe("hello!");
+      toString.mockClear();
+      act(() => {
+        view.dispatch({ changes: { from: 6, insert: "?" } });
+      });
+      // One call for onChange; the assertion read above is excluded by the mockClear.
+      expect(toString).toHaveBeenCalledTimes(1);
+      toString.mockRestore();
+    });
+
+    it("does not re-render when typing leaves the selection state unchanged", () => {
+      const onCommit = vi.fn();
+      render(<Controlled onCommit={onCommit} />);
+      const view = handleRef.current!.getView()!;
+      act(() => {
+        view.dispatch({ changes: { from: 5, insert: "a" } });
+      });
+      onCommit.mockClear();
+      act(() => {
+        view.dispatch({ changes: { from: 6, insert: "b" } });
+      });
+      // Only the parent's own value update may commit; the selection state must not add one.
+      expect(onCommit.mock.calls.length).toBeLessThanOrEqual(1);
+    });
+
+    it("still applies external value changes to the buffer", () => {
+      const { rerender } = render(<MarkdownLiveEditor ref={handleRef} value="one" />);
+      rerender(<MarkdownLiveEditor ref={handleRef} value="two" />);
+      expect(handleRef.current!.getView()!.state.doc.toString()).toBe("two");
+    });
+
+    it("re-applies an earlier typed value when the parent sets it again after an external change", () => {
+      const { rerender } = render(<MarkdownLiveEditor ref={handleRef} value="a" onChange={() => undefined} />);
+      const view = handleRef.current!.getView()!;
+      act(() => view.dispatch({ changes: { from: 1, insert: "b" } }));
+      rerender(<MarkdownLiveEditor ref={handleRef} value="ab" onChange={() => undefined} />);
+      rerender(<MarkdownLiveEditor ref={handleRef} value="zzz" onChange={() => undefined} />);
+      rerender(<MarkdownLiveEditor ref={handleRef} value="ab" onChange={() => undefined} />);
+      expect(view.state.doc.toString()).toBe("ab");
+    });
+
+    it("calls the latest onChange immediately after a re-render", () => {
+      const first = vi.fn();
+      const second = vi.fn();
+      const { rerender } = render(<MarkdownLiveEditor ref={handleRef} value="x" onChange={first} />);
+      rerender(<MarkdownLiveEditor ref={handleRef} value="x" onChange={second} />);
+      act(() => {
+        handleRef.current!.getView()!.dispatch({ changes: { from: 1, insert: "y" } });
+      });
+      expect(first).not.toHaveBeenCalled();
+      expect(second).toHaveBeenCalledWith("xy");
     });
   });
 });

@@ -2,10 +2,13 @@ package index
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"runtime"
 	"sort"
@@ -87,14 +90,35 @@ func (idx *Indexer) prepareEntry(ctx context.Context, relPath string, modTime ti
 		return nil, true, nil
 	}
 
-	raw, err := idx.mindFS.ReadFile(ctx, clean)
-	if err != nil {
-		return nil, false, err
-	}
-
 	mtimeNs := modTime.UnixNano()
 	if mtimeNs <= 0 {
 		mtimeNs = idx.clock.Now().UnixNano()
+	}
+
+	inEvents := clean == "events" || strings.HasPrefix(clean, "events/")
+	isAsset := !inEvents && (strings.HasPrefix(clean, "assets/") || !strings.EqualFold(path.Ext(clean), ".md"))
+	if isAsset {
+		// Binary assets are only hashed, never parsed: stream them instead of loading into RAM.
+		hash, sizeBytes, err := hashFile(ctx, idx.mindFS, clean)
+		if err != nil {
+			return nil, false, err
+		}
+		base := path.Base(clean)
+		return &preparedItem{
+			path:          clean,
+			kind:          KindAsset,
+			assetCategory: classifyAssetCategory(clean),
+			title:         base,
+			sha256Hex:     hash,
+			mtimeUnixNs:   mtimeNs,
+			sizeBytes:     sizeBytes,
+			ftsBody:       base,
+		}, false, nil
+	}
+
+	raw, err := idx.mindFS.ReadFile(ctx, clean)
+	if err != nil {
+		return nil, false, err
 	}
 	hash := sha256Hex(raw)
 	sizeBytes := int64(len(raw))
@@ -127,20 +151,6 @@ func (idx *Indexer) prepareEntry(ctx context.Context, relPath string, modTime ti
 		}, false, nil
 	}
 
-	if strings.HasPrefix(clean, "assets/") || !strings.EqualFold(path.Ext(clean), ".md") {
-		base := path.Base(clean)
-		return &preparedItem{
-			path:          clean,
-			kind:          KindAsset,
-			assetCategory: classifyAssetCategory(clean),
-			title:         base,
-			sha256Hex:     hash,
-			mtimeUnixNs:   mtimeNs,
-			sizeBytes:     sizeBytes,
-			ftsBody:       base,
-		}, false, nil
-	}
-
 	doc, err := ParseMarkdown(clean, raw)
 	if err != nil {
 		return nil, false, err
@@ -155,6 +165,33 @@ func (idx *Indexer) prepareEntry(ctx context.Context, relPath string, modTime ti
 		ftsBody:     doc.SearchBody,
 		doc:         doc,
 	}, false, nil
+}
+
+// readerMindFS is implemented by MindFS adapters that can stream a file without loading it fully.
+type readerMindFS interface {
+	OpenReader(ctx context.Context, relPath string) (io.ReadCloser, error)
+}
+
+// hashFile returns the SHA-256 and size of relPath, streaming when the MindFS supports it.
+func hashFile(ctx context.Context, fs ports.MindFS, relPath string) (string, int64, error) {
+	if rfs, ok := fs.(readerMindFS); ok {
+		rc, err := rfs.OpenReader(ctx, relPath)
+		if err != nil {
+			return "", 0, err
+		}
+		defer rc.Close()
+		h := sha256.New()
+		n, err := io.Copy(h, rc)
+		if err != nil {
+			return "", 0, err
+		}
+		return hex.EncodeToString(h.Sum(nil)), n, nil
+	}
+	data, err := fs.ReadFile(ctx, relPath)
+	if err != nil {
+		return "", 0, err
+	}
+	return sha256Hex(data), int64(len(data)), nil
 }
 
 type txStmts struct {
@@ -293,13 +330,54 @@ func writePreparedItem(ctx context.Context, st *txStmts, item *preparedItem) err
 }
 
 // IndexAll scans the entire Mind, parses files concurrently across CPU cores, and commits all index tables in a batch transaction.
+// Files whose (mtime, size) match their existing index row are skipped.
 func (idx *Indexer) IndexAll(ctx context.Context) (*IndexStats, error) {
+	return idx.indexAll(ctx, false)
+}
+
+// IndexAllForce is IndexAll without the unchanged-file skip: every file is re-read and re-parsed.
+func (idx *Indexer) IndexAllForce(ctx context.Context) (*IndexStats, error) {
+	return idx.indexAll(ctx, true)
+}
+
+type fileSignature struct {
+	mtimeUnixNs int64
+	sizeBytes   int64
+}
+
+func (idx *Indexer) loadFileSignatures(ctx context.Context) (map[string]fileSignature, error) {
+	rows, err := idx.store.db.QueryContext(ctx, `SELECT path, mtime_unix_ns, size_bytes FROM files`)
+	if err != nil {
+		return nil, fmt.Errorf("load indexed file signatures: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[string]fileSignature)
+	for rows.Next() {
+		var p string
+		var sig fileSignature
+		if err := rows.Scan(&p, &sig.mtimeUnixNs, &sig.sizeBytes); err != nil {
+			return nil, err
+		}
+		out[p] = sig
+	}
+	return out, rows.Err()
+}
+
+func (idx *Indexer) indexAll(ctx context.Context, force bool) (*IndexStats, error) {
 	start := time.Now()
 	entries, err := idx.mindFS.ListFiles(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list Mind files: %w", err)
 	}
 
+	var known map[string]fileSignature
+	if !force {
+		if known, err = idx.loadFileSignatures(ctx); err != nil {
+			return nil, err
+		}
+	}
+
+	skipped := 0
 	filtered := make([]ports.FileEntry, 0, len(entries))
 	presentOnDisk := make(map[string]bool, len(entries))
 	for _, e := range entries {
@@ -312,6 +390,11 @@ func (idx *Indexer) IndexAll(ctx context.Context) (*IndexStats, error) {
 		}
 		presentOnDisk[clean] = true
 		e.RelPath = clean
+		if sig, ok := known[clean]; ok && e.ModTime.UnixNano() > 0 &&
+			sig.mtimeUnixNs == e.ModTime.UnixNano() && sig.sizeBytes == e.SizeBytes {
+			skipped++
+			continue
+		}
 		filtered = append(filtered, e)
 	}
 
@@ -363,7 +446,7 @@ func (idx *Indexer) IndexAll(ctx context.Context) (*IndexStats, error) {
 	default:
 	}
 
-	stats := &IndexStats{}
+	stats := &IndexStats{FilesSkipped: skipped}
 	var alerts []DiagnosticAlert
 
 	err = idx.store.withWriteTx(ctx, func(tx *sql.Tx) error {
@@ -466,11 +549,15 @@ func (idx *Indexer) IndexFile(ctx context.Context, relPath string) (*IndexDelta,
 		return nil, nil
 	}
 	if item.diagnostic != nil {
-		_ = idx.store.withWriteTx(ctx, func(tx *sql.Tx) error {
-			_, _ = tx.ExecContext(ctx, `DELETE FROM files WHERE path = ?`, item.path)
-			_, _ = tx.ExecContext(ctx, `DELETE FROM files_fts WHERE path = ?`, item.path)
-			return nil
-		})
+		if err := idx.store.withWriteTx(ctx, func(tx *sql.Tx) error {
+			if _, err := tx.ExecContext(ctx, `DELETE FROM files WHERE path = ?`, item.path); err != nil {
+				return err
+			}
+			_, err := tx.ExecContext(ctx, `DELETE FROM files_fts WHERE path = ?`, item.path)
+			return err
+		}); err != nil {
+			return nil, fmt.Errorf("purge diagnostic file %s: %w", item.path, err)
+		}
 		idx.eventBus.Emit(TopicIndexDiagnostic, *item.diagnostic)
 		return nil, nil
 	}
@@ -886,7 +973,9 @@ WHERE 1=1`)
 		rec.Completed = compInt == 1
 		rec.Properties = make(map[string]string)
 		if rec.PropertiesJSON != "" && rec.PropertiesJSON != "{}" {
-			_ = json.Unmarshal([]byte(rec.PropertiesJSON), &rec.Properties)
+			if err := json.Unmarshal([]byte(rec.PropertiesJSON), &rec.Properties); err != nil {
+				return nil, fmt.Errorf("decode properties of todo %s: %w", rec.TodoID, err)
+			}
 		}
 		out = append(out, rec)
 	}

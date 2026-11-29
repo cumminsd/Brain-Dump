@@ -41,4 +41,38 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     fireEvent.click(screen.getByRole("button", { name: /Update v0\.2\.0 Ready/i }));
     expect(onApplySignedUpdate).toHaveBeenCalledWith("0.2.0");
   });
+
+  it.each([
+    ["error", "Sync failed"],
+    ["offline", "Offline"],
+  ] as const)("renders %s sync state with distinct alert styling", (state, label) => {
+    render(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{ state, label }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+      />,
+    );
+    const indicator = screen.getByTestId(`sync-status-${state}`);
+    expect(indicator).toHaveTextContent(label);
+    expect(indicator).toHaveAttribute("data-sync-alert", "true");
+  });
+
+  it("does not flag healthy sync states as alerts", () => {
+    render(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{ state: "synced", label: "Synced" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+      />,
+    );
+    expect(screen.queryByTestId("sync-status-error")).toBeNull();
+    expect(screen.queryByTestId("sync-status-offline")).toBeNull();
+  });
 });

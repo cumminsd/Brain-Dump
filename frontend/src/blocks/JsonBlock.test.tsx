@@ -89,4 +89,17 @@ describe("JsonBlock — Validation Badge, Line/Offset Diagnostics, Collapsible T
     expect(screen.getByTestId("json-status-badge")).toHaveTextContent(/Valid JSON/i);
     expect(screen.getByTestId("json-tree-view")).toHaveTextContent('"Personal Mind"');
   });
+
+  it("auto-expands only the first two levels so deep documents do not mount every node", () => {
+    const deep = JSON.stringify({ a: { b: { c: { d: "deepest" } } } });
+    render(<JsonBlock language="json" code={deep} />);
+    const tree = screen.getByTestId("json-tree-view");
+    expect(screen.getByRole("button", { name: /Toggle a$/ })).toHaveAttribute("aria-expanded", "true");
+    const b = screen.getByRole("button", { name: /Toggle b$/ });
+    expect(b).toHaveAttribute("aria-expanded", "false");
+    expect(tree).not.toHaveTextContent("deepest");
+    fireEvent.click(b);
+    fireEvent.click(screen.getByRole("button", { name: /Toggle c$/ }));
+    expect(tree).toHaveTextContent("deepest");
+  });
 });

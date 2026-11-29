@@ -11,8 +11,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-
-	"github.com/darin/braindump/internal/ports"
 )
 
 const (
@@ -20,7 +18,7 @@ const (
 	defaultMaxArtifactBytes = 256 << 20 // 256 MiB
 )
 
-// GitHubReleaseManifestClient fetches signed manifest.json + manifest.json.sig from GitHub Releases over HTTP(S).
+// GitHubReleaseManifestClient fetches signed manifest.json + manifest.json.sig from GitHub Releases over HTTPS.
 type GitHubReleaseManifestClient struct {
 	httpClient   *http.Client
 	manifestURL  string
@@ -32,10 +30,10 @@ func NewGitHubReleaseManifestClient(httpClient *http.Client, manifestURL, signat
 	if httpClient == nil {
 		return nil, fmt.Errorf("%w: httpClient is required", ErrInvalidConfig)
 	}
-	if err := ports.ValidateExternalURL(manifestURL); err != nil {
+	if err := requireHTTPS(manifestURL); err != nil {
 		return nil, fmt.Errorf("validate manifestURL: %w", err)
 	}
-	if err := ports.ValidateExternalURL(signatureURL); err != nil {
+	if err := requireHTTPS(signatureURL); err != nil {
 		return nil, fmt.Errorf("validate signatureURL: %w", err)
 	}
 	return &GitHubReleaseManifestClient{
@@ -62,7 +60,7 @@ func (c *GitHubReleaseManifestClient) FetchLatestManifest(ctx context.Context) (
 	}, nil
 }
 
-// HTTPArtifactDownloader downloads release binaries over validated HTTP(S) URLs.
+// HTTPArtifactDownloader downloads release binaries over validated HTTPS URLs.
 type HTTPArtifactDownloader struct {
 	httpClient *http.Client
 	maxBytes   int64
@@ -82,10 +80,10 @@ func NewHTTPArtifactDownloader(httpClient *http.Client, maxBytes int64) (*HTTPAr
 	}, nil
 }
 
-// DownloadArtifact fetches binary bytes from a validated http/https URL.
+// DownloadArtifact fetches binary bytes from a validated https URL.
 func (d *HTTPArtifactDownloader) DownloadArtifact(ctx context.Context, artifactURL string) ([]byte, error) {
-	if err := ports.ValidateExternalURL(artifactURL); err != nil {
-		return nil, err
+	if err := requireHTTPS(artifactURL); err != nil {
+		return nil, fmt.Errorf("artifact URL: %w", err)
 	}
 	return fetchBoundedBytes(ctx, d.httpClient, artifactURL, d.maxBytes)
 }

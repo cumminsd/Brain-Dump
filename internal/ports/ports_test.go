@@ -69,3 +69,21 @@ func TestBrowserOpener_SchemeAllowlist(t *testing.T) {
 		t.Fatalf("unexpected opened URLs: %v", opener.OpenedURLs())
 	}
 }
+
+func TestCanonicalExternalURL(t *testing.T) {
+	t.Parallel()
+
+	got, err := ports.CanonicalExternalURL("  HTTPS://Example.com/a b?q=1 ")
+	if err != nil {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if got != "https://Example.com/a%20b?q=1" {
+		t.Fatalf("got %q", got)
+	}
+
+	for _, bad := range []string{"file:///etc/passwd", "", "javascript:alert(1)"} {
+		if _, err := ports.CanonicalExternalURL(bad); !errors.Is(err, ports.ErrDisallowedURLScheme) {
+			t.Fatalf("%q: got %v, want ErrDisallowedURLScheme", bad, err)
+		}
+	}
+}

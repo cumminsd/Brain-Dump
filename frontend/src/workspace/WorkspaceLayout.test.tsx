@@ -120,4 +120,49 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     fireEvent.click(redockBtn);
     expect(gateway.redockWindowToMain).toHaveBeenCalledWith("undock-notes");
   });
+
+  describe("window operation failures", () => {
+    const statusBar = {
+      saveState: "saved" as const,
+      syncStatus: { state: "synced" as const, label: "Synced" },
+      openTodoCount: 0,
+      assetTrashSummary: "Assets",
+      formatStatus: { ok: true, message: "OK" },
+    };
+    const files = [{ path: "A.md", name: "A.md" }];
+
+    it("shows an inline error and keeps the tabs when undocking rejects", async () => {
+      const gateway: WorkspaceSessionGateway = {
+        undockPaneToNewWindow: vi.fn().mockRejectedValue(new Error("window limit reached")),
+        redockWindowToMain: vi.fn().mockResolvedValue(undefined),
+      };
+      render(<WorkspaceLayout mindName="M" mindPath="/m" files={files} statusBar={statusBar} gateway={gateway} />);
+      fireEvent.click(screen.getByText("A.md"));
+      fireEvent.click(screen.getAllByRole("button", { name: /Undock to New Window/i })[0]);
+      expect(await screen.findByRole("alert")).toHaveTextContent(/undock.*window limit reached/i);
+      expect(screen.getByTestId("workspace-tab-A.md")).toBeInTheDocument();
+    });
+
+    it("shows an inline error when redocking rejects, and can be dismissed", async () => {
+      const gateway: WorkspaceSessionGateway = {
+        undockPaneToNewWindow: vi.fn().mockResolvedValue({ windowId: "w" }),
+        redockWindowToMain: vi.fn().mockRejectedValue(new Error("main window gone")),
+      };
+      render(<WorkspaceLayout isDetachedWindow windowId="w1" mindName="M" mindPath="/m" statusBar={statusBar} gateway={gateway} />);
+      fireEvent.click(screen.getByRole("button", { name: /Dock Back to Main Window/i }));
+      expect(await screen.findByRole("alert")).toHaveTextContent(/dock.*main window gone/i);
+      fireEvent.click(screen.getByRole("button", { name: /Dismiss/i }));
+      expect(screen.queryByRole("alert")).toBeNull();
+    });
+
+    it("shows an inline error when saving the workspace session rejects", async () => {
+      const gateway: WorkspaceSessionGateway = {
+        undockPaneToNewWindow: vi.fn().mockResolvedValue({ windowId: "w" }),
+        redockWindowToMain: vi.fn().mockResolvedValue(undefined),
+        saveWorkspaceSession: vi.fn().mockRejectedValue(new Error("disk full")),
+      };
+      render(<WorkspaceLayout mindName="M" mindPath="/m" statusBar={statusBar} gateway={gateway} />);
+      expect(await screen.findByRole("alert", {}, { timeout: 2000 })).toHaveTextContent(/save.*disk full/i);
+    });
+  });
 });

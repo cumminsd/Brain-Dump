@@ -70,4 +70,58 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     fireEvent.click(screen.getByRole("button", { name: /Explorer/i }));
     expect(screen.getByTestId("left-tool-drawer")).toBeInTheDocument();
   });
+
+  describe("calendar daily-note shortcut", () => {
+    const baseState: LeftToolPanelState = {
+      expanded: true,
+      drawerWidth: 260,
+      activeTool: "calendar",
+      expandedFolders: [],
+      todoFilterState: {},
+      backlinksDrawerOpen: false,
+      historyDrawerOpen: false,
+    };
+
+    it("opens the daily note for the injected todayDate", () => {
+      const onOpenUri = vi.fn();
+      render(<LeftToolPanel mindName="M" state={baseState} todayDate="2031-02-03" onChange={vi.fn()} onOpenUri={onOpenUri} />);
+      fireEvent.click(screen.getByRole("button", { name: /2031-02-03|today/i }));
+      expect(onOpenUri).toHaveBeenCalledWith("daily://2031-02-03", "2031-02-03");
+    });
+
+    it("defaults to today's local date, zero-padded", () => {
+      vi.useFakeTimers();
+      try {
+        vi.setSystemTime(new Date(2030, 0, 5, 23, 30)); // local Jan 5, 2030
+        const onOpenUri = vi.fn();
+        render(<LeftToolPanel mindName="M" state={baseState} onChange={vi.fn()} onOpenUri={onOpenUri} />);
+        fireEvent.click(screen.getByRole("button", { name: /2030-01-05|today/i }));
+        expect(onOpenUri).toHaveBeenCalledWith("daily://2030-01-05", "2030-01-05");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  it("removes window drag listeners when unmounted mid-resize", () => {
+    const onChange = vi.fn();
+    const state: LeftToolPanelState = {
+      expanded: true,
+      drawerWidth: 260,
+      activeTool: "explorer",
+      expandedFolders: [],
+      todoFilterState: {},
+      backlinksDrawerOpen: false,
+      historyDrawerOpen: false,
+    };
+    const { unmount } = render(<LeftToolPanel mindName="M" state={state} onChange={onChange} />);
+    fireEvent.mouseDown(screen.getByRole("separator", { name: /Resize Left Drawer/i }), { clientX: 100 });
+    const remove = vi.spyOn(window, "removeEventListener");
+    unmount();
+    expect(remove).toHaveBeenCalledWith("mousemove", expect.any(Function));
+    expect(remove).toHaveBeenCalledWith("mouseup", expect.any(Function));
+    fireEvent.mouseMove(window, { clientX: 150 });
+    expect(onChange).not.toHaveBeenCalled();
+    remove.mockRestore();
+  });
 });

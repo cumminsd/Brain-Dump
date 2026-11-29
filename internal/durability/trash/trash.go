@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"path"
 	"sort"
 	"strings"
@@ -156,6 +157,34 @@ func sha256Hex(data []byte) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// readerMindFS is implemented by MindFS adapters that can stream a file without loading it fully.
+type readerMindFS interface {
+	OpenReader(ctx context.Context, relPath string) (io.ReadCloser, error)
+}
+
+// hashFile returns the SHA-256 and size of relPath, streaming when the MindFS supports it so
+// large binary assets are never held in memory.
+func hashFile(ctx context.Context, fs ports.MindFS, relPath string) (string, int64, error) {
+	if rfs, ok := fs.(readerMindFS); ok {
+		rc, err := rfs.OpenReader(ctx, relPath)
+		if err != nil {
+			return "", 0, err
+		}
+		defer rc.Close()
+		h := sha256.New()
+		n, err := io.Copy(h, rc)
+		if err != nil {
+			return "", 0, err
+		}
+		return hex.EncodeToString(h.Sum(nil)), n, nil
+	}
+	data, err := fs.ReadFile(ctx, relPath)
+	if err != nil {
+		return "", 0, err
+	}
+	return sha256Hex(data), int64(len(data)), nil
+}
+
 func (s *Service) ensureIndexLoadedLocked(ctx context.Context) error {
 	if s.indexLoaded {
 		return nil
@@ -223,11 +252,10 @@ func (s *Service) SoftDelete(ctx context.Context, relPath string) (DeleteResult,
 		return DeleteResult{}, err
 	}
 
-	data, err := s.fs.ReadFile(ctx, clean)
+	sha, size, err := hashFile(ctx, s.fs, clean)
 	if err != nil {
 		return DeleteResult{}, err
 	}
-	sha := sha256Hex(data)
 
 	s.index.NextSeq++
 	seq := s.index.NextSeq
@@ -247,7 +275,7 @@ func (s *Service) SoftDelete(ctx context.Context, relPath string) (DeleteResult,
 		OriginalPath: clean,
 		ItemKind:     kind,
 		SHA256:       sha,
-		SizeBytes:    int64(len(data)),
+		SizeBytes:    size,
 		TrashedAt:    now,
 		PurgeAfter:   now.Add(DefaultRetention),
 	}
@@ -311,21 +339,21 @@ func (s *Service) Restore(ctx context.Context, trashPathOrID string) (TrashItem,
 	item := s.index.Items[idx]
 
 	// Fail fast if a new file already occupies originalPath to prevent silent data overwrite.
-	if _, err := s.fs.ReadFile(ctx, item.OriginalPath); err == nil {
+	if _, _, err := hashFile(ctx, s.fs, item.OriginalPath); err == nil {
 		return TrashItem{}, ErrRestoreTargetExists
 	} else if !errors.Is(err, ports.ErrFileNotFound) {
 		return TrashItem{}, err
 	}
 
 	// Verify trashed file integrity prior to restoration.
-	data, err := s.fs.ReadFile(ctx, item.TrashPath)
+	gotSHA, _, err := hashFile(ctx, s.fs, item.TrashPath)
 	if err != nil {
 		if errors.Is(err, ports.ErrFileNotFound) {
 			return TrashItem{}, fmt.Errorf("%w: %s", ErrCorruptTrashItem, item.TrashPath)
 		}
 		return TrashItem{}, err
 	}
-	if sha256Hex(data) != item.SHA256 {
+	if gotSHA != item.SHA256 {
 		return TrashItem{}, fmt.Errorf("%w: sha256 mismatch on %s", ErrCorruptTrashItem, item.TrashPath)
 	}
 

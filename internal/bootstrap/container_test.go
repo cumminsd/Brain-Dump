@@ -3,6 +3,11 @@ package bootstrap_test
 import (
 	"context"
 	"errors"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -24,6 +29,71 @@ func (fakePageFetcher) Fetch(_ context.Context, rawURL string) (weblinks.Page, e
 	}, nil
 }
 
+type fakeDirScaffolder struct {
+	mu   sync.RWMutex
+	dirs map[string]map[string]bool
+}
+
+func newFakeDirScaffolder() *fakeDirScaffolder {
+	return &fakeDirScaffolder{dirs: make(map[string]map[string]bool)}
+}
+
+func (m *fakeDirScaffolder) EnsureDirs(rootDir string, relDirs []string) error {
+	cleanRoot := filepath.Clean(rootDir)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.dirs[cleanRoot] == nil {
+		m.dirs[cleanRoot] = make(map[string]bool)
+	}
+	for _, rel := range relDirs {
+		m.dirs[cleanRoot][path.Clean(strings.ReplaceAll(rel, "\\", "/"))] = true
+	}
+	return nil
+}
+
+func (m *fakeDirScaffolder) ListSubdirs(parentDir string) ([]string, error) {
+	cleanParent := filepath.Clean(parentDir)
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	var out []string
+	for root := range m.dirs {
+		if filepath.Dir(root) == cleanParent {
+			out = append(out, root)
+		}
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+type fakeRegistryStore struct {
+	mu      sync.RWMutex
+	snap    mind.RegistrySnapshot
+	loadErr error
+}
+
+func (m *fakeRegistryStore) Load(_ context.Context) (mind.RegistrySnapshot, error) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.loadErr != nil {
+		return mind.RegistrySnapshot{}, m.loadErr
+	}
+	cp := mind.RegistrySnapshot{
+		ActiveRootDir: m.snap.ActiveRootDir,
+		Minds:         make([]mind.RegistryEntry, len(m.snap.Minds)),
+	}
+	copy(cp.Minds, m.snap.Minds)
+	return cp, nil
+}
+
+func (m *fakeRegistryStore) Save(_ context.Context, snap mind.RegistrySnapshot) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.snap.ActiveRootDir = snap.ActiveRootDir
+	m.snap.Minds = make([]mind.RegistryEntry, len(snap.Minds))
+	copy(m.snap.Minds, snap.Minds)
+	return nil
+}
+
 func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -38,8 +108,8 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 			MindFSFactory: func(_ string) (ports.MindFS, error) {
 				return testkit.NewInMemoryMindFS(), nil
 			},
-			MindScaffolder:     mind.NewMemoryDirScaffolder(),
-			MindRegistry:       mind.NewMemoryRegistryStore(),
+			MindScaffolder:     newFakeDirScaffolder(),
+			MindRegistry:       &fakeRegistryStore{},
 			GlobalSessionStore: session.NewInMemoryGlobalSessionStore(),
 			WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
 				{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
@@ -64,23 +134,40 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 		}
 	})
 
-	t.Run("fails fast when required dependency is nil", func(t *testing.T) {
-		t.Parallel()
-		cfg := config.AppConfig{
-			AppDataDir:      "/data",
-			DefaultMindsDir: "/minds",
-			LogLevel:        "info",
-		}
-		deps := makeDeps(nil)
-		deps.Clock = nil
+	nilCases := []struct {
+		name  string
+		clear func(*bootstrap.Dependencies)
+	}{
+		{"Clock", func(d *bootstrap.Dependencies) { d.Clock = nil }},
+		{"SecretStore", func(d *bootstrap.Dependencies) { d.SecretStore = nil }},
+		{"EventBus", func(d *bootstrap.Dependencies) { d.EventBus = nil }},
+		{"BrowserOpener", func(d *bootstrap.Dependencies) { d.BrowserOpener = nil }},
+		{"MindFSFactory", func(d *bootstrap.Dependencies) { d.MindFSFactory = nil }},
+		{"MindScaffolder", func(d *bootstrap.Dependencies) { d.MindScaffolder = nil }},
+		{"MindRegistry", func(d *bootstrap.Dependencies) { d.MindRegistry = nil }},
+		{"GlobalSessionStore", func(d *bootstrap.Dependencies) { d.GlobalSessionStore = nil }},
+		{"WindowDriver", func(d *bootstrap.Dependencies) { d.WindowDriver = nil }},
+		{"WebPageFetcher", func(d *bootstrap.Dependencies) { d.WebPageFetcher = nil }},
+	}
 
-		_, err := bootstrap.BuildContainer(ctx, cfg, deps)
-		if err == nil {
-			t.Fatal("expected error for nil Clock dependency, got nil")
-		}
-	})
+	for _, tc := range nilCases {
+		t.Run("fails fast when "+tc.name+" is nil", func(t *testing.T) {
+			t.Parallel()
+			cfg := config.AppConfig{
+				AppDataDir:      "/data",
+				DefaultMindsDir: "/minds",
+				LogLevel:        "info",
+			}
+			deps := makeDeps(nil)
+			tc.clear(&deps)
 
-	t.Run("constructs container with Phase 1 Mind, Refactor, and Session services", func(t *testing.T) {
+			if _, err := bootstrap.BuildContainer(ctx, cfg, deps); err == nil {
+				t.Fatalf("expected error for nil %s dependency, got nil", tc.name)
+			}
+		})
+	}
+
+	t.Run("constructs container, checks real health status, and closes cleanly", func(t *testing.T) {
 		t.Parallel()
 		cfg := config.AppConfig{
 			AppDataDir:      "/data",
@@ -90,30 +177,12 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 			E2EEKeyID:       "mind_key_1",
 		}
 
-		container, err := bootstrap.BuildContainer(ctx, cfg, makeDeps(map[string]string{
-			"mind_key_1": "age-secret-key-123",
-		}))
+		deps := makeDeps(map[string]string{"mind_key_1": "age-secret-key-123"})
+		reg := deps.MindRegistry.(*fakeRegistryStore)
+
+		container, err := bootstrap.BuildContainer(ctx, cfg, deps)
 		if err != nil {
 			t.Fatalf("unexpected BuildContainer error: %v", err)
-		}
-
-		if container.MindService == nil {
-			t.Fatal("expected MindService to be wired")
-		}
-		if container.RefactorService == nil {
-			t.Fatal("expected RefactorService to be wired")
-		}
-		if container.SessionManager == nil {
-			t.Fatal("expected SessionManager to be wired")
-		}
-		if container.WindowCoordinator == nil {
-			t.Fatal("expected WindowCoordinator to be wired")
-		}
-		if container.TemplateService == nil {
-			t.Fatal("expected TemplateService to be wired")
-		}
-		if container.WebPageFetcher == nil {
-			t.Fatal("expected WebPageFetcher to be wired")
 		}
 
 		status := container.SystemService.HealthStatus()
@@ -122,6 +191,19 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 		}
 		if status.CheckedAt != fixedNow.Format(time.RFC3339) {
 			t.Fatalf("got CheckedAt %q, want %q", status.CheckedAt, fixedNow.Format(time.RFC3339))
+		}
+
+		// Real readiness check reflects MindRegistry failure.
+		reg.mu.Lock()
+		reg.loadErr = errors.New("disk I/O error")
+		reg.mu.Unlock()
+		degraded := container.SystemService.HealthStatus()
+		if degraded.Ready {
+			t.Fatalf("expected Ready = false when MindRegistry fails")
+		}
+
+		if err := container.Close(ctx); err != nil {
+			t.Fatalf("unexpected container.Close error: %v", err)
 		}
 	})
 }

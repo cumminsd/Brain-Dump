@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -42,10 +43,10 @@ func (m *fsMap) get(root string) *testkit.InMemoryMindFS {
 	return m.fss[root]
 }
 
-func buildTestService(t *testing.T, secrets map[string]string) (*mind.Service, *fsMap, *mind.MemoryDirScaffolder, *testkit.InMemoryEventBus) {
+func buildTestService(t *testing.T, secrets map[string]string) (*mind.Service, *fsMap, *MemoryDirScaffolder, *testkit.InMemoryEventBus) {
 	t.Helper()
 	fsm := newFSMap()
-	scaffolder := mind.NewMemoryDirScaffolder()
+	scaffolder := NewMemoryDirScaffolder()
 	bus := testkit.NewInMemoryEventBus()
 	svc, err := mind.NewService(mind.Dependencies{
 		Clock:           testkit.NewFixedClock(time.Date(2026, 11, 28, 14, 0, 0, 0, time.UTC)),
@@ -53,7 +54,7 @@ func buildTestService(t *testing.T, secrets map[string]string) (*mind.Service, *
 		SecretStore:     testkit.NewFakeSecretStore(secrets),
 		MindFSFactory:   fsm.factory,
 		Scaffolder:      scaffolder,
-		Registry:        mind.NewMemoryRegistryStore(),
+		Registry:        NewMemoryRegistryStore(),
 		DefaultMindsDir: "/virtual/minds",
 	})
 	if err != nil {
@@ -69,8 +70,8 @@ func TestNewService_FailFastOnMissingDependencies(t *testing.T) {
 		EventBus:        testkit.NewInMemoryEventBus(),
 		SecretStore:     testkit.NewFakeSecretStore(nil),
 		MindFSFactory:   func(string) (ports.MindFS, error) { return testkit.NewInMemoryMindFS(), nil },
-		Scaffolder:      mind.NewMemoryDirScaffolder(),
-		Registry:        mind.NewMemoryRegistryStore(),
+		Scaffolder:      NewMemoryDirScaffolder(),
+		Registry:        NewMemoryRegistryStore(),
 		DefaultMindsDir: "/virtual/minds",
 	}
 
@@ -315,5 +316,58 @@ func TestListAndSwitchMinds_LifecycleAndEvents(t *testing.T) {
 	}
 	if activeCount != 1 {
 		t.Fatalf("expected exactly 1 active Mind, got %d", activeCount)
+	}
+}
+
+// slowRegistry widens the Load→Save window so unserialized read-modify-write cycles lose updates.
+type slowRegistry struct {
+	*MemoryRegistryStore
+}
+
+func (s slowRegistry) Load(ctx context.Context) (mind.RegistrySnapshot, error) {
+	snap, err := s.MemoryRegistryStore.Load(ctx)
+	time.Sleep(2 * time.Millisecond)
+	return snap, err
+}
+
+func TestService_ConcurrentCreateMindDoesNotLoseRegistryEntries(t *testing.T) {
+	ctx := context.Background()
+	reg := slowRegistry{NewMemoryRegistryStore()}
+	svc, err := mind.NewService(mind.Dependencies{
+		Clock:           testkit.NewFixedClock(time.Date(2026, 11, 28, 14, 0, 0, 0, time.UTC)),
+		EventBus:        testkit.NewInMemoryEventBus(),
+		SecretStore:     testkit.NewFakeSecretStore(nil),
+		MindFSFactory:   newFSMap().factory,
+		Scaffolder:      NewMemoryDirScaffolder(),
+		Registry:        reg,
+		DefaultMindsDir: "/virtual/minds",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	const n = 8
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			_, cErr := svc.CreateMind(ctx, mind.CreateMindRequest{
+				Name:    fmt.Sprintf("Mind %d", i),
+				RootDir: fmt.Sprintf("/virtual/minds/m%d", i),
+			})
+			if cErr != nil {
+				t.Errorf("CreateMind %d: %v", i, cErr)
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	snap, err := reg.MemoryRegistryStore.Load(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Minds) != n {
+		t.Fatalf("registry has %d entries, want %d (lost updates)", len(snap.Minds), n)
 	}
 }

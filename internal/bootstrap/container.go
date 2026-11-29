@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/darin/braindump/internal/config"
@@ -15,7 +16,8 @@ import (
 	"github.com/darin/braindump/internal/weblinks"
 )
 
-const AppVersion = "0.1.0"
+// AppVersion can be overridden at build time via -ldflags "-X github.com/darin/braindump/internal/bootstrap.AppVersion=...".
+var AppVersion = "0.1.0"
 
 // Dependencies groups all explicit external ports injected into the composition root.
 type Dependencies struct {
@@ -29,6 +31,7 @@ type Dependencies struct {
 	GlobalSessionStore session.GlobalSessionStore
 	WindowDriver       session.NativeWindowDriver
 	WebPageFetcher     weblinks.PageFetcher
+	Logger             *slog.Logger
 }
 
 func (d Dependencies) validate() error {
@@ -71,29 +74,49 @@ type HealthReport struct {
 	Version   string `json:"version"`
 	Ready     bool   `json:"ready"`
 	CheckedAt string `json:"checkedAt"`
+	Detail    string `json:"detail,omitempty"`
 }
 
 // SystemService exposes application lifecycle and health endpoints to Wails v3 bindings.
 type SystemService struct {
-	clock ports.Clock
+	clock    ports.Clock
+	registry mind.RegistryStore
+	sessions session.GlobalSessionStore
 }
 
-func NewSystemService(clock ports.Clock) *SystemService {
-	return &SystemService{clock: clock}
+func NewSystemService(clock ports.Clock, registry mind.RegistryStore, sessions session.GlobalSessionStore) *SystemService {
+	return &SystemService{
+		clock:    clock,
+		registry: registry,
+		sessions: sessions,
+	}
 }
 
+// HealthStatus checks core subsystem readiness instead of returning a hardcoded stub.
 func (s *SystemService) HealthStatus() HealthReport {
-	return HealthReport{
+	report := HealthReport{
 		AppName:   "Brain Dump",
 		Version:   AppVersion,
 		Ready:     true,
 		CheckedAt: s.clock.Now().Format(time.RFC3339),
 	}
+	if s.registry == nil || s.sessions == nil {
+		report.Ready = false
+		report.Detail = "core stores unavailable"
+		return report
+	}
+	if _, err := s.registry.Load(context.Background()); err != nil {
+		report.Ready = false
+		report.Detail = "mind registry unreadable"
+		return report
+	}
+	return report
 }
 
 // Container holds the validated, wired core services for Brain Dump.
 type Container struct {
 	Config            config.AppConfig
+	Logger            *slog.Logger
 	Clock             ports.Clock
 	SecretStore       ports.SecretStore
 	EventBus          ports.WindowEventBus
@@ -108,6 +131,26 @@ type Container struct {
 	WindowCoordinator *session.WindowCoordinator
 }
 
+// Close flushes pending session/window state cleanly on application shutdown.
+func (c *Container) Close(ctx context.Context) error {
+	if c == nil {
+		return nil
+	}
+	if c.Logger != nil {
+		c.Logger.Info("shutting down Brain Dump container")
+	}
+	var errs []error
+	if c.WindowCoordinator != nil {
+		c.WindowCoordinator.Close()
+	}
+	if c.SessionManager != nil {
+		if err := c.SessionManager.Flush(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("flush SessionManager: %w", err))
+		}
+	}
+	return errors.Join(errs...)
+}
+
 // BuildContainer validates required configuration and secrets up front and wires core services.
 func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies) (*Container, error) {
 	if err := cfg.Validate(); err != nil {
@@ -115,6 +158,11 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 	}
 	if err := deps.validate(); err != nil {
 		return nil, fmt.Errorf("invalid bootstrap dependencies: %w", err)
+	}
+
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
 	}
 
 	if cfg.E2EEEnabled {
@@ -167,13 +215,14 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 
 	return &Container{
 		Config:            cfg,
+		Logger:            logger,
 		Clock:             deps.Clock,
 		SecretStore:       deps.SecretStore,
 		EventBus:          deps.EventBus,
 		BrowserOpener:     deps.BrowserOpener,
 		MindFSFactory:     deps.MindFSFactory,
 		WebPageFetcher:    deps.WebPageFetcher,
-		SystemService:     NewSystemService(deps.Clock),
+		SystemService:     NewSystemService(deps.Clock, deps.MindRegistry, deps.GlobalSessionStore),
 		MindService:       mindSvc,
 		RefactorService:   refactorSvc,
 		TemplateService:   templateSvc,

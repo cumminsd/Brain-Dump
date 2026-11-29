@@ -1,5 +1,5 @@
 import JSZip from "jszip";
-import * as XLSX from "xlsx";
+import ExcelJS from "exceljs";
 
 export const PNG_1X1 = Uint8Array.from(
   atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
@@ -10,13 +10,13 @@ export function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-export function buildXlsx(sheets: Record<string, string[][]>): ArrayBuffer {
-  const wb = XLSX.utils.book_new();
+export async function buildXlsx(sheets: Record<string, string[][]>): Promise<ArrayBuffer> {
+  const wb = new ExcelJS.Workbook();
   for (const [name, rows] of Object.entries(sheets)) {
-    XLSX.utils.book_append_sheet(wb, XLSX.utils.aoa_to_sheet(rows), name);
+    wb.addWorksheet(name).addRows(rows);
   }
-  const out = XLSX.write(wb, { type: "array", bookType: "xlsx" }) as ArrayBuffer;
-  return out;
+  const out = await wb.xlsx.writeBuffer();
+  return toArrayBuffer(new Uint8Array(out as ArrayBuffer));
 }
 
 export function buildCsv(text: string): ArrayBuffer {

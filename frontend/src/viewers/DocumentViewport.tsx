@@ -61,7 +61,7 @@ async function loadDocument(relPath: string, deps: ViewerDeps): Promise<LoadedDo
     case "docx":
       return { kind, data };
     case "sheet":
-      return { kind, sheets: parseWorkbook(data) };
+      return { kind, sheets: await parseWorkbook(data) };
     case "pptx":
       return { kind, slides: await parsePptx(data) };
   }

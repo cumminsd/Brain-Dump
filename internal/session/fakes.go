@@ -5,6 +5,9 @@ import (
 	"sync"
 )
 
+// NOTE: these fakes live in a non-test file because tests/{integration,perf,load,regression} and
+// internal/bootstrap tests import them across packages; they cannot be _test.go symbols.
+
 // InMemoryGlobalSessionStore implements GlobalSessionStore in memory for fast unit tests.
 type InMemoryGlobalSessionStore struct {
 	mu      sync.RWMutex
@@ -131,15 +134,4 @@ func (d *FakeNativeWindowDriver) FocusedWindows() []string {
 	cp := make([]string, len(d.focused))
 	copy(cp, d.focused)
 	return cp
-}
-
-func cloneUISession(in UISession) UISession {
-	out := in
-	if in.RecentMinds != nil {
-		out.RecentMinds = append([]string(nil), in.RecentMinds...)
-	}
-	if in.Windows != nil {
-		out.Windows = append([]WindowGeometry(nil), in.Windows...)
-	}
-	return out
 }

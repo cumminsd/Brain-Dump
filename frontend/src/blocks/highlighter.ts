@@ -15,29 +15,42 @@ export interface SyntaxHighlighterPort {
 
 const SHIKI_THEME: BundledTheme = "github-dark";
 
-/** Shiki-backed highlighter. Shiki, its JS regex engine, and each grammar load lazily on demand. */
-export function createShikiHighlighterAdapter(theme: BundledTheme = SHIKI_THEME): SyntaxHighlighterPort {
-  let highlighter: Promise<HighlighterGeneric<BundledLanguage, BundledTheme>> | undefined;
+type ShikiHighlighter = HighlighterGeneric<BundledLanguage, BundledTheme>;
 
-  const load = () =>
-    (highlighter ??= Promise.all([
-      import("shiki"),
-      import("shiki/engine/javascript"),
-    ]).then(([{ createHighlighter }, { createJavaScriptRegexEngine }]) =>
-      // The pure-JS engine avoids shipping and initializing the Oniguruma WASM binary.
-      createHighlighter({
-        themes: [theme],
-        langs: [],
-        engine: createJavaScriptRegexEngine(),
-      }),
-    ));
+const loadShiki = async (theme: BundledTheme): Promise<ShikiHighlighter> => {
+  const [{ createHighlighter }, { createJavaScriptRegexEngine }] = await Promise.all([
+    import("shiki"),
+    import("shiki/engine/javascript"),
+  ]);
+  // The pure-JS engine avoids shipping and initializing the Oniguruma WASM binary.
+  return createHighlighter({ themes: [theme], langs: [], engine: createJavaScriptRegexEngine() });
+};
+
+/** Shiki-backed highlighter. Shiki, its JS regex engine, and each grammar load lazily on demand. */
+export function createShikiHighlighterAdapter(
+  theme: BundledTheme = SHIKI_THEME,
+  load: (theme: BundledTheme) => Promise<ShikiHighlighter> = loadShiki,
+): SyntaxHighlighterPort {
+  let highlighter: Promise<ShikiHighlighter> | undefined;
+
+  const ensureHighlighter = () => {
+    if (!highlighter) {
+      const loading = load(theme);
+      // A failed import must not poison the session: let the next call retry.
+      loading.catch(() => {
+        if (highlighter === loading) highlighter = undefined;
+      });
+      highlighter = loading;
+    }
+    return highlighter;
+  };
 
   return {
     async highlightTokens(code, language) {
       const { bundledLanguages } = await import("shiki");
       if (!(language in bundledLanguages)) return [];
       const lang = language as BundledLanguage;
-      const shiki = await load();
+      const shiki = await ensureHighlighter();
       await shiki.loadLanguage(lang);
       return shiki.codeToTokensBase(code, { lang, theme }).map((line) =>
         line.map((t) => ({ content: t.content, color: t.color, type: "shiki" })),

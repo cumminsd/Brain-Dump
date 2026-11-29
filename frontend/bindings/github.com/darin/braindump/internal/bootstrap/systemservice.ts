@@ -14,6 +14,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
 
+/**
+ * HealthStatus checks core subsystem readiness instead of returning a hardcoded stub.
+ */
 export function HealthStatus(): $CancellablePromise<$models.HealthReport> {
     return $Call.ByID(620654096);
 }

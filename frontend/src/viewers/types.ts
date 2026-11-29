@@ -14,8 +14,11 @@ export type ViewportMode = "embed" | "tab";
 
 export interface PdfDocument {
   readonly numPages: number;
-  /** Draws 1-based `page` onto `canvas` at `scale`. */
-  renderPage(page: number, canvas: HTMLCanvasElement, scale: number): Promise<void>;
+  /**
+   * Draws 1-based `page` onto `canvas` at `scale`. Aborting `signal` cancels the
+   * in-flight render; the returned promise then settles without drawing.
+   */
+  renderPage(page: number, canvas: HTMLCanvasElement, scale: number, signal?: AbortSignal): Promise<void>;
   destroy(): void;
 }
 

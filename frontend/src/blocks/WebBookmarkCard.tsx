@@ -27,6 +27,13 @@ type FetchState =
   | { url: string; status: "done"; metadata: BookmarkMetadata }
   | { url: string; status: "failed" };
 
+// SVG is excluded on purpose: it can carry active content, rasters cannot.
+const RASTER_FAVICON = /^data:image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon)[;,]/i;
+
+function isRasterDataImage(url: string | undefined): boolean {
+  return url !== undefined && RASTER_FAVICON.test(url);
+}
+
 function hostnameOf(url: string): string {
   try {
     return new URL(url).hostname;
@@ -76,7 +83,7 @@ export function WebBookmarkCard({
   const meta = metadata ?? (current?.status === "done" ? current.metadata : undefined);
   const isLoading = shouldFetch && current === null;
   const isOffline = !meta && (offline || current?.status === "failed");
-  const favicon = meta?.faviconDataUrl?.startsWith("data:image/") ? meta.faviconDataUrl : undefined;
+  const favicon = isRasterDataImage(meta?.faviconDataUrl) ? meta?.faviconDataUrl : undefined;
 
   return (
     <div className="bd-block bd-bookmark-card" data-testid="web-bookmark-card">

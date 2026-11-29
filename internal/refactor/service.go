@@ -62,32 +62,75 @@ func (s *Service) MoveOrRename(ctx context.Context, mindFS ports.MindFS, oldRelP
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	plan, err := planMove(ctx, mindFS, oldRelPath, newRelPath)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	if plan.noop {
+		ev := MovedEvent{OldPath: plan.oldClean, NewPath: plan.newClean, RewrittenFiles: []string{}}
+		s.eventBus.Emit(TopicRefactorMoved, ev)
+		return ev, nil
+	}
+
+	mutations, err := computeMutations(ctx, mindFS, plan)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	rewrittenFiles, err := applyMutations(ctx, mindFS, mutations, plan.binaryMoves)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+
+	ev := MovedEvent{OldPath: plan.oldClean, NewPath: plan.newClean, RewrittenFiles: rewrittenFiles}
+	s.eventBus.Emit(TopicRefactorMoved, ev)
+	return ev, nil
+}
+
+// movePlan is the validated, side-effect-free description of a move.
+type movePlan struct {
+	oldClean, newClean string
+	noop               bool
+	moveMap            map[string]string
+	mdTargets          []string
+	binaryMoves        [][2]string
+	idx                *mindLinkIndex
+	needles            [][]byte
+}
+
+type fileMutation struct {
+	oldPath        string
+	newPath        string
+	wasMoved       bool
+	contentChanged bool
+	updatedBytes   []byte
+}
+
+// planMove normalizes and validates both paths against the Mind's current file list and builds the move map.
+func planMove(ctx context.Context, mindFS ports.MindFS, oldRelPath, newRelPath string) (movePlan, error) {
 	oldHasTrailingSlash := hasTrailingPathSlash(oldRelPath)
 	newHasTrailingSlash := hasTrailingPathSlash(newRelPath)
 
 	oldClean, err := ports.NormalizeMindPath(oldRelPath, ports.WriteScopeUser, true)
 	if err != nil {
-		return MovedEvent{}, err
+		return movePlan{}, err
 	}
 	newClean, err := ports.NormalizeMindPath(newRelPath, ports.WriteScopeUser, true)
 	if err != nil {
-		return MovedEvent{}, err
+		return movePlan{}, err
 	}
-
 	if isHiddenMetadataPath(oldClean) || isHiddenMetadataPath(newClean) {
-		return MovedEvent{}, ErrInvalidMoveTarget
+		return movePlan{}, ErrInvalidMoveTarget
 	}
 
 	entries, err := mindFS.ListFiles(ctx)
 	if err != nil {
-		return MovedEvent{}, fmt.Errorf("list Mind files: %w", err)
+		return movePlan{}, fmt.Errorf("list Mind files: %w", err)
 	}
 
 	allPaths := make([]string, 0, len(entries))
 	exactOldExists := false
 	var subtreeOldFiles []string
 	oldPrefix := oldClean + "/"
-
 	for _, e := range entries {
 		allPaths = append(allPaths, e.RelPath)
 		if e.RelPath == oldClean {
@@ -96,90 +139,92 @@ func (s *Service) MoveOrRename(ctx context.Context, mindFS ports.MindFS, oldRelP
 			subtreeOldFiles = append(subtreeOldFiles, e.RelPath)
 		}
 	}
-
-	idx := buildMindLinkIndex(allPaths)
-
-	isDirMove := oldHasTrailingSlash || (!exactOldExists && len(subtreeOldFiles) > 0)
 	if !exactOldExists && len(subtreeOldFiles) == 0 {
-		return MovedEvent{}, ports.ErrFileNotFound
+		return movePlan{}, ports.ErrFileNotFound
 	}
 	if oldHasTrailingSlash && len(subtreeOldFiles) == 0 {
-		return MovedEvent{}, ports.ErrFileNotFound
+		return movePlan{}, ports.ErrFileNotFound
 	}
 
-	moveMap := make(map[string]string)
+	idx := buildMindLinkIndex(allPaths)
+	plan := movePlan{oldClean: oldClean, newClean: newClean, idx: idx}
+
+	isDirMove := oldHasTrailingSlash || (!exactOldExists && len(subtreeOldFiles) > 0)
 	if isDirMove {
-		if newClean == oldClean {
-			ev := MovedEvent{OldPath: oldClean, NewPath: newClean, RewrittenFiles: []string{}}
-			s.eventBus.Emit(TopicRefactorMoved, ev)
-			return ev, nil
-		}
-		if strings.HasPrefix(newClean, oldClean+"/") {
-			return MovedEvent{}, ErrInvalidMoveTarget
-		}
-		if _, existsAsFile := idx.allFiles[newClean]; existsAsFile {
-			return MovedEvent{}, ErrTargetAlreadyExists
-		}
-		for _, oldFile := range subtreeOldFiles {
-			relInside := strings.TrimPrefix(oldFile, oldPrefix)
-			destFile := newClean + "/" + relInside
-			if _, destCleanErr := ports.NormalizeMindPath(destFile, ports.WriteScopeUser, true); destCleanErr != nil {
-				return MovedEvent{}, destCleanErr
-			}
-			if _, collision := idx.allFiles[destFile]; collision {
-				return MovedEvent{}, ErrTargetAlreadyExists
-			}
-			moveMap[oldFile] = destFile
-		}
+		err = planDirMove(&plan, subtreeOldFiles)
 	} else {
-		if newHasTrailingSlash {
-			newClean = newClean + "/" + path.Base(oldClean)
-			if _, destErr := ports.NormalizeMindPath(newClean, ports.WriteScopeUser, true); destErr != nil {
-				return MovedEvent{}, destErr
-			}
-		}
-		if newClean == oldClean {
-			ev := MovedEvent{OldPath: oldClean, NewPath: newClean, RewrittenFiles: []string{}}
-			s.eventBus.Emit(TopicRefactorMoved, ev)
-			return ev, nil
-		}
-		if _, collision := idx.allFiles[newClean]; collision {
-			return MovedEvent{}, ErrTargetAlreadyExists
-		}
-		// Prevent overwriting a directory with a file of the same name.
-		newDirPrefix := newClean + "/"
-		for _, p := range allPaths {
-			if strings.HasPrefix(p, newDirPrefix) {
-				return MovedEvent{}, ErrTargetAlreadyExists
-			}
-		}
-		moveMap[oldClean] = newClean
+		err = planFileMove(&plan, allPaths, newHasTrailingSlash)
+	}
+	if err != nil || plan.noop {
+		return plan, err
 	}
 
-	// Precompute fast search needle tokens for unmoved files when move set is small.
-	needles := buildFastFilterNeedles(moveMap)
-
-	type fileMutation struct {
-		oldPath        string
-		newPath        string
-		wasMoved       bool
-		contentChanged bool
-		updatedBytes   []byte
-	}
-
-	// Collect Markdown files to inspect and non-Markdown moved files to relocate.
-	var mdTargets []string
-	var binaryMoves [][2]string
+	plan.needles = buildFastFilterNeedles(plan.moveMap)
 	for _, p := range allPaths {
 		if strings.HasSuffix(p, ".md") {
-			mdTargets = append(mdTargets, p)
-		} else if dest, moved := moveMap[p]; moved {
-			binaryMoves = append(binaryMoves, [2]string{p, dest})
+			plan.mdTargets = append(plan.mdTargets, p)
+		} else if dest, moved := plan.moveMap[p]; moved {
+			plan.binaryMoves = append(plan.binaryMoves, [2]string{p, dest})
 		}
 	}
+	return plan, nil
+}
 
-	processMD := func(oldPath string) (fileMutation, bool, error) {
-		newPath, wasMoved := moveMap[oldPath]
+func planDirMove(plan *movePlan, subtreeOldFiles []string) error {
+	if plan.newClean == plan.oldClean {
+		plan.noop = true
+		return nil
+	}
+	if strings.HasPrefix(plan.newClean, plan.oldClean+"/") {
+		return ErrInvalidMoveTarget
+	}
+	if _, existsAsFile := plan.idx.allFiles[plan.newClean]; existsAsFile {
+		return ErrTargetAlreadyExists
+	}
+	oldPrefix := plan.oldClean + "/"
+	plan.moveMap = make(map[string]string, len(subtreeOldFiles))
+	for _, oldFile := range subtreeOldFiles {
+		destFile := plan.newClean + "/" + strings.TrimPrefix(oldFile, oldPrefix)
+		if _, err := ports.NormalizeMindPath(destFile, ports.WriteScopeUser, true); err != nil {
+			return err
+		}
+		if _, collision := plan.idx.allFiles[destFile]; collision {
+			return ErrTargetAlreadyExists
+		}
+		plan.moveMap[oldFile] = destFile
+	}
+	return nil
+}
+
+func planFileMove(plan *movePlan, allPaths []string, newHasTrailingSlash bool) error {
+	if newHasTrailingSlash {
+		plan.newClean = plan.newClean + "/" + path.Base(plan.oldClean)
+		if _, err := ports.NormalizeMindPath(plan.newClean, ports.WriteScopeUser, true); err != nil {
+			return err
+		}
+	}
+	if plan.newClean == plan.oldClean {
+		plan.noop = true
+		return nil
+	}
+	if _, collision := plan.idx.allFiles[plan.newClean]; collision {
+		return ErrTargetAlreadyExists
+	}
+	// Prevent overwriting a directory with a file of the same name.
+	newDirPrefix := plan.newClean + "/"
+	for _, p := range allPaths {
+		if strings.HasPrefix(p, newDirPrefix) {
+			return ErrTargetAlreadyExists
+		}
+	}
+	plan.moveMap = map[string]string{plan.oldClean: plan.newClean}
+	return nil
+}
+
+// computeMutations reads every Markdown file (bounded concurrency) and decides which must be rewritten or relocated.
+func computeMutations(ctx context.Context, mindFS ports.MindFS, plan movePlan) ([]fileMutation, error) {
+	process := func(oldPath string) (fileMutation, bool, error) {
+		newPath, wasMoved := plan.moveMap[oldPath]
 		if !wasMoved {
 			newPath = oldPath
 		}
@@ -194,18 +239,14 @@ func (s *Service) MoveOrRename(ctx context.Context, mindFS ports.MindFS, oldRelP
 			if bytes.IndexByte(data, '[') == -1 {
 				return fileMutation{}, false, nil
 			}
-			if len(needles) > 0 && !containsAnyNeedle(data, needles) {
+			if len(plan.needles) > 0 && !containsAnyNeedle(data, plan.needles) {
 				return fileMutation{}, false, nil
 			}
 		} else if bytes.IndexByte(data, '[') == -1 {
-			return fileMutation{
-				oldPath:  oldPath,
-				newPath:  newPath,
-				wasMoved: true,
-			}, true, nil
+			return fileMutation{oldPath: oldPath, newPath: newPath, wasMoved: true}, true, nil
 		}
 
-		updated, changed := rewriteMarkdownDocument(data, oldPath, newPath, moveMap, idx)
+		updated, changed := rewriteMarkdownDocument(data, oldPath, newPath, plan.moveMap, plan.idx)
 		if !wasMoved && !changed {
 			return fileMutation{}, false, nil
 		}
@@ -217,63 +258,54 @@ func (s *Service) MoveOrRename(ctx context.Context, mindFS ports.MindFS, oldRelP
 			updatedBytes:   updated,
 		}, true, nil
 	}
+	return runBoundedGather(ctx, plan.mdTargets, process)
+}
 
-	mutations, err := runBoundedGather(ctx, mdTargets, processMD)
+// applyMutations writes rewritten Markdown, renames moved files, then relocates non-Markdown files.
+// It returns the sorted, non-nil list of Markdown files whose content was rewritten.
+func applyMutations(ctx context.Context, mindFS ports.MindFS, mutations []fileMutation, binaryMoves [][2]string) ([]string, error) {
+	rewrittenFiles, err := runBoundedGather(ctx, mutations, func(m fileMutation) (string, bool, error) {
+		return applyMutation(ctx, mindFS, m)
+	})
 	if err != nil {
-		return MovedEvent{}, err
+		return nil, err
 	}
-
-	// Execute writes and moves cleanly.
-	applyMutation := func(m fileMutation) (string, bool, error) {
-		scope := writeScopeForExistingFile(m.newPath)
-		if m.wasMoved {
-			if m.contentChanged {
-				if err := mindFS.WriteFileAtomic(ctx, m.newPath, m.updatedBytes, ports.WriteScopeUser); err != nil {
-					return "", false, fmt.Errorf("write moved %s: %w", m.newPath, err)
-				}
-				if err := mindFS.Remove(ctx, m.oldPath, ports.WriteScopeUser); err != nil {
-					return "", false, fmt.Errorf("remove old %s: %w", m.oldPath, err)
-				}
-				return m.newPath, true, nil
-			}
-			if err := mindFS.Rename(ctx, m.oldPath, m.newPath, ports.WriteScopeUser); err != nil {
-				return "", false, fmt.Errorf("rename %s -> %s: %w", m.oldPath, m.newPath, err)
-			}
-			return "", false, nil
-		}
-
-		if err := mindFS.WriteFileAtomic(ctx, m.newPath, m.updatedBytes, scope); err != nil {
-			return "", false, fmt.Errorf("write rewritten %s: %w", m.newPath, err)
-		}
-		return m.newPath, true, nil
-	}
-
-	rewrittenFiles, err := runBoundedGather(ctx, mutations, applyMutation)
-	if err != nil {
-		return MovedEvent{}, err
-	}
-
 	for _, bm := range binaryMoves {
 		if err := mindFS.Rename(ctx, bm[0], bm[1], ports.WriteScopeUser); err != nil {
-			return MovedEvent{}, fmt.Errorf("rename %s -> %s: %w", bm[0], bm[1], err)
+			return nil, fmt.Errorf("rename %s -> %s: %w", bm[0], bm[1], err)
 		}
 	}
-
 	sort.Strings(rewrittenFiles)
 	if rewrittenFiles == nil {
 		rewrittenFiles = []string{}
 	}
+	return rewrittenFiles, nil
+}
 
-	ev := MovedEvent{
-		OldPath:        oldClean,
-		NewPath:        newClean,
-		RewrittenFiles: rewrittenFiles,
+func applyMutation(ctx context.Context, mindFS ports.MindFS, m fileMutation) (string, bool, error) {
+	if !m.wasMoved {
+		if err := mindFS.WriteFileAtomic(ctx, m.newPath, m.updatedBytes, writeScopeForExistingFile(m.newPath)); err != nil {
+			return "", false, fmt.Errorf("write rewritten %s: %w", m.newPath, err)
+		}
+		return m.newPath, true, nil
 	}
-	s.eventBus.Emit(TopicRefactorMoved, ev)
-	return ev, nil
+	if m.contentChanged {
+		if err := mindFS.WriteFileAtomic(ctx, m.newPath, m.updatedBytes, ports.WriteScopeUser); err != nil {
+			return "", false, fmt.Errorf("write moved %s: %w", m.newPath, err)
+		}
+		if err := mindFS.Remove(ctx, m.oldPath, ports.WriteScopeUser); err != nil {
+			return "", false, fmt.Errorf("remove old %s: %w", m.oldPath, err)
+		}
+		return m.newPath, true, nil
+	}
+	if err := mindFS.Rename(ctx, m.oldPath, m.newPath, ports.WriteScopeUser); err != nil {
+		return "", false, fmt.Errorf("rename %s -> %s: %w", m.oldPath, m.newPath, err)
+	}
+	return "", false, nil
 }
 
 // NoteBacklinks returns dynamic Note-to-Note backlinks excluding events/.
+// It delegates to the package-level NoteBacklinks, which holds the single implementation.
 func (s *Service) NoteBacklinks(ctx context.Context, mindFS ports.MindFS, targetNoteRelPath string) ([]Backlink, error) {
 	return NoteBacklinks(ctx, mindFS, targetNoteRelPath)
 }

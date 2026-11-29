@@ -6,11 +6,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 
+	"github.com/darin/braindump/internal/adapters/pathguard"
 	"github.com/darin/braindump/internal/ports"
 )
 
@@ -21,7 +23,7 @@ type SandboxedMindFS struct {
 	tmpDir  string
 }
 
-// NewSandboxedMindFS initializes a confined MindFS rooted at mindRootDir.
+// NewSandboxedMindFS initializes a confined MindFS rooted at the symlink-resolved mindRootDir.
 func NewSandboxedMindFS(mindRootDir string) (ports.MindFS, error) {
 	if strings.TrimSpace(mindRootDir) == "" {
 		return nil, errors.New("mindRootDir must not be empty")
@@ -30,13 +32,16 @@ func NewSandboxedMindFS(mindRootDir string) (ports.MindFS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mind root: %w", err)
 	}
-	tmpDir := filepath.Join(absRoot, ".braindump", "tmp")
-	if err := os.MkdirAll(tmpDir, 0o750); err != nil {
+	if err := os.MkdirAll(filepath.Join(absRoot, ".braindump", "tmp"), 0o750); err != nil {
 		return nil, fmt.Errorf("create Mind staging dir: %w", err)
 	}
+	canonicalRoot, err := pathguard.CanonicalRoot(absRoot)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Mind root: %w", err)
+	}
 	return &SandboxedMindFS{
-		rootDir: absRoot,
-		tmpDir:  tmpDir,
+		rootDir: canonicalRoot,
+		tmpDir:  filepath.Join(canonicalRoot, ".braindump", "tmp"),
 	}, nil
 }
 
@@ -45,12 +50,26 @@ func (m *SandboxedMindFS) resolveTarget(relPath string, scope ports.WriteScope, 
 	if err != nil {
 		return "", "", err
 	}
-	absTarget := filepath.Join(m.rootDir, filepath.FromSlash(cleanRel))
-	relCheck, err := filepath.Rel(m.rootDir, absTarget)
-	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
-		return "", "", ports.ErrPathOutsideMind
+	absTarget, err := pathguard.Resolve(m.rootDir, cleanRel)
+	if err != nil {
+		return "", "", err
 	}
 	return cleanRel, absTarget, nil
+}
+
+func (m *SandboxedMindFS) OpenReader(_ context.Context, relPath string) (io.ReadCloser, error) {
+	_, absTarget, err := m.resolveTarget(relPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return nil, err
+	}
+	f, err := os.Open(absTarget)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, ports.ErrFileNotFound
+		}
+		return nil, err
+	}
+	return f, nil
 }
 
 func (m *SandboxedMindFS) ReadFile(_ context.Context, relPath string) ([]byte, error) {
@@ -171,8 +190,8 @@ func (m *SandboxedMindFS) ListFiles(_ context.Context) ([]ports.FileEntry, error
 			}
 			return nil
 		}
-		if d.IsDir() {
-			return nil
+		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+			return nil // symlinks are never Mind content
 		}
 		info, err := d.Info()
 		if err != nil {

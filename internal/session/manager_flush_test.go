@@ -1,0 +1,145 @@
+package session_test
+
+import (
+	"context"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/session"
+	"github.com/darin/braindump/internal/testkit"
+)
+
+// recordingStore records global session writes; the first write can be gated to force interleaving.
+type recordingStore struct {
+	mu      sync.Mutex
+	writes  []string // ActiveMindPath of each write, in completion order
+	entered chan string
+	gate    chan struct{} // when non-nil, the first write blocks until closed
+	gated   bool
+}
+
+func newRecordingStore() *recordingStore {
+	return &recordingStore{entered: make(chan string, 16)}
+}
+
+func (s *recordingStore) LoadGlobalSession(context.Context) (session.UISession, error) {
+	return session.UISession{}, session.ErrNoSavedSession
+}
+
+func (s *recordingStore) SaveGlobalSession(_ context.Context, u session.UISession) error {
+	s.mu.Lock()
+	block := s.gate != nil && !s.gated
+	if block {
+		s.gated = true
+	}
+	gate := s.gate
+	s.mu.Unlock()
+
+	s.entered <- u.ActiveMindPath
+	if block {
+		<-gate
+	}
+	s.mu.Lock()
+	s.writes = append(s.writes, u.ActiveMindPath)
+	s.mu.Unlock()
+	return nil
+}
+
+func (s *recordingStore) snapshot() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return append([]string(nil), s.writes...)
+}
+
+func newFlushManager(t *testing.T, store session.GlobalSessionStore, debounce time.Duration) *session.SessionManager {
+	t.Helper()
+	mgr, err := session.NewSessionManager(session.ManagerConfig{
+		GlobalStore:      store,
+		MindFSFactory:    func(string) (ports.MindFS, error) { return testkit.NewInMemoryMindFS(), nil },
+		Clock:            testkit.NewFixedClock(time.Date(2026, 11, 28, 14, 30, 0, 0, time.UTC)),
+		DebounceInterval: debounce,
+	})
+	if err != nil {
+		t.Fatalf("NewSessionManager: %v", err)
+	}
+	return mgr
+}
+
+func TestSessionManager_ScheduleSave_DebouncesToLatestSnapshot(t *testing.T) {
+	store := newRecordingStore()
+	mgr := newFlushManager(t, store, 30*time.Millisecond)
+
+	for _, p := range []string{"/m/1", "/m/2", "/m/3"} {
+		mgr.ScheduleSave("", session.MindWorkspace{}, session.UISession{ActiveMindPath: p})
+	}
+
+	select {
+	case got := <-store.entered:
+		if got != "/m/3" {
+			t.Fatalf("debounced write persisted %q, want latest /m/3", got)
+		}
+	case <-time.After(opTimeout):
+		t.Fatal("debounced save never fired")
+	}
+
+	if err := mgr.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if w := store.snapshot(); len(w) != 1 {
+		t.Fatalf("expected exactly one coalesced write, got %v", w)
+	}
+}
+
+func TestSessionManager_Flush_WritesImmediatelyAndCancelsTimer(t *testing.T) {
+	store := newRecordingStore()
+	mgr := newFlushManager(t, store, 30*time.Millisecond)
+
+	mgr.ScheduleSave("", session.MindWorkspace{}, session.UISession{ActiveMindPath: "/m/flush"})
+	if err := mgr.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
+	}
+	if w := store.snapshot(); len(w) != 1 || w[0] != "/m/flush" {
+		t.Fatalf("expected synchronous write of /m/flush, got %v", w)
+	}
+
+	time.Sleep(100 * time.Millisecond) // well past the debounce interval
+	if w := store.snapshot(); len(w) != 1 {
+		t.Fatalf("timer must not write again after Flush, got %v", w)
+	}
+	if err := mgr.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush with nothing pending must be a no-op: %v", err)
+	}
+}
+
+func TestSessionManager_ConcurrentFlushNeverWritesStaleSnapshotOverNewer(t *testing.T) {
+	store := newRecordingStore()
+	store.gate = make(chan struct{})
+	mgr := newFlushManager(t, store, time.Hour)
+	ctx := context.Background()
+
+	mgr.ScheduleSave("", session.MindWorkspace{}, session.UISession{ActiveMindPath: "/m/old"})
+	var wg sync.WaitGroup
+	wg.Add(2)
+	go func() { defer wg.Done(); _ = mgr.Flush(ctx) }()
+	if got := <-store.entered; got != "/m/old" { // first flush is now blocked mid-write
+		t.Fatalf("unexpected first write %q", got)
+	}
+
+	mgr.ScheduleSave("", session.MindWorkspace{}, session.UISession{ActiveMindPath: "/m/new"})
+	go func() { defer wg.Done(); _ = mgr.Flush(ctx) }()
+
+	// Without serialization the second flush writes /m/new while the first is still blocked.
+	select {
+	case <-store.entered:
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(store.gate)
+	wg.Wait()
+
+	w := store.snapshot()
+	if len(w) != 2 || w[0] != "/m/old" || w[1] != "/m/new" {
+		t.Fatalf("flush writes must complete in order [old new], got %v", w)
+	}
+}

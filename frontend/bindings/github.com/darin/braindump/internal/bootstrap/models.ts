@@ -9,4 +9,5 @@ export interface HealthReport {
     "version": string;
     "ready": boolean;
     "checkedAt": string;
+    "detail"?: string;
 }
