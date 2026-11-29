@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -46,6 +47,47 @@ func (OSBrowserOpener) OpenURL(ctx context.Context, rawURL string) error {
 		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", rawURL)
 	default:
 		cmd = exec.CommandContext(ctx, "xdg-open", rawURL)
+	}
+	return cmd.Start()
+}
+
+// OSExternalFileOpener opens Mind-confined asset files in the OS default handler.
+type OSExternalFileOpener struct {
+	mindRootDir string
+}
+
+// NewOSExternalFileOpener initializes an ExternalFileOpener rooted at mindRootDir.
+func NewOSExternalFileOpener(mindRootDir string) (*OSExternalFileOpener, error) {
+	if strings.TrimSpace(mindRootDir) == "" {
+		return nil, errors.New("mindRootDir must not be empty")
+	}
+	absRoot, err := filepath.Abs(mindRootDir)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Mind root: %w", err)
+	}
+	return &OSExternalFileOpener{mindRootDir: absRoot}, nil
+}
+
+// OpenFile opens mindRelPath in the OS default application after verifying Mind confinement.
+func (o *OSExternalFileOpener) OpenFile(ctx context.Context, mindRelPath string) error {
+	cleanRel, err := ports.NormalizeMindPath(mindRelPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return err
+	}
+	absTarget := filepath.Join(o.mindRootDir, filepath.FromSlash(cleanRel))
+	relCheck, err := filepath.Rel(o.mindRootDir, absTarget)
+	if err != nil || relCheck == ".." || strings.HasPrefix(relCheck, ".."+string(filepath.Separator)) {
+		return ports.ErrPathOutsideMind
+	}
+
+	var cmd *exec.Cmd
+	switch runtime.GOOS {
+	case "darwin":
+		cmd = exec.CommandContext(ctx, "open", absTarget)
+	case "windows":
+		cmd = exec.CommandContext(ctx, "rundll32", "url.dll,FileProtocolHandler", absTarget)
+	default:
+		cmd = exec.CommandContext(ctx, "xdg-open", absTarget)
 	}
 	return cmd.Start()
 }

@@ -1,0 +1,195 @@
+import type { Range } from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  ViewPlugin,
+  WidgetType,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
+import { inactiveViewportLines, maskInlineCode } from "./markdownScan";
+
+export type EmbedKind = "internal-asset" | "web-bookmark";
+
+export interface EmbedDescriptor {
+  kind: EmbedKind;
+  /** Mind-relative asset path, or the absolute http(s) URL. */
+  target: string;
+  title?: string;
+  /** Pixel width from `![[image.png|420]]`. */
+  width?: number;
+}
+
+export interface WikiLinkOptions {
+  /** Called ONLY from a click on a rendered chip — never while typing. */
+  onOpenOrCreateWikiLink?: (target: string, options: { newTab: true }) => void;
+  onOpenExternalUrl?: (url: string) => void;
+  /** Mounts a viewer/bookmark card in place of `![[...]]` / `![title](url)`. */
+  renderEmbedWidget?: (embed: EmbedDescriptor) => HTMLElement;
+}
+
+const WIKILINK = /(?<!!)\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g;
+const INTERNAL_EMBED = /!\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g;
+const WEB_EMBED = /!\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)/g;
+const EXTERNAL_LINK = /(?<!!)\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+
+const hidden = Decoration.replace({});
+
+class EmbedWidget extends WidgetType {
+  constructor(
+    private readonly embed: EmbedDescriptor,
+    private readonly render: (embed: EmbedDescriptor) => HTMLElement,
+  ) {
+    super();
+  }
+  eq(other: EmbedWidget): boolean {
+    const a = this.embed;
+    const b = other.embed;
+    return a.kind === b.kind && a.target === b.target && a.title === b.title && a.width === b.width;
+  }
+  toDOM(): HTMLElement {
+    const wrapper = document.createElement("span");
+    wrapper.className = "cm-bd-embed";
+    wrapper.appendChild(this.render(this.embed));
+    return wrapper;
+  }
+  // Embedded viewers handle their own pointer and keyboard events.
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function internalEmbed(target: string, alias: string | undefined): EmbedDescriptor {
+  const embed: EmbedDescriptor = { kind: "internal-asset", target: target.trim() };
+  const detail = alias?.trim();
+  if (detail && /^\d+$/.test(detail)) embed.width = Number(detail);
+  else if (detail) embed.title = detail;
+  return embed;
+}
+
+function decorateLine(
+  text: string,
+  lineFrom: number,
+  options: WikiLinkOptions,
+  out: Range<Decoration>[],
+): void {
+  const masked = maskInlineCode(text);
+  const { renderEmbedWidget } = options;
+
+  if (renderEmbedWidget) {
+    for (const m of masked.matchAll(INTERNAL_EMBED)) {
+      const widget = new EmbedWidget(internalEmbed(m[1], m[2]), renderEmbedWidget);
+      out.push(Decoration.replace({ widget }).range(lineFrom + m.index, lineFrom + m.index + m[0].length));
+    }
+    for (const m of masked.matchAll(WEB_EMBED)) {
+      const embed: EmbedDescriptor = { kind: "web-bookmark", target: m[2] };
+      if (m[1]) embed.title = m[1];
+      const widget = new EmbedWidget(embed, renderEmbedWidget);
+      out.push(Decoration.replace({ widget }).range(lineFrom + m.index, lineFrom + m.index + m[0].length));
+    }
+  }
+
+  for (const m of masked.matchAll(WIKILINK)) {
+    const from = lineFrom + m.index;
+    const target = m[1].trim();
+    const alias = m[2]?.trim();
+    const labelFrom = alias ? from + 2 + m[1].length + 1 : from + 2;
+    const labelTo = from + m[0].length - 2;
+    out.push(hidden.range(from, labelFrom));
+    out.push(
+      Decoration.mark({
+        class: "cm-bd-wikilink",
+        attributes: { "data-wikilink-target": target },
+      }).range(labelFrom, labelTo),
+    );
+    out.push(hidden.range(labelTo, from + m[0].length));
+  }
+
+  for (const m of masked.matchAll(EXTERNAL_LINK)) {
+    const from = lineFrom + m.index;
+    const labelTo = from + 1 + m[1].length;
+    out.push(hidden.range(from, from + 1));
+    out.push(
+      Decoration.mark({
+        class: "cm-bd-external-link",
+        attributes: { "data-external-url": m[2] },
+      }).range(from + 1, labelTo),
+    );
+    out.push(hidden.range(labelTo, from + m[0].length));
+  }
+}
+
+function buildDecorations(view: EditorView, options: WikiLinkOptions): DecorationSet {
+  const out: Range<Decoration>[] = [];
+  for (const line of inactiveViewportLines(view)) {
+    decorateLine(line.text, line.from, options, out);
+  }
+  return Decoration.set(out, true);
+}
+
+function chipFor(event: Event): { wikilink?: string; url?: string } {
+  const el = event.target instanceof Element ? event.target : null;
+  return {
+    wikilink: el?.closest<HTMLElement>(".cm-bd-wikilink")?.dataset.wikilinkTarget,
+    url: el?.closest<HTMLElement>(".cm-bd-external-link")?.dataset.externalUrl,
+  };
+}
+
+const wikiLinkTheme = EditorView.baseTheme({
+  ".cm-bd-wikilink": {
+    color: "#2f6fdd",
+    backgroundColor: "rgba(47, 111, 221, 0.12)",
+    borderRadius: "10px",
+    padding: "0 6px",
+    cursor: "pointer",
+  },
+  ".cm-bd-external-link": {
+    color: "#2f6fdd",
+    textDecoration: "underline",
+    cursor: "pointer",
+  },
+  ".cm-bd-external-link::after": { content: "' ↗'", fontSize: "0.8em" },
+  ".cm-bd-embed": { display: "block", margin: "4px 0" },
+});
+
+/** WikiLink chips, external links and embed slots on lines the cursor is not on. */
+export function wikiLinkExtension(options: WikiLinkOptions = {}) {
+  const plugin = ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = buildDecorations(view, options);
+      }
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+          this.decorations = buildDecorations(update.view, options);
+        }
+      }
+    },
+    { decorations: (v) => v.decorations },
+  );
+
+  const handlers = EditorView.domEventHandlers({
+    // Keep the cursor off the line so the chip survives until `click` fires.
+    mousedown(event) {
+      const { wikilink, url } = chipFor(event);
+      if (wikilink === undefined && url === undefined) return false;
+      event.preventDefault();
+      return true;
+    },
+    click(event) {
+      const { wikilink, url } = chipFor(event);
+      if (wikilink !== undefined) {
+        options.onOpenOrCreateWikiLink?.(wikilink, { newTab: true });
+        return true;
+      }
+      if (url !== undefined) {
+        options.onOpenExternalUrl?.(url);
+        return true;
+      }
+      return false;
+    },
+  });
+
+  return [plugin, handlers, wikiLinkTheme];
+}

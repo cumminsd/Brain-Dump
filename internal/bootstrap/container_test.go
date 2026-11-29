@@ -12,7 +12,17 @@ import (
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/testkit"
+	"github.com/darin/braindump/internal/weblinks"
 )
+
+type fakePageFetcher struct{}
+
+func (fakePageFetcher) Fetch(_ context.Context, rawURL string) (weblinks.Page, error) {
+	return weblinks.Page{
+		FinalURL: rawURL,
+		HTML:     []byte("<html><head><title>Example</title></head></html>"),
+	}, nil
+}
 
 func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 	t.Parallel()
@@ -34,6 +44,7 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 			WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
 				{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
 			}),
+			WebPageFetcher: fakePageFetcher{},
 		}
 	}
 
@@ -97,6 +108,12 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 		}
 		if container.WindowCoordinator == nil {
 			t.Fatal("expected WindowCoordinator to be wired")
+		}
+		if container.TemplateService == nil {
+			t.Fatal("expected TemplateService to be wired")
+		}
+		if container.WebPageFetcher == nil {
+			t.Fatal("expected WebPageFetcher to be wired")
 		}
 
 		status := container.SystemService.HealthStatus()

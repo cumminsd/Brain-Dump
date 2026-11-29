@@ -1,0 +1,80 @@
+import { EmbeddedMarkdownBlock } from "./EmbeddedMarkdownBlock";
+import { JsonBlock } from "./JsonBlock";
+import { MermaidBlock } from "./MermaidBlock";
+import { SourceCodeBlock } from "./SourceCodeBlock";
+import type { SyntaxHighlighterPort } from "./highlighter";
+import type { MermaidAdapter } from "./mermaidAdapter";
+import type { CodeBlockRenderer, CodeBlockRendererProps } from "./types";
+
+/** Reduces a fence info string ("```JSON title=x") to its bare lower-case language. */
+export function normalizeLanguage(info: string): string {
+  const [language = ""] = info.trim().replace(/^`+/, "").trim().split(/\s+/);
+  return language.toLowerCase();
+}
+
+/** Maps fenced-block languages to renderers; unknown languages use the fallback renderer. */
+export class CodeBlockRegistry {
+  private readonly renderers = new Map<string, CodeBlockRenderer>();
+
+  constructor(private readonly fallback: CodeBlockRenderer) {}
+
+  /** Registers a renderer and returns a function that removes it again. */
+  registerCodeBlockRenderer(language: string, renderer: CodeBlockRenderer): () => void {
+    const name = normalizeLanguage(language);
+    if (name === "") throw new Error("A fenced block renderer requires a non-empty language name");
+    this.renderers.set(name, renderer);
+    return () => {
+      if (this.renderers.get(name) === renderer) this.renderers.delete(name);
+    };
+  }
+
+  hasRenderer(language: string): boolean {
+    return this.renderers.has(normalizeLanguage(language));
+  }
+
+  resolveRenderer(language: string): CodeBlockRenderer {
+    return this.renderers.get(normalizeLanguage(language)) ?? this.fallback;
+  }
+
+  getRegisteredLanguages(): string[] {
+    return [...this.renderers.keys()];
+  }
+}
+
+export interface DefaultRegistryOptions {
+  mermaidAdapter?: MermaidAdapter;
+  highlighter?: SyntaxHighlighterPort;
+}
+
+/** Builds a registry with the built-in mermaid, json/jsonc, markdown/md and source renderers. */
+export function createDefaultCodeBlockRegistry(
+  options: DefaultRegistryOptions = {},
+): CodeBlockRegistry {
+  const { mermaidAdapter, highlighter } = options;
+  const Source: CodeBlockRenderer = (props) => (
+    <SourceCodeBlock {...props} highlighter={highlighter} />
+  );
+  const Mermaid: CodeBlockRenderer = (props) => (
+    <MermaidBlock {...props} adapter={mermaidAdapter} />
+  );
+
+  const registry = new CodeBlockRegistry(Source);
+  registry.registerCodeBlockRenderer("mermaid", Mermaid);
+  registry.registerCodeBlockRenderer("json", JsonBlock);
+  registry.registerCodeBlockRenderer("jsonc", JsonBlock);
+  registry.registerCodeBlockRenderer("markdown", EmbeddedMarkdownBlock);
+  registry.registerCodeBlockRenderer("md", EmbeddedMarkdownBlock);
+  return registry;
+}
+
+export interface FencedCodeBlockProps extends Omit<CodeBlockRendererProps, "language"> {
+  registry: CodeBlockRegistry;
+  /** Raw fence info string; normalized before lookup. */
+  language: string;
+}
+
+/** Renders one fenced block through the registry. */
+export function FencedCodeBlock({ registry, language, ...rest }: FencedCodeBlockProps) {
+  const Renderer = registry.resolveRenderer(language);
+  return <Renderer {...rest} language={normalizeLanguage(language)} />;
+}

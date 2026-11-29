@@ -1,0 +1,106 @@
+import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorView } from "@codemirror/view";
+import { describe, expect, it } from "vitest";
+import {
+  applyHighlightColor,
+  highlightExtension,
+  parseHighlightsInText,
+  removeHighlight,
+  toggleHighlightCommand,
+} from "./highlightExtension";
+
+describe("highlightExtension — Colored & Obsidian Highlights", () => {
+  it("parses all 5 named highlight colors and defaults plain ==text== to yellow while skipping code", () => {
+    const doc = [
+      "Start =={yellow}warn== and =={green}ok== plus =={red}blocker==",
+      "Also =={blue}ref==, =={purple}idea==, and ==obsidian default==.",
+      "Inline `=={red}not a highlight==` should be ignored.",
+      "```md",
+      "=={green}inside fenced block==",
+      "```",
+    ].join("\n");
+
+    const spans = parseHighlightsInText(doc);
+    expect(spans.map((s) => ({ color: s.color, text: s.text }))).toEqual([
+      { color: "yellow", text: "warn" },
+      { color: "green", text: "ok" },
+      { color: "red", text: "blocker" },
+      { color: "blue", text: "ref" },
+      { color: "purple", text: "idea" },
+      { color: "yellow", text: "obsidian default" },
+    ]);
+  });
+
+  it("applyHighlightColor wraps plain text with lossless =={color}text== without HTML tags", () => {
+    const doc = "Agreed on Go CDK blob storage today.";
+    const from = doc.indexOf("Go CDK blob storage");
+    const to = from + "Go CDK blob storage".length;
+
+    const updated = applyHighlightColor(doc, from, to, "green");
+    expect(updated).toBe("Agreed on =={green}Go CDK blob storage== today.");
+    expect(updated).not.toContain("<mark");
+    expect(updated).not.toContain("<span");
+  });
+
+  it("applyHighlightColor re-colors existing =={color}text== or ==text== without double-wrapping", () => {
+    const doc1 = "Status: =={yellow}Pending review==.";
+    // Selection covering full highlight
+    const fullFrom = doc1.indexOf("=={yellow}");
+    const fullTo = fullFrom + "=={yellow}Pending review==".length;
+    expect(applyHighlightColor(doc1, fullFrom, fullTo, "purple")).toBe(
+      "Status: =={purple}Pending review==.",
+    );
+
+    // Cursor inside existing Obsidian-style ==text==
+    const doc2 = "Status: ==Pending review==.";
+    const cursorInside = doc2.indexOf("Pending") + 3;
+    expect(applyHighlightColor(doc2, cursorInside, cursorInside, "red")).toBe(
+      "Status: =={red}Pending review==.",
+    );
+  });
+
+  it("removeHighlight cleanly strips =={color}text== and ==text== wrappers", () => {
+    const doc = "Keep =={blue}reference note== and ==legacy highlight== clean.";
+    const firstPos = doc.indexOf("reference");
+    const afterFirst = removeHighlight(doc, firstPos, firstPos);
+    expect(afterFirst).toBe("Keep reference note and ==legacy highlight== clean.");
+
+    const secondPos = afterFirst.indexOf("legacy");
+    const afterSecond = removeHighlight(afterFirst, secondPos, secondPos + 6);
+    expect(afterSecond).toBe("Keep reference note and legacy highlight clean.");
+  });
+
+  it("decorates highlights in CodeMirror 6 and supports Mod-Shift-h toggle command", () => {
+    const parent = document.createElement("div");
+    const initialDoc = "Review =={green}approved spec== and plain target";
+    const plainFrom = initialDoc.indexOf("plain target");
+    const plainTo = plainFrom + "plain target".length;
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: initialDoc,
+        selection: EditorSelection.range(plainFrom, plainTo),
+        extensions: [highlightExtension()],
+      }),
+      parent,
+    });
+
+    const greenEl = parent.querySelector('[data-highlight-color="green"]');
+    expect(greenEl).not.toBeNull();
+    expect(greenEl?.textContent).toContain("approved spec");
+
+    // Trigger toggleHighlightCommand (bound to Mod-Shift-h) on "plain target"
+    const handled = toggleHighlightCommand(view);
+    expect(handled).toBe(true);
+    expect(view.state.doc.toString()).toBe(
+      "Review =={green}approved spec== and =={yellow}plain target==",
+    );
+
+    // Triggering again while cursor/selection is inside removes the highlight
+    const toggledOff = toggleHighlightCommand(view);
+    expect(toggledOff).toBe(true);
+    expect(view.state.doc.toString()).toBe(initialDoc);
+
+    view.destroy();
+  });
+});

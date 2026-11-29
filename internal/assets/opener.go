@@ -1,0 +1,65 @@
+package assets
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"path"
+	"strings"
+
+	"github.com/darin/braindump/internal/ports"
+)
+
+var (
+	ErrNilOpener         = errors.New("assets: ExternalFileOpener dependency is required")
+	ErrExecutableBlocked = errors.New("assets: file type is not on the external-open allowlist")
+)
+
+// ExternalFileOpener launches a Mind file in the OS default application. The adapter
+// resolves the Mind-relative path against its root; ExternalOpenService has already
+// verified confinement and existence before calling it.
+type ExternalFileOpener interface {
+	OpenFile(ctx context.Context, mindRelPath string) error
+}
+
+// safeOpenExts is the allowlist of document, image and audio types that may be handed to the
+// OS default handler. Anything else (scripts, shortcuts, HTML/SVG, archives, extensionless
+// files, the "other" category) must be opened by the user outside the app.
+var safeOpenExts = map[string]struct{}{
+	".pdf": {}, ".docx": {}, ".doc": {}, ".xlsx": {}, ".xls": {}, ".csv": {}, ".pptx": {}, ".ppt": {},
+	".png": {}, ".jpg": {}, ".jpeg": {}, ".gif": {}, ".webp": {},
+	".opus": {}, ".wav": {}, ".mp3": {}, ".m4a": {},
+}
+
+// ExternalOpenService guards ExternalFileOpener with Mind confinement checks.
+type ExternalOpenService struct {
+	fs     ports.MindFS
+	opener ExternalFileOpener
+}
+
+func NewExternalOpenService(fs ports.MindFS, opener ExternalFileOpener) (*ExternalOpenService, error) {
+	if fs == nil {
+		return nil, ErrNilMindFS
+	}
+	if opener == nil {
+		return nil, ErrNilOpener
+	}
+	return &ExternalOpenService{fs: fs, opener: opener}, nil
+}
+
+// Open verifies relPath stays inside the Mind, exists, and has an allowlisted extension.
+func (s *ExternalOpenService) Open(ctx context.Context, relPath string) error {
+	clean, err := ports.NormalizeMindPath(relPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return err
+	}
+	// Trailing dots/spaces are ignored by Windows, so "a.sh." must be judged as ".sh".
+	ext := strings.ToLower(path.Ext(strings.TrimRight(clean, ". ")))
+	if _, ok := safeOpenExts[ext]; !ok {
+		return fmt.Errorf("%w: %s", ErrExecutableBlocked, clean)
+	}
+	if _, err := s.fs.ReadFile(ctx, clean); err != nil {
+		return err
+	}
+	return s.opener.OpenFile(ctx, clean)
+}

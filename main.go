@@ -5,6 +5,7 @@ import (
 	"embed"
 	"log"
 	"sync"
+	"time"
 
 	"github.com/darin/braindump/internal/adapters/localfs"
 	"github.com/darin/braindump/internal/adapters/system"
@@ -13,6 +14,7 @@ import (
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/testkit"
+	"github.com/darin/braindump/internal/weblinks"
 	"github.com/wailsapp/wails/v3/pkg/application"
 )
 
@@ -160,6 +162,16 @@ func main() {
 	bus := newWailsEventBusAdapter()
 	winDriver := newWailsWindowDriver()
 
+	webPageFetcher, err := weblinks.NewHTTPFetcher(
+		weblinks.NewSafeHTTPClient(),
+		weblinks.BlockPrivateHosts,
+		10*time.Second,
+		256*1024,
+	)
+	if err != nil {
+		log.Fatalf("web page fetcher initialization failed: %v", err)
+	}
+
 	container, err := bootstrap.BuildContainer(ctx, cfg, bootstrap.Dependencies{
 		Clock:              system.NewRealClock(),
 		SecretStore:        secretStore,
@@ -170,6 +182,7 @@ func main() {
 		MindRegistry:       mindRegistry,
 		GlobalSessionStore: globalSessionStore,
 		WindowDriver:       winDriver,
+		WebPageFetcher:     webPageFetcher,
 	})
 	if err != nil {
 		log.Fatalf("composition root wiring failed: %v", err)

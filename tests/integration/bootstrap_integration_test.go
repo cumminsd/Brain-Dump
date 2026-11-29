@@ -12,13 +12,24 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/adapters/localfs"
+	"github.com/darin/braindump/internal/assets"
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/testkit"
+	"github.com/darin/braindump/internal/weblinks"
 )
+
+type stubPageFetcher struct{}
+
+func (stubPageFetcher) Fetch(_ context.Context, rawURL string) (weblinks.Page, error) {
+	return weblinks.Page{
+		FinalURL: rawURL,
+		HTML:     []byte("<html><head><title>Go CDK</title></head></html>"),
+	}, nil
+}
 
 func TestPhase0And1_ContainerAndLocalMindFS_Integration(t *testing.T) {
 	t.Parallel()
@@ -56,6 +67,7 @@ func TestPhase0And1_ContainerAndLocalMindFS_Integration(t *testing.T) {
 		WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
 			{ID: "primary", X: 0, Y: 0, Width: 2560, Height: 1440, IsPrimary: true},
 		}),
+		WebPageFetcher: stubPageFetcher{},
 	})
 	if err != nil {
 		t.Fatalf("BuildContainer failed: %v", err)
@@ -97,5 +109,38 @@ func TestPhase0And1_ContainerAndLocalMindFS_Integration(t *testing.T) {
 	}
 	if err := createdMind.FS.WriteFileAtomic(ctx, "events/2026-11-28T13-15-00.md", []byte("# Sync\n"), ports.WriteScopeEventEngine); err != nil {
 		t.Fatalf("expected EventEngine scope write to succeed, got %v", err)
+	}
+
+	// Phase 2: Verify TemplateService, AssetRouter, and Weblinks cache integration.
+	matNote, err := container.TemplateService.MaterializeUnresolvedLink(ctx, createdMind.FS, "Architecture/Storage", "")
+	if err != nil {
+		t.Fatalf("MaterializeUnresolvedLink failed: %v", err)
+	}
+	if !matNote.Created || matNote.RelPath != "Architecture/Storage.md" {
+		t.Fatalf("unexpected materialized note: %+v", matNote)
+	}
+
+	router, err := assets.NewRouter(createdMind.FS, container.Clock)
+	if err != nil {
+		t.Fatalf("assets.NewRouter failed: %v", err)
+	}
+	assetRes, err := router.RoutePastedImage(ctx, []byte("png-bytes"))
+	if err != nil {
+		t.Fatalf("RoutePastedImage failed: %v", err)
+	}
+	if assetRes.Category != assets.CategoryImages {
+		t.Fatalf("expected image category, got %s", assetRes.Category)
+	}
+
+	webSvc, err := weblinks.NewService(container.WebPageFetcher, createdMind.FS)
+	if err != nil {
+		t.Fatalf("weblinks.NewService failed: %v", err)
+	}
+	card, err := webSvc.Card(ctx, "https://gocloud.dev")
+	if err != nil {
+		t.Fatalf("webSvc.Card failed: %v", err)
+	}
+	if card.Title != "Go CDK" {
+		t.Fatalf("expected unfurled title Go CDK, got %q", card.Title)
 	}
 }

@@ -11,6 +11,8 @@ import (
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/refactor"
 	"github.com/darin/braindump/internal/session"
+	"github.com/darin/braindump/internal/templates"
+	"github.com/darin/braindump/internal/weblinks"
 )
 
 const AppVersion = "0.1.0"
@@ -26,6 +28,7 @@ type Dependencies struct {
 	MindRegistry       mind.RegistryStore
 	GlobalSessionStore session.GlobalSessionStore
 	WindowDriver       session.NativeWindowDriver
+	WebPageFetcher     weblinks.PageFetcher
 }
 
 func (d Dependencies) validate() error {
@@ -55,6 +58,9 @@ func (d Dependencies) validate() error {
 	}
 	if d.WindowDriver == nil {
 		return errors.New("WindowDriver dependency is required")
+	}
+	if d.WebPageFetcher == nil {
+		return errors.New("WebPageFetcher dependency is required")
 	}
 	return nil
 }
@@ -93,9 +99,11 @@ type Container struct {
 	EventBus          ports.WindowEventBus
 	BrowserOpener     ports.BrowserOpener
 	MindFSFactory     ports.MindFSFactory
+	WebPageFetcher    weblinks.PageFetcher
 	SystemService     *SystemService
 	MindService       *mind.Service
 	RefactorService   *refactor.Service
+	TemplateService   *templates.Service
 	SessionManager    *session.SessionManager
 	WindowCoordinator *session.WindowCoordinator
 }
@@ -152,6 +160,11 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		return nil, fmt.Errorf("wire WindowCoordinator: %w", err)
 	}
 
+	templateSvc, err := templates.NewService(deps.Clock)
+	if err != nil {
+		return nil, fmt.Errorf("wire TemplateService: %w", err)
+	}
+
 	return &Container{
 		Config:            cfg,
 		Clock:             deps.Clock,
@@ -159,9 +172,11 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		EventBus:          deps.EventBus,
 		BrowserOpener:     deps.BrowserOpener,
 		MindFSFactory:     deps.MindFSFactory,
+		WebPageFetcher:    deps.WebPageFetcher,
 		SystemService:     NewSystemService(deps.Clock),
 		MindService:       mindSvc,
 		RefactorService:   refactorSvc,
+		TemplateService:   templateSvc,
 		SessionManager:    sessionMgr,
 		WindowCoordinator: winCoord,
 	}, nil
