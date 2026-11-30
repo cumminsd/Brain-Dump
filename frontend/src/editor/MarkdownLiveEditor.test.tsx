@@ -277,4 +277,29 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     });
     expect(view.state.selection.main.head).toBe(view.state.doc.line(2).from);
   });
+
+  it("renders programming and scripting language blocks inline with language badge and copy button", () => {
+    const md = "Intro\n\n```python\ndef greet(name):\n    return f'hi {name}'\n```\n";
+    render(<MarkdownLiveEditor value={md} />);
+
+    expect(screen.queryByTestId("source-code-block")).not.toBeInTheDocument();
+    expect(document.querySelector(".cm-bd-code-lang")?.textContent).toBe("python");
+    expect(document.querySelectorAll(".cm-bd-codeblock-line").length).toBe(2);
+    expect(document.querySelector(".cm-bd-code-copy")).not.toBeNull();
+  });
+
+  it("suppresses HighlightToolbar when selecting text inside a fenced code block", () => {
+    const md = "Intro\n\n```python\ndef greet(name):\n    return f'hi {name}'\n```\n";
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={editorRef} value={md} />);
+    const view = editorRef.current!.getView()!;
+    const from = md.indexOf("greet");
+    const to = from + "greet".length;
+
+    act(() => {
+      view.dispatch({ selection: { anchor: from, head: to } });
+    });
+
+    expect(screen.queryByRole("toolbar", { name: /Highlight Color/i })).not.toBeInTheDocument();
+  });
 });

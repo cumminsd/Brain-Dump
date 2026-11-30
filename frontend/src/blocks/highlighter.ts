@@ -13,7 +13,7 @@ export interface SyntaxHighlighterPort {
   highlightTokens(code: string, language: string): Promise<SyntaxToken[][]>;
 }
 
-const SHIKI_THEME: BundledTheme = "github-dark";
+const SHIKI_THEME: BundledTheme = "dark-plus";
 
 type ShikiHighlighter = HighlighterGeneric<BundledLanguage, BundledTheme>;
 
@@ -25,6 +25,33 @@ const loadShiki = async (theme: BundledTheme): Promise<ShikiHighlighter> => {
   // The pure-JS engine avoids shipping and initializing the Oniguruma WASM binary.
   return createHighlighter({ themes: [theme], langs: [], engine: createJavaScriptRegexEngine() });
 };
+
+const LANGUAGE_ALIASES: Record<string, string> = {
+  golang: "go",
+  shell: "bash",
+  zsh: "bash",
+  sh: "bash",
+  docker: "dockerfile",
+  yml: "yaml",
+  py: "python",
+  ts: "typescript",
+  js: "javascript",
+  rs: "rust",
+  rb: "ruby",
+  cs: "csharp",
+  kt: "kotlin",
+  ps1: "powershell",
+  pwsh: "powershell",
+  tf: "hcl",
+  terraform: "hcl",
+  md: "markdown",
+  protobuf: "proto",
+};
+
+export function normalizeShikiLanguage(language: string): string {
+  const lower = language.trim().toLowerCase();
+  return LANGUAGE_ALIASES[lower] ?? lower;
+}
 
 /** Shiki-backed highlighter. Shiki, its JS regex engine, and each grammar load lazily on demand. */
 export function createShikiHighlighterAdapter(
@@ -47,9 +74,10 @@ export function createShikiHighlighterAdapter(
 
   return {
     async highlightTokens(code, language) {
+      const normalized = normalizeShikiLanguage(language);
       const { bundledLanguages } = await import("shiki");
-      if (!(language in bundledLanguages)) return [];
-      const lang = language as BundledLanguage;
+      if (!(normalized in bundledLanguages)) return [];
+      const lang = normalized as BundledLanguage;
       const shiki = await ensureHighlighter();
       await shiki.loadLanguage(lang);
       return shiki.codeToTokensBase(code, { lang, theme }).map((line) =>

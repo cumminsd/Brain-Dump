@@ -171,4 +171,51 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
 
     view.destroy();
   });
+
+  it("upgrades fenced code blocks with async Shiki tokens while keeping lines natively editable", async () => {
+    const parent = document.createElement("div");
+    const doc = ["Intro", "```python", "def greet(name):", "    return name", "```"].join("\n");
+    const highlightTokens = vi.fn().mockResolvedValue([
+      [
+        { content: "def", type: "shiki", color: "#c678dd" },
+        { content: " ", type: "shiki", color: "#abb2bf" },
+        { content: "greet", type: "shiki", color: "#61afef" },
+        { content: "(name):", type: "shiki", color: "#abb2bf" },
+      ],
+      [
+        { content: "    ", type: "shiki", color: "#abb2bf" },
+        { content: "return", type: "shiki", color: "#c678dd" },
+        { content: " name", type: "shiki", color: "#abb2bf" },
+      ],
+    ]);
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension({ highlighter: { highlightTokens } })],
+      }),
+      parent,
+    });
+
+    expect(highlightTokens).toHaveBeenCalledWith("def greet(name):\n    return name", "python");
+
+    await vi.waitFor(() => {
+      const colored = parent.querySelectorAll(".cm-bd-codeblock-line [style*='color']");
+      expect(colored.length).toBeGreaterThan(0);
+    });
+
+    const lines = parent.querySelectorAll(".cm-line");
+    const defSpan = Array.from(lines[2].querySelectorAll("span")).find((s) => s.textContent === "def");
+    expect(defSpan?.getAttribute("style")).toContain("color: rgb(198, 120, 221)");
+
+    // Moving cursor inside the block keeps it natively editable AND Shiki-highlighted
+    view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(3).from) });
+    const defSpanAfterCursor = Array.from(
+      parent.querySelectorAll(".cm-line")[2].querySelectorAll("span"),
+    ).find((s) => s.textContent === "def");
+    expect(defSpanAfterCursor?.getAttribute("style")).toContain("color: rgb(198, 120, 221)");
+
+    view.destroy();
+  });
 });

@@ -6,12 +6,16 @@ const KEYWORDS = new Set(
     "return if else elif for while do switch case default break continue go defer select chan map " +
     "range new delete try catch finally throw throws async await yield in of is as not and or " +
     "public private protected static final void null nil true false None True False self this " +
-    "impl trait use mod pub match where let mut extends implements"
+    "impl trait use mod pub match where let mut extends implements " +
+    "SELECT FROM WHERE JOIN LEFT RIGHT INNER OUTER ON GROUP BY ORDER BY HAVING LIMIT INSERT INTO UPDATE DELETE CREATE TABLE ALTER DROP " +
+    "then fi elif done esac local export source echo exit"
   ).split(/\s+/),
 );
 
 const HASH_COMMENT_LANGUAGES = new Set([
-  "python", "py", "sh", "bash", "shell", "zsh", "yaml", "yml", "ruby", "rb", "toml", "perl", "r", "dockerfile", "makefile",
+  "python", "py", "sh", "bash", "shell", "zsh", "yaml", "yml", "ruby", "rb",
+  "toml", "perl", "r", "dockerfile", "docker", "makefile", "hcl", "terraform",
+  "tf", "nix", "elixir", "ex", "powershell", "ps1", "pwsh", "ini", "conf",
 ]);
 
 const SLASH_COMMENT = String.raw`\/\/.*$`;

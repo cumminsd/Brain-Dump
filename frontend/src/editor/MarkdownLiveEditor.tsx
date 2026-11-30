@@ -1,13 +1,14 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { Annotation, Compartment, EditorState, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import {
   CodeBlockRegistry,
   createDefaultCodeBlockRegistry,
   FencedCodeBlock,
+  normalizeLanguage,
 } from "../blocks/registry";
 import {
   clipboardHandlerExtension,
@@ -23,7 +24,7 @@ import {
   setHighlightColorCommand,
   type HighlightColor,
 } from "./highlightExtension";
-import { livePreviewExtension } from "./livePreviewExtension";
+import { isSelectionInFencedCodeBlock, livePreviewExtension } from "./livePreviewExtension";
 import {
   todoPillExtension,
   type TodoPropertyClickEvent,
@@ -77,7 +78,7 @@ const editorDarkTheme = EditorView.theme(
       borderLeftColor: "#61afef",
       borderLeftWidth: "2px",
     },
-    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+    ".cm-content ::selection": {
       backgroundColor: "rgba(97, 175, 239, 0.35)",
     },
     ".cm-gutters": {
@@ -140,6 +141,9 @@ interface SelectionInfo {
 
 function readSelection(state: EditorState): SelectionInfo {
   const { from, to, empty } = state.selection.main;
+  if (isSelectionInFencedCodeBlock(state.doc, from, to)) {
+    return { hasSelection: false, activeColor: null };
+  }
   const highlight = highlightsAtSelection(state, from, to)[0];
   return { hasSelection: !empty || highlight !== undefined, activeColor: highlight?.color ?? null };
 }
@@ -182,7 +186,6 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           extensions: [
             history(),
             keymap.of([...defaultKeymap, ...historyKeymap]),
-            drawSelection(),
             EditorView.lineWrapping,
             editorDarkTheme,
             lineNumbersCompartmentRef.current.of(initial.showLineNumbers ? lineNumbers() : []),
@@ -195,12 +198,13 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 const dom = document.createElement("div");
                 const root = createRoot(dom);
                 const reg = latest().codeBlockRegistry ?? fallbackCodeBlockRegistry;
+                const norm = normalizeLanguage(lang);
                 root.render(
                   <FencedCodeBlock
                     registry={reg}
                     language={lang}
                     code={code}
-                    hideHeader
+                    hideHeader={norm === "mermaid"}
                     onEditSource={onEditSource}
                   />,
                 );

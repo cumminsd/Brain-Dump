@@ -1,5 +1,10 @@
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { EditorSelection, EditorState, type Range } from "@codemirror/state";
+import { EditorSelection, EditorState, StateEffect, type Range } from "@codemirror/state";
+import {
+  getDefaultHighlighter,
+  type SyntaxHighlighterPort,
+  type SyntaxToken,
+} from "../blocks/highlighter";
 import { tokenizeSourceSync } from "../blocks/sourceTokenizer";
 import { createThemeIconElement } from "../theme";
 import { inactiveViewportLines, maskInlineCode } from "./markdownScan";
@@ -140,6 +145,14 @@ export interface LivePreviewOptions {
     code: string,
     onEditSource: () => void,
   ) => RenderedFencedBlockHandle;
+  highlighter?: SyntaxHighlighterPort;
+}
+
+const shikiTokensReadyEffect = StateEffect.define<void>();
+type TokenResolver = (code: string, language: string) => SyntaxToken[][] | null;
+
+function tokenStyleAttr(tok: SyntaxToken): string {
+  return tok.color ? `color: ${tok.color}` : "";
 }
 
 class RenderedFencedBlockWidget extends WidgetType {
@@ -188,6 +201,7 @@ function emitSyntaxHighlightedFence(
   fenceLen: number,
   fenceLang: string,
   out: Range<Decoration>[],
+  resolveTokens?: TokenResolver,
 ): void {
   const { from, to } = view.viewport;
   if (openLine.to >= from && openLine.from <= to) {
@@ -200,21 +214,40 @@ function emitSyntaxHighlightedFence(
       );
     }
   }
-  for (const inner of innerLines) {
+  const fullCode = innerLines.map((l) => l.text).join("\n");
+  const shikiLines = resolveTokens ? resolveTokens(fullCode, fenceLang) : null;
+  for (let i = 0; i < innerLines.length; i += 1) {
+    const inner = innerLines[i];
     if (inner.to < from || inner.from > to) continue;
     out.push(Decoration.line({ class: "cm-bd-codeblock-line" }).range(inner.from));
-    const tokens = tokenizeSourceSync(inner.text, fenceLang)[0] ?? [];
-    let offset = inner.from;
-    for (const tok of tokens) {
-      if (tok.type !== "plain") {
-        out.push(
-          Decoration.mark({ class: `cm-bd-token-${tok.type}` }).range(
-            offset,
-            offset + tok.content.length,
-          ),
-        );
+    const shikiLine = shikiLines?.[i];
+    if (shikiLine) {
+      let offset = inner.from;
+      for (const tok of shikiLine) {
+        if (tok.content.length === 0) continue;
+        const end = Math.min(offset + tok.content.length, inner.to);
+        if (end > offset) {
+          const style = tokenStyleAttr(tok);
+          if (style) {
+            out.push(Decoration.mark({ attributes: { style } }).range(offset, end));
+          }
+        }
+        offset += tok.content.length;
       }
-      offset += tok.content.length;
+    } else {
+      const tokens = tokenizeSourceSync(inner.text, fenceLang)[0] ?? [];
+      let offset = inner.from;
+      for (const tok of tokens) {
+        if (tok.type !== "plain") {
+          out.push(
+            Decoration.mark({ class: `cm-bd-token-${tok.type}` }).range(
+              offset,
+              offset + tok.content.length,
+            ),
+          );
+        }
+        offset += tok.content.length;
+      }
     }
   }
   if (closeLine && closeLine.to >= from && closeLine.from <= to) {
@@ -229,6 +262,7 @@ function decorateFencedCodeBlocks(
   view: EditorView,
   out: Range<Decoration>[],
   options?: LivePreviewOptions,
+  resolveTokens?: TokenResolver,
 ): void {
   const { to } = view.viewport;
   let inFence = false;
@@ -303,6 +337,7 @@ function decorateFencedCodeBlocks(
           fenceLen,
           fenceLang,
           out,
+          resolveTokens,
         );
       }
 
@@ -328,6 +363,7 @@ function decorateFencedCodeBlocks(
       fenceLen,
       fenceLang,
       out,
+      resolveTokens,
     );
   }
 }
@@ -421,7 +457,11 @@ function decorateLine(
   }
 }
 
-function buildDecorations(view: EditorView, options?: LivePreviewOptions): DecorationSet {
+function buildDecorations(
+  view: EditorView,
+  options?: LivePreviewOptions,
+  resolveTokens?: TokenResolver,
+): DecorationSet {
   const out: Range<Decoration>[] = [];
   const inactiveSet = new Set<number>();
   for (const line of inactiveViewportLines(view)) {
@@ -439,21 +479,65 @@ function buildDecorations(view: EditorView, options?: LivePreviewOptions): Decor
     if (line.to >= view.state.doc.length) break;
     pos = line.to + 1;
   }
-  decorateFencedCodeBlocks(view, out, options);
+  decorateFencedCodeBlocks(view, out, options, resolveTokens);
   return Decoration.set(out, true);
 }
 
 function createLivePreviewPlugin(options?: LivePreviewOptions) {
+  const highlighter = options?.highlighter ?? getDefaultHighlighter();
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
+      private readonly tokenCache = new Map<string, SyntaxToken[][]>();
+      private readonly pending = new Set<string>();
+      private destroyed = false;
+
       constructor(view: EditorView) {
-        this.decorations = buildDecorations(view, options);
+        this.decorations = buildDecorations(view, options, this.makeResolver(view));
       }
+
       update(update: ViewUpdate) {
-        if (update.docChanged || update.selectionSet || update.viewportChanged) {
-          this.decorations = buildDecorations(update.view, options);
+        const tokensReady = update.transactions.some((tr) =>
+          tr.effects.some((e) => e.is(shikiTokensReadyEffect)),
+        );
+        if (update.docChanged || update.selectionSet || update.viewportChanged || tokensReady) {
+          this.decorations = buildDecorations(update.view, options, this.makeResolver(update.view));
         }
+      }
+
+      destroy() {
+        this.destroyed = true;
+        this.tokenCache.clear();
+        this.pending.clear();
+      }
+
+      private makeResolver(view: EditorView): TokenResolver {
+        return (code: string, language: string) => {
+          if (!language || language === "plain" || code.length === 0) return null;
+          const key = `${language}\0${code}`;
+          const cached = this.tokenCache.get(key);
+          if (cached) return cached;
+          if (!this.pending.has(key)) {
+            this.pending.add(key);
+            void highlighter.highlightTokens(code, language).then(
+              (lines) => {
+                this.pending.delete(key);
+                if (this.destroyed) return;
+                if (this.tokenCache.size >= 200) {
+                  this.tokenCache.clear();
+                }
+                this.tokenCache.set(key, lines);
+                if (lines.length > 0) {
+                  view.dispatch({ effects: shikiTokensReadyEffect.of() });
+                }
+              },
+              () => {
+                this.pending.delete(key);
+              },
+            );
+          }
+          return null;
+        };
       }
     },
     { decorations: (v) => v.decorations },
@@ -556,6 +640,44 @@ const livePreviewTheme = EditorView.theme({
   ".cm-line.cm-bd-codeblock-widget-host": { padding: "0", margin: "0", lineHeight: "normal" },
   ".cm-bd-fenced-widget": { margin: "6px 0" },
 });
+
+/**
+ * Returns true if the selection `[from, to]` overlaps any fenced code block.
+ */
+export function isSelectionInFencedCodeBlock(
+  doc: EditorState["doc"],
+  from: number,
+  to: number,
+): boolean {
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let openFrom = 0;
+
+  for (let n = 1; n <= doc.lines; n += 1) {
+    const line = doc.line(n);
+    if (!inFence && line.from > to) break;
+    const text = line.text;
+    if (!inFence) {
+      const m = FENCE_OPEN.exec(text);
+      if (m && !(m[1][0] === "`" && m[2].includes("`"))) {
+        inFence = true;
+        fenceChar = m[1][0];
+        fenceLen = m[1].length;
+        openFrom = line.from;
+      }
+      continue;
+    }
+    const trimmed = text.trim();
+    if (trimmed.length >= fenceLen && trimmed.split("").every((c) => c === fenceChar)) {
+      if (from <= line.to && to >= openFrom) {
+        return true;
+      }
+      inFence = false;
+    }
+  }
+  return inFence && to >= openFrom;
+}
 
 function findCollapsedFenceRanges(
   doc: EditorState["doc"],
