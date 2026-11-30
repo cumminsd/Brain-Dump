@@ -17,6 +17,14 @@
 .bd-badge-ok { background: rgba(152, 195, 121, 0.25); }
 .bd-badge-error { background: rgba(224, 108, 117, 0.25); }
 .bd-mermaid-scroll { overflow: auto; padding: 0.75rem; }
+.bd-mermaid-viewport svg .edgeLabel,
+.bd-mermaid-viewport svg .edgeLabel text,
+.bd-mermaid-viewport svg .edgeLabel tspan,
+.bd-mermaid-viewport svg .edgeLabel span,
+.bd-mermaid-viewport svg .edgeLabel p {
+  fill: #f3f4f6 !important;
+  color: #f3f4f6 !important;
+}
 .bd-json-panes { display: grid; grid-template-columns: 1fr 1fr; }
 .bd-json-tree, .bd-json-children { margin: 0; padding-left: 1rem; list-style: none; font-family: ui-monospace, monospace; font-size: 0.85rem; }
 .bd-json-tree { padding: 0.6rem; }

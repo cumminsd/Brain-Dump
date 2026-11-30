@@ -3,6 +3,7 @@ import { Text } from "@codemirror/state";
 import { createRef, Profiler, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
+import { createDefaultCodeBlockRegistry } from "../blocks/registry";
 import {
   MarkdownLiveEditor,
   type MarkdownLiveEditorHandle,
@@ -239,5 +240,41 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
 
     expect(onChange).toHaveBeenCalledWith("---\n\n---\n\n# Jarad Duersch\\n");
     expect(screen.getByRole("button", { name: /Hide Properties/i })).toBeInTheDocument();
+  });
+
+  it("renders fenced mermaid code blocks via CodeBlockRegistry when cursor is outside the block", async () => {
+    const registry = createDefaultCodeBlockRegistry({
+      mermaidAdapter: {
+        render: vi.fn().mockResolvedValue({ svg: '<svg data-testid="mermaid-svg"><text>A->B</text></svg>' }),
+      },
+    });
+    const md = "Intro line\n\n```mermaid\ngraph TD\n  A --> B\n```\n";
+    render(<MarkdownLiveEditor value={md} codeBlockRegistry={registry} />);
+
+    expect(await screen.findByText("A->B")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Edit Source/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Zoom in/i })).not.toBeInTheDocument();
+  });
+
+  it("places cursor at top of fenced mermaid block when entering from above", () => {
+    const registry = createDefaultCodeBlockRegistry({
+      mermaidAdapter: {
+        render: vi.fn().mockResolvedValue({ svg: "<svg></svg>" }),
+      },
+    });
+    const handleRef = createRef<MarkdownLiveEditorHandle>();
+    const md = "Above\n```mermaid\ngraph TD\n  A --> B\n```\nBelow";
+    render(<MarkdownLiveEditor ref={handleRef} value={md} codeBlockRegistry={registry} />);
+    const view = handleRef.current!.getView()!;
+
+    // Cursor starts above the block (line 1), then moves onto the closing fence line (simulating Down Arrow skipping hidden lines).
+    const closeLine = view.state.doc.line(5);
+    act(() => {
+      view.dispatch({ selection: { anchor: 0 } });
+    });
+    act(() => {
+      view.dispatch({ selection: { anchor: closeLine.from } });
+    });
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(2).from);
   });
 });

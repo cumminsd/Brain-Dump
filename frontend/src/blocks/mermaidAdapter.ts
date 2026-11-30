@@ -26,6 +26,24 @@ export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMe
         const loading = load().then((m) => {
           m.initialize({
             startOnLoad: false,
+            theme: "base",
+            themeVariables: {
+              darkMode: true,
+              background: "#1e2127",
+              primaryColor: "#d1d5db",
+              primaryTextColor: "#111827",
+              primaryBorderColor: "#9ca3af",
+              secondaryColor: "#e5e7eb",
+              secondaryTextColor: "#111827",
+              tertiaryColor: "#374151",
+              tertiaryTextColor: "#f3f4f6",
+              lineColor: "#cbd5e1",
+              textColor: "#f3f4f6",
+              nodeTextColor: "#111827",
+              edgeLabelBackground: "#282c34",
+            },
+            themeCSS:
+              ".edgeLabel, .edgeLabel text, .edgeLabel tspan, .edgeLabel span, .edgeLabel p { fill: #f3f4f6 !important; color: #f3f4f6 !important; }",
             securityLevel: "strict",
             htmlLabels: false,
             flowchart: { htmlLabels: false },
@@ -70,6 +88,16 @@ purify.addHook("afterSanitizeAttributes", (node) => {
   }
 });
 
+// Allow Mermaid's inline <style> rules while stripping external/active CSS constructs.
+purify.addHook("afterSanitizeElements", (node) => {
+  if (node.nodeName.toLowerCase() === "style" && node.textContent) {
+    node.textContent = node.textContent
+      .replace(/@import\b[^;]*;?/gi, "")
+      .replace(/url\s*\([^)]*\)/gi, "none")
+      .replace(/expression\s*\([^)]*\)/gi, "none");
+  }
+});
+
 /**
  * Defense in depth: strips active content from SVG even though Mermaid runs
  * in strict mode. Only http(s) and in-document (#) link targets survive.
@@ -77,7 +105,7 @@ purify.addHook("afterSanitizeAttributes", (node) => {
 export function sanitizeSvg(svg: string): string {
   return purify.sanitize(svg, {
     USE_PROFILES: { svg: true, svgFilters: true },
-    ADD_TAGS: ["use"], // same-document references only; the hooks above drop the rest
-    FORBID_TAGS: ["foreignObject", "script", "iframe", "object", "embed", "style"],
+    ADD_TAGS: ["use", "style"], // same-document <use> + sanitized Mermaid <style>
+    FORBID_TAGS: ["foreignObject", "script", "iframe", "object", "embed"],
   });
 }

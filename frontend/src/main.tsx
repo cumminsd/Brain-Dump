@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Call, Events } from "@wailsio/runtime";
 import { App, type HealthReport, type SystemGateway, type WorkspaceGateway } from "./App";
 import { createDefaultCodeBlockRegistry } from "./blocks/registry";
+import "./blocks/blocks.css";
 import { PluginRegistry } from "./plugins";
 import "./styles.css";
 
@@ -99,6 +100,7 @@ createRoot(rootEl).render(
       gateway={wailsSystemGateway}
       workspaceGateway={wailsWorkspaceGateway}
       pluginRegistry={pluginRegistry}
+      codeBlockRegistry={codeBlockRegistry}
     />
   </StrictMode>,
 );

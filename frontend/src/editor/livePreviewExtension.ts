@@ -1,5 +1,5 @@
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import type { Range } from "@codemirror/state";
+import { EditorSelection, EditorState, type Range } from "@codemirror/state";
 import { tokenizeSourceSync } from "../blocks/sourceTokenizer";
 import { createThemeIconElement } from "../theme";
 import { inactiveViewportLines, maskInlineCode } from "./markdownScan";
@@ -128,20 +128,120 @@ function selectionTouchesLine(view: EditorView, from: number, to: number): boole
   return false;
 }
 
-function decorateFencedCodeBlocks(
+export interface RenderedFencedBlockHandle {
+  dom: HTMLElement;
+  destroy?: () => void;
+}
+
+export interface LivePreviewOptions {
+  shouldRenderFencedBlock?: (language: string) => boolean;
+  renderFencedBlock?: (
+    language: string,
+    code: string,
+    onEditSource: () => void,
+  ) => RenderedFencedBlockHandle;
+}
+
+class RenderedFencedBlockWidget extends WidgetType {
+  private readonly cleanups = new WeakMap<HTMLElement, () => void>();
+
+  constructor(
+    private readonly language: string,
+    private readonly code: string,
+    private readonly onEditSource: () => void,
+    private readonly render: NonNullable<LivePreviewOptions["renderFencedBlock"]>,
+  ) {
+    super();
+  }
+
+  eq(other: RenderedFencedBlockWidget): boolean {
+    return this.language === other.language && this.code === other.code;
+  }
+
+  toDOM(): HTMLElement {
+    const wrapper = document.createElement("div");
+    wrapper.className = "cm-bd-fenced-widget";
+    const handle = this.render(this.language, this.code, this.onEditSource);
+    wrapper.appendChild(handle.dom);
+    if (handle.destroy) {
+      this.cleanups.set(wrapper, handle.destroy);
+    }
+    return wrapper;
+  }
+
+  destroy(dom: HTMLElement): void {
+    this.cleanups.get(dom)?.();
+    this.cleanups.delete(dom);
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function emitSyntaxHighlightedFence(
   view: EditorView,
+  openLine: { num: number; from: number; to: number; text: string },
+  innerLines: Array<{ from: number; to: number; text: string }>,
+  closeLine: { from: number; to: number; text: string } | null,
+  fenceChar: string,
+  fenceLen: number,
+  fenceLang: string,
   out: Range<Decoration>[],
 ): void {
   const { from, to } = view.viewport;
+  if (openLine.to >= from && openLine.from <= to) {
+    out.push(Decoration.line({ class: "cm-bd-codeblock-open" }).range(openLine.from));
+    if (!selectionTouchesLine(view, openLine.from, openLine.to)) {
+      out.push(
+        Decoration.replace({
+          widget: new CodeLangBadgeWidget(fenceLang, view, openLine.num, fenceChar, fenceLen),
+        }).range(openLine.from, openLine.from + openLine.text.length),
+      );
+    }
+  }
+  for (const inner of innerLines) {
+    if (inner.to < from || inner.from > to) continue;
+    out.push(Decoration.line({ class: "cm-bd-codeblock-line" }).range(inner.from));
+    const tokens = tokenizeSourceSync(inner.text, fenceLang)[0] ?? [];
+    let offset = inner.from;
+    for (const tok of tokens) {
+      if (tok.type !== "plain") {
+        out.push(
+          Decoration.mark({ class: `cm-bd-token-${tok.type}` }).range(
+            offset,
+            offset + tok.content.length,
+          ),
+        );
+      }
+      offset += tok.content.length;
+    }
+  }
+  if (closeLine && closeLine.to >= from && closeLine.from <= to) {
+    out.push(Decoration.line({ class: "cm-bd-codeblock-close" }).range(closeLine.from));
+    if (!selectionTouchesLine(view, closeLine.from, closeLine.to) && closeLine.text.length > 0) {
+      out.push(hidden.range(closeLine.from, closeLine.from + closeLine.text.length));
+    }
+  }
+}
+
+function decorateFencedCodeBlocks(
+  view: EditorView,
+  out: Range<Decoration>[],
+  options?: LivePreviewOptions,
+): void {
+  const { to } = view.viewport;
   let inFence = false;
   let fenceChar = "";
   let fenceLen = 0;
   let fenceLang = "";
+  let openLine: { num: number; from: number; to: number; text: string } | null = null;
+  let innerLines: Array<{ from: number; to: number; text: string }> = [];
 
   const totalLines = view.state.doc.lines;
   for (let n = 1; n <= totalLines; n += 1) {
     const line = view.state.doc.line(n);
-    if (line.from > to) break;
+    if (!inFence && line.from > to) break;
     const text = line.text;
 
     if (!inFence) {
@@ -151,16 +251,8 @@ function decorateFencedCodeBlocks(
         fenceChar = m[1][0];
         fenceLen = m[1].length;
         fenceLang = m[2].trim().split(/\s+/)[0] || "plain";
-        if (line.to >= from) {
-          out.push(Decoration.line({ class: "cm-bd-codeblock-open" }).range(line.from));
-          if (!selectionTouchesLine(view, line.from, line.to)) {
-            out.push(
-              Decoration.replace({
-                widget: new CodeLangBadgeWidget(fenceLang, view, n, fenceChar, fenceLen),
-              }).range(line.from, line.from + text.length),
-            );
-          }
-        }
+        openLine = { num: n, from: line.from, to: line.to, text };
+        innerLines = [];
       }
       continue;
     }
@@ -169,36 +261,74 @@ function decorateFencedCodeBlocks(
     const isClose =
       trimmed.length >= fenceLen &&
       trimmed.split("").every((c) => c === fenceChar);
-    if (isClose) {
-      if (line.to >= from) {
-        out.push(Decoration.line({ class: "cm-bd-codeblock-close" }).range(line.from));
-        if (!selectionTouchesLine(view, line.from, line.to) && text.length > 0) {
-          out.push(hidden.range(line.from, line.from + text.length));
+    if (isClose && openLine) {
+      const closeLine = { from: line.from, to: line.to, text };
+      const shouldRender =
+        Boolean(options?.renderFencedBlock) &&
+        Boolean(options?.shouldRenderFencedBlock?.(fenceLang)) &&
+        !selectionTouchesLine(view, openLine.from, closeLine.to);
+
+      if (shouldRender && options?.renderFencedBlock) {
+        out.push(Decoration.line({ class: "cm-bd-codeblock-hidden" }).range(openLine.from));
+        for (const inner of innerLines) {
+          out.push(Decoration.line({ class: "cm-bd-codeblock-hidden" }).range(inner.from));
         }
+        out.push(Decoration.line({ class: "cm-bd-codeblock-widget-host" }).range(closeLine.from));
+        if (closeLine.text.length > 0) {
+          out.push(hidden.range(closeLine.from, closeLine.to));
+        }
+        const code = innerLines.map((l) => l.text).join("\n");
+        const editTarget = openLine;
+        out.push(
+          Decoration.widget({
+            widget: new RenderedFencedBlockWidget(
+              fenceLang,
+              code,
+              () => {
+                view.dispatch({ selection: { anchor: editTarget.from + editTarget.text.length } });
+                view.focus();
+              },
+              options.renderFencedBlock,
+            ),
+            side: 1,
+          }).range(closeLine.to),
+        );
+      } else {
+        emitSyntaxHighlightedFence(
+          view,
+          openLine,
+          innerLines,
+          closeLine,
+          fenceChar,
+          fenceLen,
+          fenceLang,
+          out,
+        );
       }
+
       inFence = false;
       fenceChar = "";
       fenceLen = 0;
       fenceLang = "";
+      openLine = null;
+      innerLines = [];
       continue;
     }
 
-    if (line.to >= from) {
-      out.push(Decoration.line({ class: "cm-bd-codeblock-line" }).range(line.from));
-      const tokens = tokenizeSourceSync(text, fenceLang)[0] ?? [];
-      let offset = line.from;
-      for (const tok of tokens) {
-        if (tok.type !== "plain") {
-          out.push(
-            Decoration.mark({ class: `cm-bd-token-${tok.type}` }).range(
-              offset,
-              offset + tok.content.length,
-            ),
-          );
-        }
-        offset += tok.content.length;
-      }
-    }
+    innerLines.push({ from: line.from, to: line.to, text });
+  }
+
+  if (inFence && openLine) {
+    emitSyntaxHighlightedFence(
+      view,
+      openLine,
+      innerLines,
+      null,
+      fenceChar,
+      fenceLen,
+      fenceLang,
+      out,
+    );
   }
 }
 
@@ -291,7 +421,7 @@ function decorateLine(
   }
 }
 
-function buildDecorations(view: EditorView): DecorationSet {
+function buildDecorations(view: EditorView, options?: LivePreviewOptions): DecorationSet {
   const out: Range<Decoration>[] = [];
   const inactiveSet = new Set<number>();
   for (const line of inactiveViewportLines(view)) {
@@ -309,24 +439,26 @@ function buildDecorations(view: EditorView): DecorationSet {
     if (line.to >= view.state.doc.length) break;
     pos = line.to + 1;
   }
-  decorateFencedCodeBlocks(view, out);
+  decorateFencedCodeBlocks(view, out, options);
   return Decoration.set(out, true);
 }
 
-const livePreviewPlugin = ViewPlugin.fromClass(
-  class {
-    decorations: DecorationSet;
-    constructor(view: EditorView) {
-      this.decorations = buildDecorations(view);
-    }
-    update(update: ViewUpdate) {
-      if (update.docChanged || update.selectionSet || update.viewportChanged) {
-        this.decorations = buildDecorations(update.view);
+function createLivePreviewPlugin(options?: LivePreviewOptions) {
+  return ViewPlugin.fromClass(
+    class {
+      decorations: DecorationSet;
+      constructor(view: EditorView) {
+        this.decorations = buildDecorations(view, options);
       }
-    }
-  },
-  { decorations: (v) => v.decorations },
-);
+      update(update: ViewUpdate) {
+        if (update.docChanged || update.selectionSet || update.viewportChanged) {
+          this.decorations = buildDecorations(update.view, options);
+        }
+      }
+    },
+    { decorations: (v) => v.decorations },
+  );
+}
 
 const livePreviewTheme = EditorView.theme({
   ".cm-line.cm-bd-h1": { fontSize: "1.8em", fontWeight: "700", lineHeight: "1.3" },
@@ -420,13 +552,71 @@ const livePreviewTheme = EditorView.theme({
   ".cm-bd-token-string": { color: "#98c379" },
   ".cm-bd-token-comment": { color: "#5c6370", fontStyle: "italic" },
   ".cm-bd-token-number": { color: "#d19a66" },
+  ".cm-line.cm-bd-codeblock-hidden": { display: "none" },
+  ".cm-line.cm-bd-codeblock-widget-host": { padding: "0", margin: "0", lineHeight: "normal" },
+  ".cm-bd-fenced-widget": { margin: "6px 0" },
 });
+
+function findCollapsedFenceRanges(
+  doc: EditorState["doc"],
+  shouldRender: (lang: string) => boolean,
+): Array<{ from: number; to: number }> {
+  const ranges: Array<{ from: number; to: number }> = [];
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let fenceLang = "";
+  let openFrom = 0;
+
+  for (let n = 1; n <= doc.lines; n += 1) {
+    const line = doc.line(n);
+    const text = line.text;
+    if (!inFence) {
+      const m = FENCE_OPEN.exec(text);
+      if (m && !(m[1][0] === "`" && m[2].includes("`"))) {
+        inFence = true;
+        fenceChar = m[1][0];
+        fenceLen = m[1].length;
+        fenceLang = m[2].trim().split(/\s+/)[0] || "plain";
+        openFrom = line.from;
+      }
+      continue;
+    }
+    const trimmed = text.trim();
+    if (trimmed.length >= fenceLen && trimmed.split("").every((c) => c === fenceChar)) {
+      if (shouldRender(fenceLang)) {
+        ranges.push({ from: openFrom, to: line.to });
+      }
+      inFence = false;
+    }
+  }
+  return ranges;
+}
 
 /**
  * Lossless Live Preview: the buffer stays plain Markdown. Lines the selection
  * does not touch (and that are not in a fenced code block) hide their markers
  * and show styled text; moving the cursor onto a line reveals the raw syntax.
  */
-export function livePreviewExtension() {
-  return [livePreviewPlugin, livePreviewTheme];
+export function livePreviewExtension(options?: LivePreviewOptions) {
+  const exts = [createLivePreviewPlugin(options), livePreviewTheme];
+  if (options?.shouldRenderFencedBlock && options?.renderFencedBlock) {
+    const shouldRender = options.shouldRenderFencedBlock;
+    exts.push(
+      EditorState.transactionFilter.of((tr) => {
+        if (!tr.selection || tr.docChanged || tr.isUserEvent("select.pointer")) {
+          return tr;
+        }
+        const oldHead = tr.startState.selection.main.head;
+        const newHead = tr.selection.main.head;
+        for (const r of findCollapsedFenceRanges(tr.newDoc, shouldRender)) {
+          if (oldHead < r.from && newHead >= r.from && newHead <= r.to) {
+            return [tr, { selection: EditorSelection.cursor(r.from) }];
+          }
+        }
+        return tr;
+      }),
+    );
+  }
+  return exts;
 }

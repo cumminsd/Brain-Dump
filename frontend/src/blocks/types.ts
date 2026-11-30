@@ -5,6 +5,7 @@ export interface CodeBlockRendererProps {
   code: string;
   /** Normalized language (lower-case, no info-string metadata). */
   language: string;
+  hideHeader?: boolean;
   onEditSource?: () => void;
   onCopy?: (text: string) => void | Promise<void>;
   onOpenExternalUrl?: (url: string) => void;

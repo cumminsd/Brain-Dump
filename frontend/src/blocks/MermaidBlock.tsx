@@ -20,7 +20,7 @@ type RenderState =
   | { status: "ready"; svg: string }
   | { status: "error"; message: string };
 
-export function MermaidBlock({ code, adapter, onEditSource }: MermaidBlockProps) {
+export function MermaidBlock({ code, adapter, hideHeader = false, onEditSource }: MermaidBlockProps) {
   const port = adapter ?? getDefaultMermaidAdapter();
   const renderId = `mermaid-${useId().replace(/[^a-zA-Z0-9]/g, "")}`;
   const isEmpty = code.trim() === "";
@@ -53,38 +53,40 @@ export function MermaidBlock({ code, adapter, onEditSource }: MermaidBlockProps)
 
   return (
     <figure className="bd-block bd-mermaid-block" data-testid="mermaid-block">
-      <figcaption className="bd-block-header">
-        <span className="bd-block-label">mermaid</span>
-        <span className="bd-block-actions">
-          {state.status === "ready" && (
-            <>
-              <button
-                type="button"
-                aria-label="Zoom out"
-                onClick={() => setZoom((z) => Math.max(ZOOM_MIN, z - ZOOM_STEP))}
-              >
-                −
+      {!hideHeader && (
+        <figcaption className="bd-block-header">
+          <span className="bd-block-label">mermaid</span>
+          <span className="bd-block-actions">
+            {state.status === "ready" && (
+              <>
+                <button
+                  type="button"
+                  aria-label="Zoom out"
+                  onClick={() => setZoom((z) => Math.max(ZOOM_MIN, z - ZOOM_STEP))}
+                >
+                  −
+                </button>
+                <span data-testid="mermaid-zoom-level">{zoom}%</span>
+                <button
+                  type="button"
+                  aria-label="Zoom in"
+                  onClick={() => setZoom((z) => Math.min(ZOOM_MAX, z + ZOOM_STEP))}
+                >
+                  +
+                </button>
+                <button type="button" aria-label="Reset zoom" onClick={() => setZoom(ZOOM_DEFAULT)}>
+                  Reset
+                </button>
+              </>
+            )}
+            {onEditSource && (
+              <button type="button" onClick={onEditSource}>
+                Edit Source
               </button>
-              <span data-testid="mermaid-zoom-level">{zoom}%</span>
-              <button
-                type="button"
-                aria-label="Zoom in"
-                onClick={() => setZoom((z) => Math.min(ZOOM_MAX, z + ZOOM_STEP))}
-              >
-                +
-              </button>
-              <button type="button" aria-label="Reset zoom" onClick={() => setZoom(ZOOM_DEFAULT)}>
-                Reset
-              </button>
-            </>
-          )}
-          {onEditSource && (
-            <button type="button" onClick={onEditSource}>
-              Edit Source
-            </button>
-          )}
-        </span>
-      </figcaption>
+            )}
+          </span>
+        </figcaption>
+      )}
 
       {state.status === "error" && (
         <>
@@ -96,7 +98,11 @@ export function MermaidBlock({ code, adapter, onEditSource }: MermaidBlockProps)
       )}
       {state.status === "rendering" && <div className="bd-muted">Rendering diagram…</div>}
       {state.status === "ready" && (
-        <div className="bd-mermaid-scroll">
+        <div
+          className="bd-mermaid-scroll"
+          onClick={hideHeader ? onEditSource : undefined}
+          style={hideHeader && onEditSource ? { cursor: "pointer" } : undefined}
+        >
           <div
             className="bd-mermaid-viewport"
             data-testid="mermaid-svg-viewport"

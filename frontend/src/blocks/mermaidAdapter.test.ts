@@ -17,9 +17,10 @@ describe("sanitizeSvg", () => {
     const out = sanitizeSvg('<svg><foreignObject><div><img src=x onerror="x()"></div></foreignObject></svg>');
     expect(out).not.toMatch(/foreignobject|<div|<img|onerror/i);
   });
-  it("removes <style> blocks", () => {
+  it("strips external urls from <style> blocks while preserving safe CSS", () => {
     const out = sanitizeSvg("<svg><style>rect{fill:url(https://evil.example/x)}</style><rect/></svg>");
-    expect(out).not.toMatch(/<style|evil\.example/i);
+    expect(out).not.toMatch(/evil\.example/i);
+    expect(out).toContain("fill:none");
   });
   it.each(["javascript:alert(1)", "data:text/html,<script>1</script>", "vbscript:msgbox(1)", "  JaVaScRiPt:alert(1)"])(
     "strips %s hrefs",
@@ -62,7 +63,18 @@ describe("createMermaidAdapter", () => {
     await adapter.render("b", "graph TD");
     expect(mermaid.initialize).toHaveBeenCalledTimes(1);
     expect(mermaid.initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ securityLevel: "strict", htmlLabels: false }),
+      expect.objectContaining({ securityLevel: "strict", htmlLabels: false, theme: "base" }),
     );
+  });
+
+  it("preserves safe Mermaid <style> rules while stripping @import and url()", async () => {
+    const { sanitizeSvg } = await import("./mermaidAdapter");
+    const dirty =
+      '<svg><style>@import "https://evil.test/x.css"; .node rect { fill: #282c34; background: url(https://evil.test/a.png); }</style><rect class="node"/></svg>';
+    const clean = sanitizeSvg(dirty);
+    expect(clean).toContain("<style>");
+    expect(clean).toContain("fill: #282c34");
+    expect(clean).not.toContain("@import");
+    expect(clean).not.toContain("evil.test");
   });
 });

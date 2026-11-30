@@ -3,6 +3,12 @@ import type { CompletionContext, CompletionResult } from "@codemirror/autocomple
 import { Annotation, Compartment, EditorState, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  CodeBlockRegistry,
+  createDefaultCodeBlockRegistry,
+  FencedCodeBlock,
+} from "../blocks/registry";
 import {
   clipboardHandlerExtension,
   type AssetImportMode,
@@ -48,6 +54,7 @@ export interface MarkdownLiveEditorProps {
   onClipboardError?: (error: unknown) => void;
   showLineNumbers?: boolean;
   availableWikiTargets?: Array<string | { path: string; aliases?: string[] }>;
+  codeBlockRegistry?: CodeBlockRegistry;
   slashCommands?: Array<{
     id: string;
     label: string;
@@ -141,6 +148,8 @@ function readSelection(state: EditorState): SelectionInfo {
  * CodeMirror 6 lossless Live Preview Markdown editor. Callback props are read
  * through a ref so changing them never rebuilds the editor.
  */
+const fallbackCodeBlockRegistry = createDefaultCodeBlockRegistry();
+
 export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownLiveEditorProps>(
   function MarkdownLiveEditor(props, ref) {
     const containerRef = useRef<HTMLDivElement>(null);
@@ -179,7 +188,28 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             lineNumbersCompartmentRef.current.of(initial.showLineNumbers ? lineNumbers() : []),
             frontmatterCompartmentRef.current.of(hiddenFrontmatterField),
             highlightExtension(),
-            livePreviewExtension(),
+            livePreviewExtension({
+              shouldRenderFencedBlock: (lang) =>
+                (latest().codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
+              renderFencedBlock: (lang, code, onEditSource) => {
+                const dom = document.createElement("div");
+                const root = createRoot(dom);
+                const reg = latest().codeBlockRegistry ?? fallbackCodeBlockRegistry;
+                root.render(
+                  <FencedCodeBlock
+                    registry={reg}
+                    language={lang}
+                    code={code}
+                    hideHeader
+                    onEditSource={onEditSource}
+                  />,
+                );
+                return {
+                  dom,
+                  destroy: () => queueMicrotask(() => root.unmount()),
+                };
+              },
+            }),
             wikiLinkExtension({
               onOpenOrCreateWikiLink: (target, opts) => latest().onOpenOrCreateWikiLink?.(target, opts),
               onOpenExternalUrl: (url) => latest().onOpenExternalUrl?.(url),

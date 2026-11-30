@@ -35,6 +35,7 @@ import {
   type PluginCapability,
   type PluginInvokeResult,
 } from "./plugins";
+import type { CodeBlockRegistry } from "./blocks/registry";
 import { DocumentViewport, createViewerDeps, detectDocumentKind } from "./viewers";
 import {
   WorkspaceLayout,
@@ -184,6 +185,7 @@ export interface AppProps {
   workspaceGateway?: WorkspaceGateway;
   initialPanes?: PaneTabState[];
   pluginRegistry?: PluginRegistry;
+  codeBlockRegistry?: CodeBlockRegistry;
 }
 
 function mapBackendTodoToItem(t: BackendTodo): TodoItem {
@@ -226,7 +228,7 @@ function mapBackendSyncStatus(s: {
   };
 }
 
-export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }: AppProps) {
+export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, codeBlockRegistry }: AppProps) {
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
@@ -901,6 +903,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }:
               value={value}
               showLineNumbers={showLineNumbers}
               availableWikiTargets={availableWikiTargets}
+            codeBlockRegistry={codeBlockRegistry}
             slashCommands={pluginSlashCommands}
               renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
               onChange={(next) => handleNoteChange(tab.uri, next)}
@@ -922,6 +925,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }:
     },
     [
       availableWikiTargets,
+      codeBlockRegistry,
       dailyNotesByDate,
       handleNoteChange,
       handleOpenWikiLink,
