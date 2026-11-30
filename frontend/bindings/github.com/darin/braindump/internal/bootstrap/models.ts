@@ -3,6 +3,9 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as migrate$0 from "../migrate/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as mind$0 from "../mind/models.js";
 
 /**
@@ -25,6 +28,34 @@ export interface HealthReport {
     "ready": boolean;
     "checkedAt": string;
     "detail"?: string;
+}
+
+/**
+ * MigrationExecutionResult is the JSON-friendly outcome of executing an Obsidian migration.
+ */
+export interface MigrationExecutionResult {
+    "mindName": string;
+    "mindRoot": string;
+    "eventsWritten": number;
+    "notesWritten": number;
+    "assetsCopied": number;
+    "verification": migrate$0.VerificationReport;
+}
+
+/**
+ * MigrationPreviewReport is the JSON-friendly summary of an Obsidian vault dry-run scan.
+ */
+export interface MigrationPreviewReport {
+    "sourceRoot": string;
+    "targetMindName": string;
+    "dailyNotesScanned": number;
+    "notesScanned": number;
+    "plannedEventsCount": number;
+    "plannedNotesCount": number;
+    "plannedAssetsCount": number;
+    "unreferencedAssets": string[] | null;
+    "scratchItems": migrate$0.ScratchItem[] | null;
+    "warnings": string[] | null;
 }
 
 /**

@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 
@@ -102,7 +103,11 @@ func (fs *InMemoryMindFS) WriteFileAtomic(_ context.Context, relPath string, dat
 }
 
 func (fs *InMemoryMindFS) Rename(_ context.Context, oldRelPath, newRelPath string, scope ports.WriteScope) error {
-	oldClean, err := ports.NormalizeMindPath(oldRelPath, scope, true)
+	oldScope := scope
+	if strings.HasPrefix(strings.ReplaceAll(strings.TrimSpace(oldRelPath), "\\", "/"), ".braindump/trash/") {
+		oldScope = ports.WriteScopeSystem
+	}
+	oldClean, err := ports.NormalizeMindPath(oldRelPath, oldScope, true)
 	if err != nil {
 		return err
 	}

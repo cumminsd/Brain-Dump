@@ -11,6 +11,8 @@ export {
 export type {
     ExplorerFile,
     HealthReport,
+    MigrationExecutionResult,
+    MigrationPreviewReport,
     NoteDocument,
     SearchHit,
     WorkspaceState

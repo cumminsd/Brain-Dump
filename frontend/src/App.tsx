@@ -3,9 +3,12 @@ import { MarkdownLiveEditor } from "./editor";
 import {
   DailyNoteView,
   EventHeaderBar,
+  MigrationWizardModal,
   QuickCaptureModal,
   TodoBoardView,
   type DailyEventEntry,
+  type MigrationExecutionResult,
+  type MigrationPreviewReport,
   type QuickCapturePayload,
   type TodoItem,
 } from "./features";
@@ -106,6 +109,12 @@ export interface WorkspaceGateway {
     newOccurredAtISO: string,
   ) => Promise<{ oldPath: string; newPath: string }>;
   resolveWikiLink?: (target: string) => Promise<string>;
+  previewObsidianMigration?: (sourceDir: string, mindName: string) => Promise<MigrationPreviewReport>;
+  executeObsidianMigration?: (
+    sourceDir: string,
+    mindName: string,
+    scratchDecisions: Record<string, "keep_as_note" | "convert_to_event">,
+  ) => Promise<MigrationExecutionResult>;
 }
 
 export interface AppProps {
@@ -146,6 +155,7 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
   const [dailyNotesByDate, setDailyNotesByDate] = useState<Record<string, DailyEventEntry[]>>({});
   const [todos, setTodos] = useState<BackendTodo[]>([]);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [migrationOpen, setMigrationOpen] = useState(false);
   const [requestOpenUri, setRequestOpenUri] = useState<{ uri: string; title?: string; seq: number } | null>(null);
   const [requestRenameTab, setRequestRenameTab] = useState<{ oldPath: string; newPath: string; seq: number } | null>(null);
   const [openTabUris, setOpenTabUris] = useState<string[]>([]);
@@ -776,6 +786,7 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
   return (
     <>
       <WorkspaceLayout
+        key={workspace?.activeMind?.mindId ?? "default"}
         windowId={windowId}
         isDetachedWindow={isDetachedWindow}
         mindName={activeMindName}
@@ -801,6 +812,11 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
         }
         showLineNumbers={showLineNumbers}
         onToggleLineNumbers={handleToggleLineNumbers}
+        onOpenMigrationWizard={
+          workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
+            ? () => setMigrationOpen(true)
+            : undefined
+        }
         renderTabContent={renderTabContent}
         statusBar={{
           saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,
@@ -820,6 +836,26 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
         onSubmit={handleQuickCaptureSubmit}
         availableNotes={availableWikiTargets}
       />
+      {workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration ? (
+        <MigrationWizardModal
+          isOpen={migrationOpen}
+          onClose={() => setMigrationOpen(false)}
+          onPreview={workspaceGateway.previewObsidianMigration}
+          onExecute={workspaceGateway.executeObsidianMigration}
+          onOpenMind={async () => {
+            const state = await workspaceGateway.getWorkspaceState();
+            setWorkspace(state);
+            setLoadedNotes({});
+            setNoteBuffers({});
+            setDailyNotesByDate({});
+            setOpenTabUris([]);
+            setError(null);
+            const todoList = await workspaceGateway.listTodos("all");
+            setTodos(todoList ?? []);
+            setMigrationOpen(false);
+          }}
+        />
+      ) : null}
     </>
   );
 }

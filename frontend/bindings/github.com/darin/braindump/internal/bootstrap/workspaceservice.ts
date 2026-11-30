@@ -50,6 +50,13 @@ export function DeleteNote(relPath: string): $CancellablePromise<void> {
 }
 
 /**
+ * ExecuteObsidianMigration creates a new Mind, migrates the Obsidian vault into it, and verifies integrity.
+ */
+export function ExecuteObsidianMigration(sourceDir: string, mindName: string, scratchDecisions: { [_ in string]?: string } | null): $CancellablePromise<$models.MigrationExecutionResult> {
+    return $Call.ByID(2772572618, sourceDir, mindName, scratchDecisions);
+}
+
+/**
  * GetDailyNote compiles the chronological Daily Note for YYYY-MM-DD.
  */
 export function GetDailyNote(dateYYYYMMDD: string): $CancellablePromise<events$0.DailyNote> {
@@ -75,6 +82,13 @@ export function ListFiles(): $CancellablePromise<$models.ExplorerFile[] | null> 
  */
 export function ListTodos(filterMode: string): $CancellablePromise<todos$0.Todo[] | null> {
     return $Call.ByID(1211682041, filterMode);
+}
+
+/**
+ * PreviewObsidianMigration scans a source Obsidian vault read-only without mutating anything.
+ */
+export function PreviewObsidianMigration(sourceDir: string, mindName: string): $CancellablePromise<$models.MigrationPreviewReport> {
+    return $Call.ByID(2667672735, sourceDir, mindName);
 }
 
 /**

@@ -43,6 +43,13 @@ func TestMindFS_ConfinementAndProtectedEventsGuard(t *testing.T) {
 		}
 	})
 
+	t.Run("blocks direct user writes into protected .braindump directory", func(t *testing.T) {
+		err := fs.WriteFileAtomic(ctx, ".braindump/wal/evil.md", []byte("bad"), ports.WriteScopeUser)
+		if !errors.Is(err, ports.ErrProtectedSystemDir) {
+			t.Fatalf("expected ErrProtectedSystemDir, got %v", err)
+		}
+	})
+
 	t.Run("allows EventService scope to write inside guarded events directory", func(t *testing.T) {
 		err := fs.WriteFileAtomic(ctx, "events/2026-11-28T10-00-00.md", []byte("# Sync\n"), ports.WriteScopeEventEngine)
 		if err != nil {

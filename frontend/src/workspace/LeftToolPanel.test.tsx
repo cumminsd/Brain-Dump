@@ -159,4 +159,27 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     fireEvent.click(screen.getByRole("button", { name: /people/i }));
     expect(screen.getByText("alice.md")).toBeInTheDocument();
   });
+
+  it("invokes onOpenMigrationWizard from Settings", () => {
+    const onOpenMigrationWizard = vi.fn();
+    render(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "settings",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        onChange={vi.fn()}
+        onOpenMigrationWizard={onOpenMigrationWizard}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Import Obsidian Vault/i }));
+    expect(onOpenMigrationWizard).toHaveBeenCalledTimes(1);
+  });
 });

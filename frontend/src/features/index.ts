@@ -5,6 +5,16 @@ export { DailyNoteView } from "./DailyNoteView";
 export { EventHeaderBar } from "./EventHeaderBar";
 export { NoteEventsFooter } from "./NoteEventsFooter";
 export { QuickCaptureModal } from "./QuickCaptureModal";
+export { MigrationWizardModal } from "./MigrationWizardModal";
+
+export type {
+  MigrationScratchAction,
+  MigrationScratchItem,
+  MigrationPreviewReport,
+  MigrationVerificationSummary,
+  MigrationExecutionResult,
+  MigrationWizardModalProps,
+} from "./MigrationWizardModal";
 
 export type {
   TodoGroupBy,

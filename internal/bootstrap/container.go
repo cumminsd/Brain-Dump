@@ -9,6 +9,7 @@ import (
 
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/refactor"
@@ -221,7 +222,12 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		return nil, fmt.Errorf("wire EventService: %w", err)
 	}
 
-	workspaceSvc, err := NewWorkspaceService(mindSvc, eventSvc, refactorSvc, deps.Clock, deps.EventBus, cfg.DefaultMindsDir, logger)
+	migrateSvc, err := migrate.NewService(eventSvc, deps.Clock)
+	if err != nil {
+		return nil, fmt.Errorf("wire MigrateService: %w", err)
+	}
+
+	workspaceSvc, err := NewWorkspaceService(mindSvc, eventSvc, refactorSvc, migrateSvc, deps.Clock, deps.EventBus, cfg.DefaultMindsDir, logger)
 	if err != nil {
 		return nil, fmt.Errorf("wire WorkspaceService: %w", err)
 	}

@@ -60,6 +60,7 @@ export interface LeftToolPanelProps {
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
+  onOpenMigrationWizard?: () => void;
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;
 }
@@ -171,6 +172,7 @@ export function LeftToolPanel({
   onSearch,
   showLineNumbers = false,
   onToggleLineNumbers,
+  onOpenMigrationWizard,
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
@@ -641,6 +643,24 @@ export function LeftToolPanel({
                 />
                 <span>Show editor line numbers</span>
               </label>
+              {onOpenMigrationWizard && (
+                <button
+                  type="button"
+                  onClick={onOpenMigrationWizard}
+                  style={{
+                    background: "#2c313c",
+                    color: "#61afef",
+                    border: "1px solid #3e4451",
+                    padding: "6px 10px",
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    fontSize: "12px",
+                    textAlign: "left",
+                  }}
+                >
+                  Import Obsidian Vault...
+                </button>
+              )}
             </div>
           )}
 

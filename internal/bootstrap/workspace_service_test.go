@@ -2,6 +2,8 @@ package bootstrap_test
 
 import (
 	"context"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -256,7 +258,81 @@ func TestWorkspaceService_SecurityGuardsAndValidation(t *testing.T) {
 	}
 
 	// Constructor fail-fast check.
-	if _, err := bootstrap.NewWorkspaceService(nil, nil, nil, nil, nil, "", nil); err == nil {
+	if _, err := bootstrap.NewWorkspaceService(nil, nil, nil, nil, nil, nil, "", nil); err == nil {
 		t.Fatal("expected NewWorkspaceService with nil deps to fail fast")
+	}
+}
+
+func TestWorkspaceService_ObsidianMigrationPreviewAndExecute(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+
+	vault := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vault, "2026-11-22.md"), []byte("### [[Projects/Beta]] - Sync\n- [ ] Review PR\n\n## Scratch\nNote to keep\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	preview, err := ws.PreviewObsidianMigration(ctx, vault, "ImportedBeta")
+	if err != nil {
+		t.Fatalf("PreviewObsidianMigration failed: %v", err)
+	}
+	if preview.PlannedEventsCount != 1 || len(preview.ScratchItems) != 1 {
+		t.Fatalf("unexpected preview: %+v", preview)
+	}
+
+	res, err := ws.ExecuteObsidianMigration(ctx, vault, "ImportedBeta", map[string]string{
+		preview.ScratchItems[0].ID: "keep_as_note",
+	})
+	if err != nil {
+		t.Fatalf("ExecuteObsidianMigration failed: %v", err)
+	}
+	if !res.Verification.Passed || res.EventsWritten != 1 {
+		t.Fatalf("unexpected execution result: %+v", res)
+	}
+
+	state, err := ws.GetWorkspaceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.ActiveMind == nil || state.ActiveMind.Name != "ImportedBeta" {
+		t.Fatalf("expected active mind ImportedBeta, got %+v", state.ActiveMind)
+	}
+
+	// Verify migrated files are readable via WorkspaceService.
+	keptNote, err := ws.ReadNote(ctx, "Imported/Daily/2026-11-22.md")
+	if err != nil {
+		t.Fatalf("expected Imported/Daily/2026-11-22.md: %v", err)
+	}
+	if !strings.Contains(keptNote.Content, "Note to keep") {
+		t.Fatalf("expected kept scratch note content, got:\n%s", keptNote.Content)
+	}
+	betaNote, err := ws.ReadNote(ctx, "Projects/Beta.md")
+	if err != nil {
+		t.Fatalf("expected Projects/Beta.md: %v", err)
+	}
+	if !strings.Contains(betaNote.Content, "## Events") {
+		t.Fatalf("expected ## Events footer in Projects/Beta.md, got:\n%s", betaNote.Content)
+	}
+
+	// Fail fast on invalid scratch action.
+	if _, err := ws.ExecuteObsidianMigration(ctx, vault, "BadActionMind", map[string]string{
+		preview.ScratchItems[0].ID: "bogus_action",
+	}); err == nil {
+		t.Fatal("expected ExecuteObsidianMigration to reject invalid scratch action")
+	}
+
+	// Roll back active Mind when Execute fails on missing source vault.
+	prevMindID := state.ActiveMind.MindID
+	if _, err := ws.ExecuteObsidianMigration(ctx, filepath.Join(t.TempDir(), "missing-vault"), "RolledBackMind", nil); err == nil {
+		t.Fatal("expected ExecuteObsidianMigration to fail for missing source vault")
+	}
+	afterState, err := ws.GetWorkspaceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if afterState.ActiveMind == nil || afterState.ActiveMind.MindID != prevMindID {
+		t.Fatalf("expected active mind restored to %s after rollback, got %+v", prevMindID, afterState.ActiveMind)
 	}
 }

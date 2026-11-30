@@ -67,6 +67,7 @@ export interface WorkspaceLayoutProps {
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
+  onOpenMigrationWizard?: () => void;
   requestOpenUri?: { uri: string; title?: string; seq: number } | null;
   requestRenameTab?: { oldPath: string; newPath: string; seq: number } | null;
   onOpenTabsChange?: (uris: string[]) => void;
@@ -107,6 +108,7 @@ export function WorkspaceLayout({
   onSearch,
   showLineNumbers,
   onToggleLineNumbers,
+  onOpenMigrationWizard,
   requestOpenUri,
   requestRenameTab,
   onOpenTabsChange,
@@ -389,6 +391,7 @@ export function WorkspaceLayout({
             onSearch={onSearch}
             showLineNumbers={showLineNumbers}
             onToggleLineNumbers={onToggleLineNumbers}
+            onOpenMigrationWizard={onOpenMigrationWizard}
           />
         )}
 

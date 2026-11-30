@@ -136,7 +136,11 @@ func (m *SandboxedMindFS) WriteFileAtomic(_ context.Context, relPath string, dat
 }
 
 func (m *SandboxedMindFS) Rename(_ context.Context, oldRelPath, newRelPath string, scope ports.WriteScope) error {
-	_, absOld, err := m.resolveTarget(oldRelPath, scope, true)
+	oldScope := scope
+	if strings.HasPrefix(strings.ReplaceAll(strings.TrimSpace(oldRelPath), "\\", "/"), ".braindump/trash/") {
+		oldScope = ports.WriteScopeSystem
+	}
+	_, absOld, err := m.resolveTarget(oldRelPath, oldScope, true)
 	if err != nil {
 		return err
 	}

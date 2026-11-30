@@ -384,4 +384,102 @@ describe("Brain Dump Workspace Shell", () => {
       expect(readNote).toHaveBeenCalledTimes(2);
     });
   });
+
+  it("opens MigrationWizardModal from Settings, previews, executes, and refreshes state on Open Mind", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-11-29T16:00:00Z",
+      }),
+    };
+    const getWorkspaceState = vi
+      .fn()
+      .mockResolvedValueOnce({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [{ path: "inbox.md", name: "inbox.md", isDir: false }],
+      })
+      .mockResolvedValueOnce({
+        activeMind: { mindId: "mind-2", name: "Migrated", rootDir: "/tmp/Migrated", active: true },
+        minds: [
+          { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+          { mindId: "mind-2", name: "Migrated", rootDir: "/tmp/Migrated", active: true },
+        ],
+        files: [{ path: "Projects/Alpha.md", name: "Alpha.md", isDir: false }],
+      });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState,
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "inbox.md",
+        title: "inbox",
+        content: "# Inbox\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-11-29", date: "2026-11-29", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      previewObsidianMigration: vi.fn().mockResolvedValue({
+        sourceRoot: "/obsidian",
+        targetMindName: "Migrated",
+        dailyNotesScanned: 1,
+        notesScanned: 1,
+        plannedEventsCount: 1,
+        plannedNotesCount: 1,
+        plannedAssetsCount: 0,
+        unreferencedAssets: [],
+        scratchItems: [],
+        warnings: [],
+      }),
+      executeObsidianMigration: vi.fn().mockResolvedValue({
+        mindName: "Migrated",
+        mindRoot: "/tmp/Migrated",
+        eventsWritten: 1,
+        notesWritten: 1,
+        assetsCopied: 0,
+        verification: {
+          passed: true,
+          checkedFiles: 2,
+          verifiedAssets: 0,
+          preservedTodos: 0,
+          expectedTodos: 0,
+          brokenLinks: [],
+          checksumMismatches: [],
+          failureReasons: [],
+        },
+      }),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    // Wait for initial Mind state to finish loading before interacting with the sidebar.
+    expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Import Obsidian Vault/i }));
+
+    fireEvent.change(await screen.findByLabelText(/Obsidian Vault Path/i), {
+      target: { value: "/obsidian" },
+    });
+    fireEvent.change(screen.getByLabelText(/New Mind Name/i), {
+      target: { value: "Migrated" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Scan Vault \(Dry Run\)/i }));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Import to New Mind/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Open Mind/i }));
+
+    await waitFor(() => {
+      expect(getWorkspaceState).toHaveBeenCalledTimes(2);
+    });
+    expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Migrated");
+    expect(screen.queryByRole("dialog", { name: /Import Obsidian Vault/i })).not.toBeInTheDocument();
+  });
 });

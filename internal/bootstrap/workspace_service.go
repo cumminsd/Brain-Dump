@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
 	"path"
 	"path/filepath"
 	"sort"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/refactor"
@@ -50,11 +52,18 @@ type SearchHit struct {
 	Snippet    string `json:"snippet"`
 }
 
+// ObsidianMigrator abstracts the Obsidian migration pipeline for WorkspaceService.
+type ObsidianMigrator interface {
+	Scan(ctx context.Context, sourceDir, targetMindName string) (migrate.DryRunReport, error)
+	Execute(ctx context.Context, sourceDir string, dstFS ports.MindFS, targetMindName string, opts migrate.ExecuteOptions) (migrate.ExecuteResult, error)
+}
+
 // WorkspaceService exposes Mind, Note, Event, Daily Note, Todo, and Search operations to Wails.
 type WorkspaceService struct {
 	mindSvc         *mind.Service
 	eventSvc        *events.Service
 	refactorSvc     *refactor.Service
+	migrateSvc      ObsidianMigrator
 	clock           ports.Clock
 	bus             ports.WindowEventBus
 	defaultMindsDir string
@@ -66,6 +75,7 @@ func NewWorkspaceService(
 	mindSvc *mind.Service,
 	eventSvc *events.Service,
 	refactorSvc *refactor.Service,
+	migrateSvc ObsidianMigrator,
 	clock ports.Clock,
 	bus ports.WindowEventBus,
 	defaultMindsDir string,
@@ -79,6 +89,9 @@ func NewWorkspaceService(
 	}
 	if refactorSvc == nil {
 		return nil, errors.New("refactorSvc dependency is required")
+	}
+	if migrateSvc == nil {
+		return nil, errors.New("migrateSvc dependency is required")
 	}
 	if clock == nil {
 		return nil, errors.New("clock dependency is required")
@@ -96,6 +109,7 @@ func NewWorkspaceService(
 		mindSvc:         mindSvc,
 		eventSvc:        eventSvc,
 		refactorSvc:     refactorSvc,
+		migrateSvc:      migrateSvc,
 		clock:           clock,
 		bus:             bus,
 		defaultMindsDir: defaultMindsDir,
@@ -705,4 +719,134 @@ func normalizeMarkdownRelPath(rel string) (string, error) {
 		clean += ".md"
 	}
 	return clean, nil
+}
+
+// MigrationPreviewReport is the JSON-friendly summary of an Obsidian vault dry-run scan.
+type MigrationPreviewReport struct {
+	SourceRoot         string                `json:"sourceRoot"`
+	TargetMindName     string                `json:"targetMindName"`
+	DailyNotesScanned  int                   `json:"dailyNotesScanned"`
+	NotesScanned       int                   `json:"notesScanned"`
+	PlannedEventsCount int                   `json:"plannedEventsCount"`
+	PlannedNotesCount  int                   `json:"plannedNotesCount"`
+	PlannedAssetsCount int                   `json:"plannedAssetsCount"`
+	UnreferencedAssets []string              `json:"unreferencedAssets"`
+	ScratchItems       []migrate.ScratchItem `json:"scratchItems"`
+	Warnings           []string              `json:"warnings"`
+}
+
+// MigrationExecutionResult is the JSON-friendly outcome of executing an Obsidian migration.
+type MigrationExecutionResult struct {
+	MindName      string                     `json:"mindName"`
+	MindRoot      string                     `json:"mindRoot"`
+	EventsWritten int                        `json:"eventsWritten"`
+	NotesWritten  int                        `json:"notesWritten"`
+	AssetsCopied  int                        `json:"assetsCopied"`
+	Verification  migrate.VerificationReport `json:"verification"`
+}
+
+// PreviewObsidianMigration scans a source Obsidian vault read-only without mutating anything.
+func (s *WorkspaceService) PreviewObsidianMigration(ctx context.Context, sourceDir, mindName string) (MigrationPreviewReport, error) {
+	started := s.clock.Now()
+	report, err := s.migrateSvc.Scan(ctx, sourceDir, mindName)
+	if err != nil {
+		s.logger.Error("obsidian migration preview failed", "sourceDir", sourceDir, "mindName", mindName, "err", err)
+		return MigrationPreviewReport{}, err
+	}
+	s.logger.Info("obsidian migration preview completed",
+		"mindName", mindName,
+		"dailyNotes", report.DailyNotesScanned,
+		"notes", report.NotesScanned,
+		"plannedEvents", len(report.PlannedEvents),
+		"plannedAssets", len(report.PlannedAssets),
+		"warnings", len(report.Warnings),
+		"durationMs", s.clock.Now().Sub(started).Milliseconds(),
+	)
+	return MigrationPreviewReport{
+		SourceRoot:         report.SourceRoot,
+		TargetMindName:     report.TargetMindName,
+		DailyNotesScanned:  report.DailyNotesScanned,
+		NotesScanned:       report.NotesScanned,
+		PlannedEventsCount: len(report.PlannedEvents),
+		PlannedNotesCount:  len(report.PlannedNotes),
+		PlannedAssetsCount: len(report.PlannedAssets),
+		UnreferencedAssets: report.UnreferencedAssets,
+		ScratchItems:       report.ScratchItems,
+		Warnings:           report.Warnings,
+	}, nil
+}
+
+// ExecuteObsidianMigration creates a new Mind, migrates the Obsidian vault into it, and verifies integrity.
+func (s *WorkspaceService) ExecuteObsidianMigration(ctx context.Context, sourceDir, mindName string, scratchDecisions map[string]string) (MigrationExecutionResult, error) {
+	started := s.clock.Now()
+	decisions := make(map[string]migrate.ScratchAction, len(scratchDecisions))
+	for id, rawAction := range scratchDecisions {
+		parsed, err := migrate.ParseScratchAction(rawAction)
+		if err != nil {
+			s.logger.Error("invalid obsidian migration scratch action", "id", id, "action", rawAction, "err", err)
+			return MigrationExecutionResult{}, err
+		}
+		decisions[id] = parsed
+	}
+
+	var prevActiveID string
+	if prev := s.mindSvc.ActiveMind(); prev != nil {
+		prevActiveID = prev.Manifest.MindID
+	}
+
+	if _, err := s.CreateMind(ctx, mindName); err != nil {
+		s.logger.Error("obsidian migration failed creating mind", "mindName", mindName, "err", err)
+		return MigrationExecutionResult{}, err
+	}
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return MigrationExecutionResult{}, err
+	}
+
+	rollbackMind := func() {
+		if active.RootDir != "" {
+			if rmErr := os.RemoveAll(active.RootDir); rmErr != nil {
+				s.logger.Warn("failed removing rolled-back migration mind dir", "rootDir", active.RootDir, "err", rmErr)
+			}
+		}
+		if prevActiveID != "" {
+			if _, swErr := s.mindSvc.SwitchMindByID(ctx, prevActiveID); swErr != nil {
+				s.logger.Warn("failed restoring previous active mind after migration rollback", "prevActiveID", prevActiveID, "err", swErr)
+			}
+		}
+	}
+
+	res, err := s.migrateSvc.Execute(ctx, sourceDir, active.FS, active.Manifest.Name, migrate.ExecuteOptions{
+		ScratchDecisions: decisions,
+		Location:         s.clock.Now().Location(),
+	})
+	if err != nil {
+		s.logger.Error("obsidian migration execution failed; rolling back", "mindName", active.Manifest.Name, "err", err)
+		rollbackMind()
+		return MigrationExecutionResult{}, err
+	}
+	if !res.Verification.Passed {
+		s.logger.Warn("obsidian migration completed with verification failures",
+			"mindName", active.Manifest.Name,
+			"brokenLinks", len(res.Verification.BrokenLinks),
+			"checksumMismatches", len(res.Verification.ChecksumMismatches),
+			"failureReasons", res.Verification.FailureReasons,
+		)
+	} else {
+		s.logger.Info("obsidian migration completed",
+			"mindName", active.Manifest.Name,
+			"eventsWritten", res.EventsWritten,
+			"notesWritten", res.NotesWritten,
+			"assetsCopied", res.AssetsCopied,
+			"durationMs", s.clock.Now().Sub(started).Milliseconds(),
+		)
+	}
+	return MigrationExecutionResult{
+		MindName:      active.Manifest.Name,
+		MindRoot:      active.RootDir,
+		EventsWritten: res.EventsWritten,
+		NotesWritten:  res.NotesWritten,
+		AssetsCopied:  res.AssetsCopied,
+		Verification:  res.Verification,
+	}, nil
 }

@@ -32,6 +32,10 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   rescheduleEvent: (oldEventPath, newOccurredAtISO) =>
     Call.ByName(`${WORKSPACE_SVC}.RescheduleEvent`, oldEventPath, newOccurredAtISO),
   resolveWikiLink: (target) => Call.ByName(`${WORKSPACE_SVC}.ResolveWikiLink`, target),
+  previewObsidianMigration: (sourceDir, mindName) =>
+    Call.ByName(`${WORKSPACE_SVC}.PreviewObsidianMigration`, sourceDir, mindName),
+  executeObsidianMigration: (sourceDir, mindName, scratchDecisions) =>
+    Call.ByName(`${WORKSPACE_SVC}.ExecuteObsidianMigration`, sourceDir, mindName, scratchDecisions),
 };
 
 const rootEl = document.getElementById("root");

@@ -15,6 +15,8 @@ var (
 	ErrPathOutsideMind = errors.New("path escapes Mind root boundary")
 	// ErrProtectedEventsDir indicates an unauthorized write/move into or out of events/.
 	ErrProtectedEventsDir = errors.New("events/ directory is a protected lockbox")
+	// ErrProtectedSystemDir indicates an unauthorized write/move into .braindump/.
+	ErrProtectedSystemDir = errors.New(".braindump/ directory is a protected system directory")
 	// ErrFileNotFound indicates a requested file does not exist inside the Mind.
 	ErrFileNotFound = errors.New("file not found")
 	// ErrSecretNotFound indicates a required credential or key is missing in SecretStore.
@@ -52,6 +54,11 @@ func NormalizeMindPath(rel string, scope WriteScope, isMutating bool) (string, e
 	if isMutating && (cleaned == "events" || strings.HasPrefix(cleaned, "events/")) {
 		if scope != WriteScopeEventEngine && scope != WriteScopeSystem {
 			return "", ErrProtectedEventsDir
+		}
+	}
+	if isMutating && (cleaned == ".braindump" || strings.HasPrefix(cleaned, ".braindump/")) {
+		if scope != WriteScopeSystem {
+			return "", ErrProtectedSystemDir
 		}
 	}
 
