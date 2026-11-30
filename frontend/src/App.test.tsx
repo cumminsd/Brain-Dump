@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { App, type SystemGateway, type WorkspaceGateway } from "./App";
+import { PluginRegistry } from "./plugins";
 
 describe("Brain Dump Workspace Shell", () => {
   it("renders Dockview workspace, collapsible rail, and status bar from injected SystemGateway", async () => {
@@ -669,5 +670,73 @@ describe("Brain Dump Workspace Shell", () => {
       expect(aiRewrite).toHaveBeenCalled();
     });
     fireEvent.click(await screen.findByRole("button", { name: /^Accept$/i }));
+  });
+
+  it("reactively renders PluginRegistry status items and wires PluginsPanel in Settings", async () => {
+    const registry = new PluginRegistry();
+    const listPlugins = vi.fn().mockResolvedValue([
+      {
+        id: "echo",
+        name: "Echo Plugin",
+        version: "1.0.0",
+        enabled: true,
+        requestedCapabilities: ["mind:read"],
+        grantedCapabilities: ["mind:read"],
+      },
+    ]);
+    const invokePlugin = vi.fn().mockResolvedValue({
+      pluginId: "echo",
+      function: "run",
+      output: "hello-from-wasm",
+      durationMs: 3,
+    });
+
+    const pluginGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0",
+        ready: true,
+        checkedAt: "2026-11-29T16:00:00Z",
+      }),
+    };
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [{ path: "inbox.md", name: "inbox.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "inbox.md", name: "inbox.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({ relPath: "inbox.md", title: "inbox", content: "# Inbox", isEvent: false }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-11-29", date: "2026-11-29", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listPlugins,
+      setPluginEnabled: vi.fn().mockResolvedValue(undefined),
+      grantPluginCapabilities: vi.fn().mockResolvedValue(undefined),
+      invokePlugin,
+    };
+
+    render(<App gateway={pluginGateway} workspaceGateway={fakeWorkspace} pluginRegistry={registry} />);
+    expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
+
+    // Dynamic status bar registration updates App reactively via useSyncExternalStore.
+    act(() => {
+      registry.registerStatusBarItem({ id: "plug-status", label: "Plugin Active" });
+    });
+    expect(await screen.findByRole("button", { name: "Plugin Active" })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Run Echo Plugin/i }));
+    await waitFor(() => {
+      expect(invokePlugin).toHaveBeenCalledWith("echo", "run", "");
+    });
+    expect(await screen.findByText(/hello-from-wasm \(3ms\)/i)).toBeInTheDocument();
   });
 });

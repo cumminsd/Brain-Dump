@@ -1,4 +1,5 @@
 import { ThemeIcon } from "../theme";
+import type { StatusBarItemExtension } from "../plugins";
 
 export interface SyncStatusSummary {
   state: "disabled" | "synced" | "syncing" | "offline" | "conflict" | "error";
@@ -27,6 +28,7 @@ export interface RichStatusBarProps {
   onTriggerSync?: () => void;
   onApplySignedUpdate?: (version: string) => void;
   onOpenTodos?: () => void;
+  pluginItems?: StatusBarItemExtension[];
 }
 
 export function RichStatusBar({
@@ -44,6 +46,7 @@ export function RichStatusBar({
   onTriggerSync,
   onApplySignedUpdate,
   onOpenTodos,
+  pluginItems = [],
 }: RichStatusBarProps) {
   const saveLabel =
     saveState === "saved"
@@ -188,6 +191,31 @@ export function RichStatusBar({
             ⬆ Update v{signedUpdateReady.version} Ready
           </button>
         )}
+
+        {pluginItems.map((item) => (
+          <button
+            key={item.id}
+            type="button"
+            title={item.title ?? item.label}
+            onClick={() => {
+              try {
+                item.onClick?.();
+              } catch (err) {
+                console.error(`[RichStatusBar] status bar item "${item.id}" failed`, err);
+              }
+            }}
+            style={{
+              background: "transparent",
+              color: "#9da5b4",
+              border: "none",
+              padding: "0 4px",
+              fontSize: "11px",
+              cursor: item.onClick ? "pointer" : "default",
+            }}
+          >
+            {item.label}
+          </button>
+        ))}
       </div>
     </footer>
   );

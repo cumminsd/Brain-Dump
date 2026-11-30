@@ -18,6 +18,9 @@ import * as ai$0 from "../ai/models.js";
 import * as events$0 from "../events/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as plugins$0 from "../plugins/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as recorder$0 from "../recorder/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -60,7 +63,7 @@ export function ActiveRecordingPaths(): $CancellablePromise<string[] | null> {
 }
 
 /**
- * Close stops any active recording cleanly on application shutdown.
+ * Close stops any active recording and releases cached plugin compilation caches on shutdown.
  */
 export function Close(): $CancellablePromise<void> {
     return $Call.ByID(1264157604);
@@ -137,10 +140,31 @@ export function GetWorkspaceState(): $CancellablePromise<$models.WorkspaceState>
 }
 
 /**
+ * GrantPluginCapabilities saves user-approved capabilities for a Mind plugin.
+ */
+export function GrantPluginCapabilities(pluginID: string, capabilities: plugins$0.Capability[] | null): $CancellablePromise<void> {
+    return $Call.ByID(877230003, pluginID, capabilities);
+}
+
+/**
+ * InvokePlugin executes an exported function on an enabled WASM plugin.
+ */
+export function InvokePlugin(pluginID: string, fnName: string, payload: string): $CancellablePromise<plugins$0.InvokeResult> {
+    return $Call.ByID(3916862803, pluginID, fnName, payload);
+}
+
+/**
  * ListFiles returns visible files and folders in the active Mind (excluding .braindump/).
  */
 export function ListFiles(): $CancellablePromise<$models.ExplorerFile[] | null> {
     return $Call.ByID(2424094999);
+}
+
+/**
+ * ListPlugins returns all installed Mind plugins and their capability grants.
+ */
+export function ListPlugins(): $CancellablePromise<plugins$0.PluginSummary[] | null> {
+    return $Call.ByID(1539154536);
 }
 
 /**
@@ -239,6 +263,13 @@ export function SetAIProviderFactory(f: $models.AIProviderFactory): $Cancellable
  */
 export function SetCaptureDriver(d: recorder$0.AudioCaptureDriver): $CancellablePromise<void> {
     return $Call.ByID(1465671052, d);
+}
+
+/**
+ * SetPluginEnabled enables or disables a Mind plugin.
+ */
+export function SetPluginEnabled(pluginID: string, enabled: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3975097784, pluginID, enabled);
 }
 
 /**

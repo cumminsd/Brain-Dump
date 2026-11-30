@@ -18,6 +18,7 @@ import (
 	"github.com/darin/braindump/internal/events"
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
+	"github.com/darin/braindump/internal/plugins"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/recorder"
 	"github.com/darin/braindump/internal/refactor"
@@ -87,6 +88,7 @@ type WorkspaceService struct {
 	defaultMindsDir     string
 	logger              *slog.Logger
 	mediaMu             stdsync.Mutex
+	pluginMu            stdsync.Mutex
 	activeRecorder      *recorder.Service
 	activeRecorderMind  string
 	captureDriver       recorder.AudioCaptureDriver
@@ -94,6 +96,7 @@ type WorkspaceService struct {
 	httpClient          ai.HTTPDoer
 	webFetcher          weblinks.PageFetcher
 	transcriberServices map[string]*transcriber.Service
+	pluginServices      map[string]*plugins.Service
 	transcriberFactory  TranscriberFactory
 	aiProviderFactory   AIProviderFactory
 }
@@ -195,6 +198,7 @@ func NewWorkspaceServiceWithMedia(
 		httpClient:          media.HTTPClient,
 		webFetcher:          media.WebFetcher,
 		transcriberServices: make(map[string]*transcriber.Service),
+		pluginServices:      make(map[string]*plugins.Service),
 		transcriberFactory:  media.TranscriberFactory,
 		aiProviderFactory:   media.AIProviderFactory,
 	}, nil

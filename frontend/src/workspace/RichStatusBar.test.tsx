@@ -75,4 +75,23 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     expect(screen.queryByTestId("sync-status-error")).toBeNull();
     expect(screen.queryByTestId("sync-status-offline")).toBeNull();
   });
+
+  it("renders plugin status bar items and handles clicks safely", () => {
+    const onClick = vi.fn();
+    render(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{ state: "synced", label: "Synced" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+        pluginItems={[{ id: "wc", label: "420 words", title: "Word count", onClick }]}
+      />,
+    );
+
+    const btn = screen.getByRole("button", { name: "420 words" });
+    fireEvent.click(btn);
+    expect(onClick).toHaveBeenCalledTimes(1);
+  });
 });

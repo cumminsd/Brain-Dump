@@ -71,6 +71,7 @@ export interface WorkspaceLayoutProps {
   onOpenSyncSettings?: () => void;
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
+  renderPluginsPanel?: () => ReactNode;
   requestOpenUri?: { uri: string; title?: string; seq: number } | null;
   requestRenameTab?: { oldPath: string; newPath: string; seq: number } | null;
   onOpenTabsChange?: (uris: string[]) => void;
@@ -115,6 +116,7 @@ export function WorkspaceLayout({
   onOpenSyncSettings,
   renderRecorderPanel,
   renderAIPanel,
+  renderPluginsPanel,
   requestOpenUri,
   requestRenameTab,
   onOpenTabsChange,
@@ -401,6 +403,7 @@ export function WorkspaceLayout({
             onOpenSyncSettings={onOpenSyncSettings}
             renderRecorderPanel={renderRecorderPanel}
             renderAIPanel={renderAIPanel}
+            renderPluginsPanel={renderPluginsPanel}
           />
         )}
 

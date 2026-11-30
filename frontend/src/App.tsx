@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { MarkdownLiveEditor } from "./editor";
 import {
   AIAssistantPanel,
@@ -28,6 +28,13 @@ import {
   type TodoItem,
 } from "./features";
 import { createThemeIconElement } from "./theme";
+import {
+  PluginRegistry,
+  PluginsPanel,
+  type MindPluginSummary,
+  type PluginCapability,
+  type PluginInvokeResult,
+} from "./plugins";
 import { DocumentViewport, createViewerDeps, detectDocumentKind } from "./viewers";
 import {
   WorkspaceLayout,
@@ -166,12 +173,17 @@ export interface WorkspaceGateway {
     targetNotePath: string,
     webURLs: string[],
   ) => Promise<{ targetNotePath: string; content: string }>;
+  listPlugins?: () => Promise<MindPluginSummary[]>;
+  setPluginEnabled?: (pluginId: string, enabled: boolean) => Promise<void>;
+  grantPluginCapabilities?: (pluginId: string, capabilities: PluginCapability[]) => Promise<void>;
+  invokePlugin?: (pluginId: string, fnName: string, payload: string) => Promise<PluginInvokeResult>;
 }
 
 export interface AppProps {
   gateway: SystemGateway;
   workspaceGateway?: WorkspaceGateway;
   initialPanes?: PaneTabState[];
+  pluginRegistry?: PluginRegistry;
 }
 
 function mapBackendTodoToItem(t: BackendTodo): TodoItem {
@@ -214,7 +226,7 @@ function mapBackendSyncStatus(s: {
   };
 }
 
-export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
+export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }: AppProps) {
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
@@ -255,6 +267,13 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
   });
   const [lastRecordingResult, setLastRecordingResult] = useState<RecorderResult | null>(null);
   const [lastTranscript, setLastTranscript] = useState<RecorderTranscript | null>(null);
+  const [mindPlugins, setMindPlugins] = useState<MindPluginSummary[]>([]);
+
+  const emptyStatusItems = useMemo(() => [], []);
+  const pluginStatusItems = useSyncExternalStore(
+    (cb) => pluginRegistry?.subscribe(cb) ?? (() => {}),
+    () => (pluginRegistry ? pluginRegistry.getStatusBarItems() : emptyStatusItems),
+  );
   const [requestOpenUri, setRequestOpenUri] = useState<{ uri: string; title?: string; seq: number } | null>(null);
   const [requestRenameTab, setRequestRenameTab] = useState<{ oldPath: string; newPath: string; seq: number } | null>(null);
   const [openTabUris, setOpenTabUris] = useState<string[]>([]);
@@ -401,6 +420,22 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
       active = false;
     };
   }, [workspace?.activeMind?.mindId, workspaceGateway]);
+
+  const refreshMindPlugins = useCallback(async () => {
+    if (!workspaceGateway?.listPlugins) {
+      return;
+    }
+    try {
+      const list = await workspaceGateway.listPlugins();
+      setMindPlugins(list ?? []);
+    } catch {
+      setMindPlugins([]);
+    }
+  }, [workspaceGateway]);
+
+  useEffect(() => {
+    void refreshMindPlugins();
+  }, [refreshMindPlugins, workspace?.activeMind?.mindId]);
 
   useEffect(() => {
     if (!workspaceGateway?.getRecordingStatus) {
@@ -1103,10 +1138,34 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
               }
             : undefined
         }
+        renderPluginsPanel={
+          workspaceGateway?.listPlugins &&
+          workspaceGateway?.setPluginEnabled &&
+          workspaceGateway?.grantPluginCapabilities &&
+          workspaceGateway?.invokePlugin
+            ? () => (
+                <PluginsPanel
+                  plugins={mindPlugins}
+                  onToggleEnabled={async (pluginId, enabled) => {
+                    await workspaceGateway.setPluginEnabled!(pluginId, enabled);
+                    await refreshMindPlugins();
+                  }}
+                  onGrantCapabilities={async (pluginId, capabilities) => {
+                    await workspaceGateway.grantPluginCapabilities!(pluginId, capabilities);
+                    await refreshMindPlugins();
+                  }}
+                  onInvokePlugin={(pluginId, fnName, payload) =>
+                    workspaceGateway.invokePlugin!(pluginId, fnName, payload)
+                  }
+                />
+              )
+            : undefined
+        }
         renderTabContent={renderTabContent}
         statusBar={{
           saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,
           walActive: true,
+          pluginItems: pluginStatusItems,
           recordingTimer: recorderStatus.recording
             ? formatDuration(recorderStatus.elapsedSeconds)
             : null,

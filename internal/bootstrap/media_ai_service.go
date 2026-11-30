@@ -72,21 +72,33 @@ func (s *WorkspaceService) SetAIProviderFactory(f AIProviderFactory) {
 	s.aiProviderFactory = f
 }
 
-// Close stops any active recording cleanly on application shutdown.
+// Close stops any active recording and releases cached plugin compilation caches on shutdown.
 func (s *WorkspaceService) Close(ctx context.Context) error {
+	var errs []error
+
 	s.mediaMu.Lock()
 	recSvc := s.activeRecorder
 	s.mediaMu.Unlock()
-	if recSvc == nil || !recSvc.Status().Active {
-		return nil
+	if recSvc != nil && recSvc.Status().Active {
+		res, err := recSvc.StopRecording(ctx)
+		if err != nil {
+			s.logger.Warn("failed stopping active recording on shutdown", "error", err)
+			errs = append(errs, err)
+		} else {
+			s.logger.Info("stopped active recording on shutdown", "audioPath", res.AssetPath, "sizeBytes", res.SizeBytes)
+		}
 	}
-	res, err := recSvc.StopRecording(ctx)
-	if err != nil {
-		s.logger.Warn("failed stopping active recording on shutdown", "err", err)
-		return err
+
+	s.pluginMu.Lock()
+	for mindID, pSvc := range s.pluginServices {
+		if err := pSvc.Close(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("close plugin service %s: %w", mindID, err))
+		}
 	}
-	s.logger.Info("stopped active recording on shutdown", "audioPath", res.AssetPath, "sizeBytes", res.SizeBytes)
-	return nil
+	s.pluginServices = nil
+	s.pluginMu.Unlock()
+
+	return errors.Join(errs...)
 }
 
 // ActiveRecordingPaths implements assets.ActiveRecordingProvider so the orphan pruner

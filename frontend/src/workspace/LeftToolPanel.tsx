@@ -64,6 +64,7 @@ export interface LeftToolPanelProps {
   onOpenSyncSettings?: () => void;
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
+  renderPluginsPanel?: () => ReactNode;
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;
 }
@@ -179,6 +180,7 @@ export function LeftToolPanel({
   onOpenSyncSettings,
   renderRecorderPanel,
   renderAIPanel,
+  renderPluginsPanel,
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
@@ -685,6 +687,7 @@ export function LeftToolPanel({
                   Cloud Sync & E2EE...
                 </button>
               )}
+              {renderPluginsPanel ? renderPluginsPanel() : null}
             </div>
           )}
 

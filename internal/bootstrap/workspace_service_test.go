@@ -18,6 +18,7 @@ import (
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
+	"github.com/darin/braindump/internal/plugins"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/recorder"
 	"github.com/darin/braindump/internal/session"
@@ -699,5 +700,96 @@ func TestWorkspaceService_MediaDefaultsValidationAndShutdown(t *testing.T) {
 	}
 	if len(res.WebSources) != 1 || res.InputTokens != 10 || res.OutputTokens != 5 {
 		t.Fatalf("unexpected AIResearch result: %+v", res)
+	}
+}
+
+func TestWorkspaceService_PluginSandboxLifecycle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	defer c.Close(ctx)
+
+	ws := c.WorkspaceService
+
+	// Fail-fast when no active Mind is open.
+	if _, err := ws.ListPlugins(ctx); err == nil {
+		t.Fatalf("expected ListPlugins to fail when no Mind is open")
+	}
+	if _, err := ws.InvokePlugin(ctx, "echo", "run", ""); err == nil {
+		t.Fatalf("expected InvokePlugin to fail when no Mind is open")
+	}
+
+	if _, err := ws.CreateMind(ctx, "PluginMind"); err != nil {
+		t.Fatal(err)
+	}
+	active := c.MindService.ActiveMind()
+	if active == nil {
+		t.Fatal("expected active Mind")
+	}
+	if _, err := ws.CreateNote(ctx, "notes/search.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/search.md", "# Searchable\n\nwazero plugin test"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Minimal echo WASM module: alloc(i32)->i32(1024), run(ptr,len)->(ptr<<32|len).
+	echoWASM := []byte{
+		0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+		0x01, 0x0c, 0x02, 0x60, 0x01, 0x7f, 0x01, 0x7f, 0x60, 0x02, 0x7f, 0x7f, 0x01, 0x7e,
+		0x03, 0x03, 0x02, 0x00, 0x01,
+		0x05, 0x03, 0x01, 0x00, 0x01,
+		0x07, 0x18, 0x03,
+		0x06, 'm', 'e', 'm', 'o', 'r', 'y', 0x02, 0x00,
+		0x05, 'a', 'l', 'l', 'o', 'c', 0x00, 0x00,
+		0x03, 'r', 'u', 'n', 0x00, 0x01,
+		0x0a, 0x14, 0x02,
+		0x05, 0x00, 0x41, 0x80, 0x08, 0x0b,
+		0x0c, 0x00, 0x20, 0x00, 0xad, 0x42, 0x20, 0x86, 0x20, 0x01, 0xad, 0x84, 0x0b,
+	}
+	if err := active.FS.WriteFileAtomic(ctx, ".braindump/plugins/echo/plugin.json", []byte(`{
+		"id": "echo",
+		"name": "Echo",
+		"version": "1.0.0",
+		"entrypoint": "plugin.wasm",
+		"capabilities": ["mind:read", "search:fts"]
+	}`), ports.WriteScopeSystem); err != nil {
+		t.Fatal(err)
+	}
+	if err := active.FS.WriteFileAtomic(ctx, ".braindump/plugins/echo/plugin.wasm", echoWASM, ports.WriteScopeSystem); err != nil {
+		t.Fatal(err)
+	}
+
+	list, err := ws.ListPlugins(ctx)
+	if err != nil || len(list) != 1 || list[0].Enabled {
+		t.Fatalf("unexpected ListPlugins: %+v err=%v", list, err)
+	}
+	if err := ws.SetPluginEnabled(ctx, "echo", true); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.GrantPluginCapabilities(ctx, "echo", []plugins.Capability{plugins.CapMindRead, plugins.CapSearchFTS}); err != nil {
+		t.Fatal(err)
+	}
+	res, err := ws.InvokePlugin(ctx, "echo", "run", "phase7-ok")
+	if err != nil || res.Output != "phase7-ok" {
+		t.Fatalf("InvokePlugin() = %+v err=%v", res, err)
+	}
+
+	// Switch to a second Mind -> plugin list must be isolated (empty).
+	state2, err := ws.CreateMind(ctx, "EmptyPluginMind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range state2.Minds {
+		if m.Name == "EmptyPluginMind" {
+			if _, err := ws.SwitchMind(ctx, m.MindID); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+	list2, err := ws.ListPlugins(ctx)
+	if err != nil || len(list2) != 0 {
+		t.Fatalf("expected isolated empty plugin list on second Mind, got %+v err=%v", list2, err)
 	}
 }

@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Call, Events } from "@wailsio/runtime";
 import { App, type HealthReport, type SystemGateway, type WorkspaceGateway } from "./App";
+import { PluginRegistry } from "./plugins";
 import "./styles.css";
 
 const WORKSPACE_SVC = "github.com/darin/braindump/internal/bootstrap.WorkspaceService";
@@ -74,6 +75,13 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.AISummarize`, text, extractTodos),
   aiResearch: (prompt, targetNotePath, webURLs) =>
     Call.ByName(`${WORKSPACE_SVC}.AIResearch`, prompt, targetNotePath, webURLs),
+  listPlugins: () => Call.ByName(`${WORKSPACE_SVC}.ListPlugins`),
+  setPluginEnabled: (pluginID, enabled) =>
+    Call.ByName(`${WORKSPACE_SVC}.SetPluginEnabled`, pluginID, enabled),
+  grantPluginCapabilities: (pluginID, capabilities) =>
+    Call.ByName(`${WORKSPACE_SVC}.GrantPluginCapabilities`, pluginID, capabilities),
+  invokePlugin: (pluginID, fnName, payload) =>
+    Call.ByName(`${WORKSPACE_SVC}.InvokePlugin`, pluginID, fnName, payload),
 };
 
 const rootEl = document.getElementById("root");
@@ -81,8 +89,14 @@ if (!rootEl) {
   throw new Error("Fatal UI bootstrap error: #root element missing");
 }
 
+const pluginRegistry = new PluginRegistry();
+
 createRoot(rootEl).render(
   <StrictMode>
-    <App gateway={wailsSystemGateway} workspaceGateway={wailsWorkspaceGateway} />
+    <App
+      gateway={wailsSystemGateway}
+      workspaceGateway={wailsWorkspaceGateway}
+      pluginRegistry={pluginRegistry}
+    />
   </StrictMode>,
 );
