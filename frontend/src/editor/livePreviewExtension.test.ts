@@ -1,6 +1,6 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { highlightExtension } from "./highlightExtension";
 import { livePreviewExtension } from "./livePreviewExtension";
 
@@ -38,11 +38,12 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
     expect(lines[2].querySelector(".cm-bd-italic")?.textContent).toBe("italic");
     expect(lines[2].querySelector(".cm-bd-inline-code")?.textContent).toBe("code");
 
-    // Move cursor onto Line 2 -> raw "# Project Alpha" immediately revealed!
+    // Move cursor onto Line 2 -> raw "# Project Alpha" immediately revealed, while heading styling remains!
     const line2Pos = view.state.doc.line(2).from + 2;
     view.dispatch({ selection: EditorSelection.cursor(line2Pos) });
     const updatedLinesAfterL2 = parent.querySelectorAll(".cm-line");
     expect(updatedLinesAfterL2[1].textContent).toBe("# Project Alpha");
+    expect(updatedLinesAfterL2[1].className).toContain("cm-bd-h1");
     // Line 3 is still inactive
     expect(updatedLinesAfterL2[2].textContent).toBe(
       "Use bold and italic and code with highlight.",
@@ -85,6 +86,89 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
     expect(lines[2].textContent).toBe(
       "# comment with **stars** and =={red}not highlight==",
     );
+    view.destroy();
+  });
+
+  it("renders --- as a horizontal rule widget on inactive lines and reveals --- when active", () => {
+    const parent = document.createElement("div");
+    const doc = ["Top", "---", "## Events"].join("\n");
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    expect(parent.querySelector(".cm-bd-hr")).not.toBeNull();
+
+    const hrPos = view.state.doc.line(2).from;
+    view.dispatch({ selection: EditorSelection.cursor(hrPos) });
+    expect(parent.querySelector(".cm-bd-hr")).toBeNull();
+    expect(parent.querySelectorAll(".cm-line")[1].textContent).toBe("---");
+    view.destroy();
+  });
+
+  it("renders bold+italic, strikethrough, blockquotes, and lists on inactive lines", () => {
+    const parent = document.createElement("div");
+    const doc = [
+      "Active line",
+      "***both*** and ~~struck~~",
+      "> Quoted thought",
+      "- Bullet item",
+      "1. Numbered item",
+    ].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const lines = parent.querySelectorAll(".cm-line");
+    expect(lines[1].textContent).toBe("both and struck");
+    expect(lines[1].querySelector(".cm-bd-bold-italic")?.textContent).toBe("both");
+    expect(lines[1].querySelector(".cm-bd-strike")?.textContent).toBe("struck");
+
+    expect(lines[2].className).toContain("cm-bd-blockquote");
+    expect(lines[2].textContent).toBe("Quoted thought");
+
+    expect(lines[3].querySelector(".cm-bd-bullet")?.textContent).toBe("•");
+    expect(lines[4].querySelector(".cm-bd-list-num")?.textContent).toBe("1.");
+
+    view.destroy();
+  });
+
+  it("renders fenced code blocks inline with language badge and syntax highlighting", () => {
+    const parent = document.createElement("div");
+    const doc = ["Intro", "```go", 'package main', 'func main() { return }', "```"].join("\n");
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const lines = parent.querySelectorAll(".cm-line");
+    expect(lines[1].className).toContain("cm-bd-codeblock-open");
+    expect(lines[1].querySelector(".cm-bd-code-lang")?.textContent).toBe("go");
+    const copyBtn = lines[1].querySelector(".cm-bd-code-copy") as HTMLButtonElement | null;
+    expect(copyBtn).not.toBeNull();
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.assign(navigator, { clipboard: { writeText } });
+    copyBtn!.click();
+    expect(writeText).toHaveBeenCalledWith("package main\nfunc main() { return }");
+    expect(lines[2].className).toContain("cm-bd-codeblock-line");
+    expect(lines[2].querySelector(".cm-bd-token-keyword")?.textContent).toBe("package");
+    expect(lines[3].querySelector(".cm-bd-token-keyword")?.textContent).toBe("func");
+    expect(lines[4].className).toContain("cm-bd-codeblock-close");
+
     view.destroy();
   });
 });

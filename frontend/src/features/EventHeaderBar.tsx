@@ -1,4 +1,5 @@
 import { useState, type FormEvent, type KeyboardEvent } from "react";
+import { ThemeIcon } from "../theme";
 import {
   formatDisplayTimestamp,
   fromDatetimeLocalValue,
@@ -12,7 +13,7 @@ function renderSaveStatusLabel(
 ): { text: string; color: string } | null {
   switch (saveStatus) {
     case "saved":
-      return { text: "✓ Auto-saved", color: "#98c379" };
+      return { text: "Auto-saved", color: "#98c379" };
     case "saving":
       return { text: "Saving...", color: "#e5c07b" };
     case "unsaved":
@@ -32,12 +33,16 @@ export function EventHeaderBar({
   errorMessage,
 }: EventHeaderBarProps) {
   const [isEditing, setIsEditing] = useState(false);
-  const [draftDatetime, setDraftDatetime] = useState(() => toDatetimeLocalValue(createdAt));
+  const initialLocal = toDatetimeLocalValue(createdAt);
+  const [draftDate, setDraftDate] = useState(() => initialLocal.slice(0, 10));
+  const [draftTime, setDraftTime] = useState(() => initialLocal.slice(11, 16) || "00:00");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [rescheduleError, setRescheduleError] = useState<string | null>(null);
 
   const startEditing = () => {
-    setDraftDatetime(toDatetimeLocalValue(createdAt));
+    const localVal = toDatetimeLocalValue(createdAt);
+    setDraftDate(localVal.slice(0, 10));
+    setDraftTime(localVal.slice(11, 16) || "00:00");
     setRescheduleError(null);
     setIsEditing(true);
   };
@@ -49,13 +54,13 @@ export function EventHeaderBar({
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!draftDatetime) {
+    if (!draftDate || !draftTime) {
       return;
     }
     setIsSubmitting(true);
     setRescheduleError(null);
     try {
-      await onRescheduleEvent(eventPath, fromDatetimeLocalValue(draftDatetime));
+      await onRescheduleEvent(eventPath, fromDatetimeLocalValue(`${draftDate}T${draftTime}`));
       setIsEditing(false);
     } catch (err) {
       setRescheduleError(err instanceof Error ? err.message : "Failed to reschedule event");
@@ -79,21 +84,31 @@ export function EventHeaderBar({
         {isEditing ? (
           <form onSubmit={(e) => void handleSubmit(e)} className="bd-feature-controls">
             <input
-              type="datetime-local"
-              aria-label="New event date and time"
+              type="date"
+              aria-label="New event date"
               className="bd-input"
-              value={draftDatetime}
-              onChange={(e) => setDraftDatetime(e.target.value)}
+              value={draftDate}
+              onChange={(e) => setDraftDate(e.target.value)}
               onKeyDown={handleKeyDown}
               disabled={isSubmitting}
               autoFocus
             />
+            <input
+              type="time"
+              step="60"
+              aria-label="New event time"
+              className="bd-input"
+              value={draftTime}
+              onChange={(e) => setDraftTime(e.target.value)}
+              onKeyDown={handleKeyDown}
+              disabled={isSubmitting}
+            />
             <button
               type="submit"
               className="bd-btn bd-btn-primary"
-              disabled={isSubmitting || !draftDatetime}
+              disabled={isSubmitting || !draftDate || !draftTime}
             >
-              Reschedule
+              Rename
             </button>
             <button
               type="button"
@@ -111,7 +126,9 @@ export function EventHeaderBar({
             title="Click to reschedule Event & update all links"
             onClick={startEditing}
           >
-            {formatDisplayTimestamp(createdAt)} ✎
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+              {formatDisplayTimestamp(createdAt)} <ThemeIcon name="edit" size={12} />
+            </span>
           </button>
         )}
 
@@ -123,7 +140,10 @@ export function EventHeaderBar({
       </div>
 
       {statusInfo ? (
-        <span style={{ color: statusInfo.color, fontSize: "11px" }}>{statusInfo.text}</span>
+        <span style={{ color: statusInfo.color, fontSize: "11px", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          {saveStatus === "saved" ? <ThemeIcon name="check" size={12} /> : null}
+          {statusInfo.text}
+        </span>
       ) : null}
     </div>
   );

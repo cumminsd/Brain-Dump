@@ -1,4 +1,5 @@
 import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { ThemeIcon } from "../theme";
 import { createDockview, themeAbyss, type DockviewApi } from "dockview";
 import "dockview/dist/styles/dockview.css";
 import {
@@ -13,6 +14,7 @@ import {
   LeftToolPanel,
   clampDrawerWidth,
   type ExplorerItem,
+  type LeftPanelSearchHit,
   type LeftToolPanelState,
 } from "./LeftToolPanel";
 import {
@@ -60,7 +62,18 @@ export interface WorkspaceLayoutProps {
   gateway?: WorkspaceSessionGateway;
   onOpenBacklinkLocation?: (uri: string, lineNumber: number) => void;
   onRestoreHistorySnapshot?: (uri: string, snapshotId: string) => void;
-  renderTabContent?: (tab: WorkspaceTab) => ReactNode;
+  onCreateNote?: (relPath: string) => void | Promise<void>;
+  onOpenQuickCapture?: () => void;
+  onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
+  showLineNumbers?: boolean;
+  onToggleLineNumbers?: (show: boolean) => void;
+  requestOpenUri?: { uri: string; title?: string; seq: number } | null;
+  requestRenameTab?: { oldPath: string; newPath: string; seq: number } | null;
+  onOpenTabsChange?: (uris: string[]) => void;
+  renderTabContent?: (
+    tab: WorkspaceTab,
+    helpers?: { openUri: (uri: string, title?: string) => void },
+  ) => ReactNode;
 }
 
 function buildInitialToolPanel(partial?: Partial<LeftToolPanelState>): LeftToolPanelState {
@@ -89,6 +102,14 @@ export function WorkspaceLayout({
   gateway,
   onOpenBacklinkLocation,
   onRestoreHistorySnapshot,
+  onCreateNote,
+  onOpenQuickCapture,
+  onSearch,
+  showLineNumbers,
+  onToggleLineNumbers,
+  requestOpenUri,
+  requestRenameTab,
+  onOpenTabsChange,
   renderTabContent,
 }: WorkspaceLayoutProps) {
   const [tabState, dispatch] = useReducer(
@@ -107,6 +128,38 @@ export function WorkspaceLayout({
 
   const dockviewHostRef = useRef<HTMLDivElement | null>(null);
   const dockviewApiRef = useRef<DockviewApi | null>(null);
+
+  useEffect(() => {
+    if (requestOpenUri) {
+      dispatch({
+        type: "OPEN_OR_FOCUS_URI",
+        payload: { uri: requestOpenUri.uri, title: requestOpenUri.title },
+      });
+    }
+  }, [requestOpenUri]);
+
+  useEffect(() => {
+    if (requestRenameTab) {
+      dispatch({
+        type: "APPLY_FILE_MOVE",
+        oldPath: requestRenameTab.oldPath,
+        newPath: requestRenameTab.newPath,
+      });
+    }
+  }, [requestRenameTab]);
+
+  useEffect(() => {
+    if (!onOpenTabsChange) return;
+    const uris: string[] = [];
+    for (const pane of Object.values(tabState.panes)) {
+      for (const t of pane.tabs) {
+        if (!uris.includes(t.uri)) {
+          uris.push(t.uri);
+        }
+      }
+    }
+    onOpenTabsChange(uris);
+  }, [onOpenTabsChange, tabState.panes]);
 
   // Mount Dockview grid engine and dispose cleanly on unmount.
   useEffect(() => {
@@ -331,6 +384,11 @@ export function WorkspaceLayout({
             onOpenUri={(uri, title) =>
               dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } })
             }
+            onCreateNote={onCreateNote}
+            onOpenQuickCapture={onOpenQuickCapture}
+            onSearch={onSearch}
+            showLineNumbers={showLineNumbers}
+            onToggleLineNumbers={onToggleLineNumbers}
           />
         )}
 
@@ -544,7 +602,7 @@ export function WorkspaceLayout({
                           cursor: "pointer",
                         }}
                       >
-                        🕒
+                        <ThemeIcon name="history" size={13} />
                       </button>
 
                       <button
@@ -570,7 +628,10 @@ export function WorkspaceLayout({
                   <div style={{ flex: 1, padding: "16px", overflowY: "auto" }}>
                     {paneActiveTab ? (
                       renderTabContent ? (
-                        renderTabContent(paneActiveTab)
+                        renderTabContent(paneActiveTab, {
+                          openUri: (uri, title) =>
+                            dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } }),
+                        })
                       ) : (
                         <div data-testid={`active-editor-${paneActiveTab.uri}`}>
                           <h2 style={{ fontSize: "16px", color: "#e5c07b", marginBottom: "6px" }}>

@@ -1,4 +1,5 @@
-import { useEffect, useRef, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { ThemeIcon, type AppIconName } from "../theme";
 
 export type ActivityToolId =
   | "explorer"
@@ -36,6 +37,14 @@ export interface ExplorerItem {
   name: string;
   isDir?: boolean;
   isProtectedEvents?: boolean;
+  aliases?: string[];
+}
+
+export interface LeftPanelSearchHit {
+  path: string;
+  title: string;
+  lineNumber: number;
+  snippet: string;
 }
 
 export interface LeftToolPanelProps {
@@ -46,8 +55,71 @@ export interface LeftToolPanelProps {
   isRecording?: boolean;
   onChange: (next: LeftToolPanelState) => void;
   onOpenUri?: (uri: string, title?: string) => void;
+  onCreateNote?: (relPath: string) => void | Promise<void>;
+  onOpenQuickCapture?: () => void;
+  onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
+  showLineNumbers?: boolean;
+  onToggleLineNumbers?: (show: boolean) => void;
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;
+}
+
+interface TreeRow {
+  item: ExplorerItem;
+  depth: number;
+}
+
+function buildVisibleExplorerTree(files: ExplorerItem[], expandedFolders: string[]): TreeRow[] {
+  const byPath = new Map<string, ExplorerItem>();
+  for (const item of files) {
+    const clean = item.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!clean) continue;
+    byPath.set(clean, { ...item, path: clean });
+    // Synthesize any missing parent folders so nested files always attach to a folder node.
+    const parts = clean.split("/");
+    for (let i = 1; i < parts.length; i += 1) {
+      const parentPath = parts.slice(0, i).join("/");
+      if (!byPath.has(parentPath)) {
+        byPath.set(parentPath, {
+          path: parentPath,
+          name: parts[i - 1],
+          isDir: true,
+        });
+      }
+    }
+  }
+
+  const childrenByParent = new Map<string, ExplorerItem[]>();
+  for (const item of byPath.values()) {
+    const idx = item.path.lastIndexOf("/");
+    const parent = idx === -1 ? "" : item.path.slice(0, idx);
+    const list = childrenByParent.get(parent) ?? [];
+    list.push(item);
+    childrenByParent.set(parent, list);
+  }
+
+  for (const list of childrenByParent.values()) {
+    list.sort((a, b) => {
+      const aDir = Boolean(a.isDir);
+      const bDir = Boolean(b.isDir);
+      if (aDir !== bDir) return aDir ? -1 : 1;
+      return a.name.localeCompare(b.name);
+    });
+  }
+
+  const rows: TreeRow[] = [];
+  const expandedSet = new Set(expandedFolders);
+  const visit = (parent: string, depth: number) => {
+    const list = childrenByParent.get(parent) ?? [];
+    for (const item of list) {
+      rows.push({ item, depth });
+      if (item.isDir && expandedSet.has(item.path)) {
+        visit(item.path, depth + 1);
+      }
+    }
+  };
+  visit("", 0);
+  return rows;
 }
 
 /** Today's date in the user's local timezone as `YYYY-MM-DD`. */
@@ -59,18 +131,18 @@ function localIsoDate(now: Date): string {
 interface ToolDefinition {
   id: ActivityToolId;
   label: string;
-  icon: string;
+  icon: AppIconName;
 }
 
 const ACTIVITY_TOOLS: readonly ToolDefinition[] = [
-  { id: "explorer", label: "Explorer", icon: "📁" },
-  { id: "calendar", label: "Calendar", icon: "📅" },
-  { id: "todos", label: "Todos", icon: "☑️" },
-  { id: "search", label: "Search", icon: "🔍" },
-  { id: "history", label: "History", icon: "🕒" },
-  { id: "recorder", label: "Recorder", icon: "🎙️" },
-  { id: "ai", label: "AI", icon: "✨" },
-  { id: "settings", label: "Settings", icon: "⚙️" },
+  { id: "explorer", label: "Explorer", icon: "explorer" },
+  { id: "calendar", label: "Calendar", icon: "calendar" },
+  { id: "todos", label: "Todos", icon: "todos" },
+  { id: "search", label: "Search", icon: "search" },
+  { id: "history", label: "History", icon: "history" },
+  { id: "recorder", label: "Recorder", icon: "recorder" },
+  { id: "ai", label: "AI", icon: "ai" },
+  { id: "settings", label: "Settings", icon: "settings" },
 ];
 
 export function clampDrawerWidth(width: number): number {
@@ -94,9 +166,47 @@ export function LeftToolPanel({
   isRecording = false,
   onChange,
   onOpenUri,
+  onCreateNote,
+  onOpenQuickCapture,
+  onSearch,
+  showLineNumbers = false,
+  onToggleLineNumbers,
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
+  const [creatingNote, setCreatingNote] = useState(false);
+  const [newNotePath, setNewNotePath] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchHits, setSearchHits] = useState<LeftPanelSearchHit[]>([]);
+
+  const handleCreateNoteSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newNotePath.trim();
+    if (!trimmed || !onCreateNote) {
+      return;
+    }
+    const clean = trimmed.replace(/\\/g, "/").replace(/^\/+/, "");
+    const parts = clean.split("/");
+    if (parts.length > 1) {
+      const nextExpanded = new Set(state.expandedFolders);
+      for (let i = 1; i < parts.length; i += 1) {
+        nextExpanded.add(parts.slice(0, i).join("/"));
+      }
+      onChange({ ...state, expandedFolders: Array.from(nextExpanded) });
+    }
+    await onCreateNote(trimmed);
+    setNewNotePath("");
+    setCreatingNote(false);
+  };
+
+  const handleSearchSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!onSearch) {
+      return;
+    }
+    const hits = await onSearch(searchQuery);
+    setSearchHits(hits);
+  };
 
   const handleToolClick = (toolId: ActivityToolId) => {
     if (state.activeTool === toolId) {
@@ -197,7 +307,9 @@ export function LeftToolPanel({
                 fontSize: "16px",
               }}
             >
-              <span>{tool.icon}</span>
+              <span>
+                <ThemeIcon name={tool.icon} size={17} />
+              </span>
             </button>
           );
         })}
@@ -237,16 +349,115 @@ export function LeftToolPanel({
           </div>
 
           {state.activeTool === "explorer" && (
-            <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-              {files.map((item) => {
-                if (item.isProtectedEvents) {
-                  return (
-                    <li
-                      key={item.path}
-                      title="Protected Lockbox Directory"
-                      style={{ padding: "4px 6px", color: "#7f848e" }}
+            <div>
+              {(onCreateNote || onOpenQuickCapture) && (
+                <div style={{ display: "flex", gap: "6px", marginBottom: "8px", flexWrap: "wrap" }}>
+                  {onCreateNote && (
+                    <button
+                      type="button"
+                      onClick={() => setCreatingNote((prev) => !prev)}
+                      style={{
+                        background: "#2c313c",
+                        color: "#dcdfe4",
+                        border: "1px solid #3e4451",
+                        padding: "4px 8px",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                      }}
                     >
-                      🔒 {item.name}
+                      + New Note
+                    </button>
+                  )}
+                  {onOpenQuickCapture && (
+                    <button
+                      type="button"
+                      onClick={onOpenQuickCapture}
+                      style={{
+                        background: "#2c313c",
+                        color: "#61afef",
+                        border: "1px solid #3e4451",
+                        padding: "4px 8px",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                      }}
+                    >
+                      <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                        <ThemeIcon name="calendar" size={12} /> New Event
+                      </span>
+                    </button>
+                  )}
+                </div>
+              )}
+              {creatingNote && (
+                <form
+                  onSubmit={handleCreateNoteSubmit}
+                  style={{ display: "flex", gap: "4px", marginBottom: "8px" }}
+                >
+                  <input
+                    aria-label="Note path"
+                    type="text"
+                    placeholder="notes/idea.md"
+                    value={newNotePath}
+                    onChange={(e) => setNewNotePath(e.target.value)}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      background: "#181a1f",
+                      color: "#dcdfe4",
+                      border: "1px solid #3e4451",
+                      borderRadius: "4px",
+                      padding: "4px 6px",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    style={{
+                      background: "#61afef",
+                      color: "#181a1f",
+                      border: "none",
+                      borderRadius: "4px",
+                      padding: "4px 8px",
+                      fontWeight: 600,
+                      cursor: "pointer",
+                      fontSize: "11px",
+                    }}
+                  >
+                    Create
+                  </button>
+                </form>
+              )}
+              <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+              {buildVisibleExplorerTree(files, state.expandedFolders).map(({ item, depth }) => {
+                const indentPx = 6 + depth * 14;
+                if (item.isProtectedEvents) {
+                  const isOpen = state.expandedFolders.includes(item.path);
+                  return (
+                    <li key={item.path} title="Protected Lockbox Directory">
+                      <button
+                        type="button"
+                        onClick={() => toggleFolder(item.path)}
+                        style={{
+                          width: "100%",
+                          textAlign: "left",
+                          background: "transparent",
+                          border: "none",
+                          color: "#7f848e",
+                          padding: `4px 6px 4px ${indentPx}px`,
+                          cursor: "pointer",
+                        }}
+                      >
+                        <span
+                          aria-hidden="true"
+                          style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginRight: "5px" }}
+                        >
+                          <ThemeIcon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
+                          <ThemeIcon name="folderLocked" size={13} />
+                        </span>
+                        <span>{item.name}</span>
+                      </button>
                     </li>
                   );
                 }
@@ -263,12 +474,18 @@ export function LeftToolPanel({
                           background: "transparent",
                           border: "none",
                           color: "#abb2bf",
-                          padding: "4px 6px",
+                          padding: `4px 6px 4px ${indentPx}px`,
                           cursor: "pointer",
                         }}
                       >
-                        {isOpen ? "▾ 📂 " : "▸ 📂 "}
-                        {item.name}
+                        <span
+                          aria-hidden="true"
+                          style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginRight: "5px" }}
+                        >
+                          <ThemeIcon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
+                          <ThemeIcon name={isOpen ? "folderOpen" : "folderClosed"} size={13} />
+                        </span>
+                        <span>{item.name}</span>
                       </button>
                     </li>
                   );
@@ -284,18 +501,24 @@ export function LeftToolPanel({
                         background: "transparent",
                         border: "none",
                         color: "#dcdfe4",
-                        padding: "4px 8px",
+                        padding: `4px 8px 4px ${indentPx}px`,
                         borderRadius: "4px",
                         cursor: "pointer",
                       }}
                     >
-                      <span aria-hidden="true">📄 </span>
+                      <span
+                        aria-hidden="true"
+                        style={{ display: "inline-flex", alignItems: "center", marginRight: "6px" }}
+                      >
+                        <ThemeIcon name="fileNote" size={13} />
+                      </span>
                       <span>{item.name}</span>
                     </button>
                   </li>
                 );
               })}
-            </ul>
+              </ul>
+            </div>
           )}
 
           {state.activeTool === "calendar" && (
@@ -321,11 +544,115 @@ export function LeftToolPanel({
             </div>
           )}
 
-          {state.activeTool !== "explorer" && state.activeTool !== "calendar" && (
-            <div style={{ color: "#9da5b4" }}>
-              Active tool: <strong>{state.activeTool}</strong>
+          {state.activeTool === "todos" && (
+            <div>
+              <button
+                type="button"
+                onClick={() => onOpenUri?.("todos://board", "Todo Board")}
+                style={{
+                  background: "#2c313c",
+                  color: "#61afef",
+                  border: "none",
+                  padding: "6px 10px",
+                  borderRadius: "4px",
+                  cursor: "pointer",
+                }}
+              >
+                Open Todo Board
+              </button>
             </div>
           )}
+
+          {state.activeTool === "search" && (
+            <div>
+              <form onSubmit={handleSearchSubmit} style={{ display: "flex", gap: "4px", marginBottom: "8px" }}>
+                <input
+                  aria-label="Search notes"
+                  type="text"
+                  placeholder="Search notes..."
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    background: "#181a1f",
+                    color: "#dcdfe4",
+                    border: "1px solid #3e4451",
+                    borderRadius: "4px",
+                    padding: "4px 6px",
+                    fontSize: "12px",
+                  }}
+                />
+                <button
+                  type="submit"
+                  style={{
+                    background: "#2c313c",
+                    color: "#dcdfe4",
+                    border: "1px solid #3e4451",
+                    borderRadius: "4px",
+                    padding: "4px 8px",
+                    cursor: "pointer",
+                    fontSize: "11px",
+                  }}
+                >
+                  Go
+                </button>
+              </form>
+              <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                {searchHits.map((hit) => (
+                  <li key={`${hit.path}:${hit.lineNumber}`} style={{ marginBottom: "4px" }}>
+                    <button
+                      type="button"
+                      onClick={() => onOpenUri?.(hit.path, hit.title)}
+                      style={{
+                        width: "100%",
+                        textAlign: "left",
+                        background: "transparent",
+                        border: "none",
+                        color: "#dcdfe4",
+                        padding: "4px 6px",
+                        cursor: "pointer",
+                      }}
+                    >
+                      <div style={{ fontWeight: 600 }}>{hit.path}</div>
+                      <div style={{ fontSize: "11px", color: "#7f848e" }}>{hit.snippet}</div>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+
+          {state.activeTool === "settings" && (
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px", color: "#dcdfe4" }}>
+              <label
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "8px",
+                  cursor: "pointer",
+                  fontSize: "12px",
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={showLineNumbers}
+                  onChange={(e) => onToggleLineNumbers?.(e.target.checked)}
+                />
+                <span>Show editor line numbers</span>
+              </label>
+            </div>
+          )}
+
+          {state.activeTool !== "explorer" &&
+            state.activeTool !== "calendar" &&
+            state.activeTool !== "todos" &&
+            state.activeTool !== "search" &&
+            state.activeTool !== "settings" && (
+              <div style={{ color: "#9da5b4" }}>
+                Active tool: <strong>{state.activeTool}</strong>
+              </div>
+            )}
 
           <div
             role="separator"

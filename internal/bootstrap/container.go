@@ -125,6 +125,7 @@ type Container struct {
 	MindFSFactory     ports.MindFSFactory
 	WebPageFetcher    weblinks.PageFetcher
 	SystemService     *SystemService
+	WorkspaceService  *WorkspaceService
 	MindService       *mind.Service
 	EventService      *events.Service
 	RefactorService   *refactor.Service
@@ -220,6 +221,11 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		return nil, fmt.Errorf("wire EventService: %w", err)
 	}
 
+	workspaceSvc, err := NewWorkspaceService(mindSvc, eventSvc, refactorSvc, deps.Clock, deps.EventBus, cfg.DefaultMindsDir, logger)
+	if err != nil {
+		return nil, fmt.Errorf("wire WorkspaceService: %w", err)
+	}
+
 	return &Container{
 		Config:            cfg,
 		Logger:            logger,
@@ -230,6 +236,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		MindFSFactory:     deps.MindFSFactory,
 		WebPageFetcher:    deps.WebPageFetcher,
 		SystemService:     NewSystemService(deps.Clock, deps.MindRegistry, deps.GlobalSessionStore),
+		WorkspaceService:  workspaceSvc,
 		MindService:       mindSvc,
 		EventService:      eventSvc,
 		RefactorService:   refactorSvc,

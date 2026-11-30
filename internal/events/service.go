@@ -24,19 +24,19 @@ func (s *Service) nextShortID() string {
 }
 
 func (s *Service) allocateEventPath(ctx context.Context, mindFS ports.MindFS, occurredAt time.Time, shortID string) (string, error) {
-	base := "events/" + occurredAt.Format("2006-01-02T15-04-05") + ".md"
+	base := "events/" + occurredAt.Format("2006-01-02T15-04") + ".md"
 	if _, err := mindFS.ReadFile(ctx, base); errors.Is(err, ports.ErrFileNotFound) {
 		return base, nil
 	} else if err != nil {
 		return "", err
 	}
-	// Exact same-second collision: append -<short-id>.
+	// Exact same-minute collision: append -<short-id>.
 	for attempt := 0; attempt < 16; attempt++ {
 		suffix := shortID
 		if attempt > 0 {
 			suffix = fmt.Sprintf("%s%d", shortID, attempt)
 		}
-		cand := fmt.Sprintf("events/%s-%s.md", occurredAt.Format("2006-01-02T15-04-05"), suffix)
+		cand := fmt.Sprintf("events/%s-%s.md", occurredAt.Format("2006-01-02T15-04"), suffix)
 		if _, err := mindFS.ReadFile(ctx, cand); errors.Is(err, ports.ErrFileNotFound) {
 			return cand, nil
 		} else if err != nil {
@@ -143,14 +143,18 @@ func (s *Service) QuickCaptureEvent(ctx context.Context, mindFS ports.MindFS, te
 	if mindFS == nil {
 		return EventRecord{}, ErrNilMindFS
 	}
-	trimmed := strings.TrimSpace(text)
+	trimmed := strings.TrimSpace(strings.ReplaceAll(text, "\r\n", "\n"))
 	if trimmed == "" {
 		return EventRecord{}, ErrEmptyQuickCapture
 	}
 	title := deriveQuickCaptureTitle(trimmed)
+	body := ""
+	if idx := strings.IndexByte(trimmed, '\n'); idx >= 0 {
+		body = strings.TrimSpace(trimmed[idx+1:])
+	}
 	return s.CreateEvent(ctx, mindFS, CreateEventRequest{
 		Title: title,
-		Body:  trimmed,
+		Body:  body,
 		Links: linkedNotes,
 	})
 }
@@ -257,18 +261,11 @@ func (s *Service) RescheduleEvent(ctx context.Context, mindFS ports.MindFS, oldE
 		oldDate = oldStem[:10]
 	}
 
-	newBase := "events/" + newOccurredAt.Format("2006-01-02T15-04-05") + ".md"
+	newBase := "events/" + newOccurredAt.Format("2006-01-02T15-04") + ".md"
 	newClean := newBase
 	if newBase != oldClean {
 		if _, err := mindFS.ReadFile(ctx, newBase); err == nil {
-			suffix := strings.TrimPrefix(parsed.ID, "evt_")
-			if suffix == "" {
-				suffix = s.nextShortID()
-			}
-			newClean, err = s.allocateEventPath(ctx, mindFS, newOccurredAt, suffix)
-			if err != nil {
-				return RescheduleResult{}, err
-			}
+			return RescheduleResult{}, fmt.Errorf("%w (%s)", ErrEventTimestampConflict, newBase)
 		} else if !errors.Is(err, ports.ErrFileNotFound) {
 			return RescheduleResult{}, err
 		}
@@ -389,28 +386,18 @@ func (s *Service) renameOwnedAudio(ctx context.Context, mindFS ports.MindFS, ent
 	return oldAudio, newAudio, nil
 }
 
-func updateEventFrontmatter(raw string, newOccurredAt time.Time, oldAudio, newAudio string) string {
+func updateEventFrontmatter(raw string, _ time.Time, oldAudio, newAudio string) string {
 	fmLines, body, hasFM := splitFrontmatter(raw)
-	newCreatedLine := "created_at: " + newOccurredAt.Format(time.RFC3339)
-
 	if !hasFM {
-		return "---\ntype: event\n" + newCreatedLine + "\n---\n\n" + strings.TrimLeft(body, "\n")
+		return raw
 	}
-
-	replacedCreated := false
 	for i, line := range fmLines {
 		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, "created_at:") {
-			fmLines[i] = newCreatedLine
-			replacedCreated = true
-		} else if newAudio != "" && strings.HasPrefix(trimmed, "audio:") {
+		if newAudio != "" && strings.HasPrefix(trimmed, "audio:") {
 			fmLines[i] = "audio: \"[[" + newAudio + "]]\""
 		} else if oldAudio != "" && newAudio != "" && strings.Contains(line, oldAudio) {
 			fmLines[i] = strings.ReplaceAll(line, oldAudio, newAudio)
 		}
-	}
-	if !replacedCreated {
-		fmLines = append(fmLines, newCreatedLine)
 	}
 	return "---\n" + strings.Join(fmLines, "\n") + "\n---\n" + body
 }

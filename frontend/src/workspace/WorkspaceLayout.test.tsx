@@ -41,7 +41,9 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       />,
     );
 
-    // Open two files from Explorer -> both tabs remain open (strict new-tab rule)
+    // Expand folders and open two files from Explorer -> both tabs remain open (strict new-tab rule)
+    fireEvent.click(screen.getByRole("button", { name: /Projects/i }));
+    fireEvent.click(screen.getByRole("button", { name: /People/i }));
     fireEvent.click(screen.getByText("Project-Alpha.md"));
     fireEvent.click(screen.getByText("Sara.md"));
 

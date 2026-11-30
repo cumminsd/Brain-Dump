@@ -15,7 +15,7 @@ describe("QuickCaptureModal", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
-  it("toggles between Quick Event and Quick Todo modes and submits payload", async () => {
+  it("submits New Event with autocompleted note links and does not render all notes upfront", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
 
@@ -24,44 +24,57 @@ describe("QuickCaptureModal", () => {
         isOpen
         onClose={onClose}
         onSubmit={onSubmit}
-        availableNotes={["Projects/Project-Alpha", "People/Sarah-Chen"]}
-        availableCategories={["Security", "Engineering", "Legal"]}
+        availableNotes={["Projects/Project-Alpha", "People/Sarah-Chen", "People/Jarad Duersch"]}
       />,
     );
 
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: /New Event/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Quick Todo/i })).not.toBeInTheDocument();
+    // Should NOT render all notes as buttons upfront
+    expect(screen.queryByText(/Project-Alpha/)).not.toBeInTheDocument();
 
-    // Switch to Quick Todo mode
-    fireEvent.click(screen.getByRole("button", { name: /Quick Todo/i }));
+    const input = screen.getByLabelText(/Event subject/i);
+    fireEvent.change(input, { target: { value: "Security review" } });
 
-    const input = screen.getByLabelText(/Capture text/i);
-    fireEvent.change(input, { target: { value: "Review E2EE key rotation" } });
+    // Type in the Link note autocomplete input
+    const linkInput = screen.getByLabelText(/Link note/i);
+    fireEvent.change(linkInput, { target: { value: "Alpha" } });
 
-    // Select a note link
-    fireEvent.click(screen.getByRole("button", { name: /\[\[Projects\/Project-Alpha\]\]/i }));
+    const suggestion = await screen.findByRole("option", { name: /Projects\/Project-Alpha/i });
+    fireEvent.click(suggestion);
 
-    // Select a category
-    fireEvent.change(screen.getByLabelText(/Category/i), { target: { value: "Security" } });
+    // Selected chip appears
+    expect(screen.getByText(/\[\[Projects\/Project-Alpha\]\]/)).toBeInTheDocument();
 
-    // Set due date
-    fireEvent.change(screen.getByLabelText(/Due date/i), { target: { value: "2026-12-05" } });
+    // Test ArrowDown navigation in Link note autocomplete
+    fireEvent.change(linkInput, { target: { value: "People/" } });
+    const sarahBtn = await screen.findByRole("option", { name: /People\/Sarah-Chen/i });
+    const jaradBtn = screen.getByRole("option", { name: /People\/Jarad Duersch/i });
+    expect(sarahBtn).toHaveAttribute("aria-selected", "true");
+    expect(jaradBtn).toHaveAttribute("aria-selected", "false");
 
-    // Submit with Cmd+Enter
+    fireEvent.keyDown(linkInput, { key: "ArrowDown" });
+    expect(sarahBtn).toHaveAttribute("aria-selected", "false");
+    expect(jaradBtn).toHaveAttribute("aria-selected", "true");
+
+    fireEvent.keyDown(linkInput, { key: "Enter" });
+    expect(screen.getByText(/\[\[People\/Jarad Duersch\]\]/)).toBeInTheDocument();
+
     fireEvent.keyDown(input, { key: "Enter", metaKey: true });
 
     await waitFor(() => {
       expect(onSubmit).toHaveBeenCalledWith({
-        mode: "todo",
-        text: "Review E2EE key rotation",
-        linkedNotes: ["Projects/Project-Alpha"],
-        category: "Security",
-        due: "2026-12-05",
+        mode: "event",
+        text: "Security review",
+        linkedNotes: ["Projects/Project-Alpha", "People/Jarad Duersch"],
+        category: undefined,
+        due: undefined,
       });
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
 
-  it("submits Quick Event on Enter and closes on Escape", async () => {
+  it("submits New Event on Enter and closes on Escape", async () => {
     const onSubmit = vi.fn().mockResolvedValue(undefined);
     const onClose = vi.fn();
 
@@ -73,7 +86,7 @@ describe("QuickCaptureModal", () => {
       />,
     );
 
-    const input = screen.getByLabelText(/Capture text/i);
+    const input = screen.getByLabelText(/Event subject/i);
     fireEvent.change(input, { target: { value: "Impromptu sync with Sarah" } });
     fireEvent.keyDown(input, { key: "Enter" });
 
@@ -102,13 +115,13 @@ describe("QuickCaptureModal", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /^Capture$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Create Event$/i }));
     expect(onSubmit).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText(/Capture text/i), {
+    fireEvent.change(screen.getByLabelText(/Event subject/i), {
       target: { value: "Valid capture" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /^Capture$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Create Event$/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/Mind is read-only/i);
   });

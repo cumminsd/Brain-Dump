@@ -591,6 +591,20 @@ func (c *WindowCoordinator) emitError(operation string, err error) {
 
 func windowURL(windowID string) string { return fmt.Sprintf("/?windowId=%s", windowID) }
 
+// UpdateWindowGeometry records live window bounds/state and schedules session persistence.
+func (c *WindowCoordinator) UpdateWindowGeometry(ctx context.Context, geom WindowGeometry) error {
+	if geom.WindowID == "" {
+		return fmt.Errorf("windowId is required")
+	}
+	if geom.Width <= 0 || geom.Height <= 0 {
+		return nil
+	}
+	c.mu.Lock()
+	c.upsertWindowGeometryLocked(geom)
+	c.mu.Unlock()
+	return c.persist(ctx)
+}
+
 func (c *WindowCoordinator) upsertWindowGeometryLocked(geom WindowGeometry) {
 	for i, existing := range c.global.Windows {
 		if existing.WindowID == geom.WindowID {

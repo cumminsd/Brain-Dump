@@ -1,6 +1,7 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
-import { Annotation, EditorState } from "@codemirror/state";
-import { EditorView, keymap } from "@codemirror/view";
+import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import { Annotation, Compartment, EditorState, StateField } from "@codemirror/state";
+import { Decoration, type DecorationSet, drawSelection, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import {
   clipboardHandlerExtension,
@@ -45,9 +46,78 @@ export interface MarkdownLiveEditorProps {
   fileImportMode?: AssetImportMode;
   resolveUrlTitle?: (url: string) => Promise<string | null | undefined>;
   onClipboardError?: (error: unknown) => void;
+  showLineNumbers?: boolean;
+  availableWikiTargets?: Array<string | { path: string; aliases?: string[] }>;
 }
 
+const editorDarkTheme = EditorView.theme(
+  {
+    "&": {
+      color: "#dcdfe4",
+      backgroundColor: "transparent",
+    },
+    ".cm-content": {
+      caretColor: "#61afef",
+    },
+    ".cm-cursor, .cm-dropCursor": {
+      borderLeftColor: "#61afef",
+      borderLeftWidth: "2px",
+    },
+    "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, &.cm-focused .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+      backgroundColor: "rgba(97, 175, 239, 0.35)",
+    },
+    ".cm-gutters": {
+      backgroundColor: "#181a1f",
+      color: "#5c6370",
+      borderRight: "1px solid #282c34",
+    },
+    ".cm-activeLineGutter": {
+      backgroundColor: "#21252b",
+      color: "#abb2bf",
+    },
+    ".cm-tooltip.cm-tooltip-autocomplete": {
+      backgroundColor: "#21252b",
+      border: "1px solid #3e4451",
+      color: "#dcdfe4",
+    },
+    ".cm-tooltip-autocomplete ul li[aria-selected]": {
+      backgroundColor: "rgba(97, 175, 239, 0.3)",
+      color: "#ffffff",
+    },
+  },
+  { dark: true },
+);
+
 const externalValue = Annotation.define<boolean>();
+
+function findFrontmatterEndOffset(state: EditorState): number {
+  if (state.doc.length < 7) return 0;
+  const head = state.doc.sliceString(0, Math.min(state.doc.length, 4096));
+  const match = head.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/);
+  if (!match) return 0;
+  // End before the trailing newline so the following heading/content line keeps its own .cm-line!
+  let end = match[0].length;
+  if (end > 0 && head[end - 1] === "\n") {
+    end -= 1;
+    if (end > 0 && head[end - 1] === "\r") {
+      end -= 1;
+    }
+  }
+  return end;
+}
+
+const hiddenFrontmatterField = StateField.define<DecorationSet>({
+  create(state) {
+    const end = findFrontmatterEndOffset(state);
+    return end > 0 ? Decoration.set([Decoration.replace({ block: true }).range(0, end)]) : Decoration.none;
+  },
+  update(deco, tr) {
+    if (!tr.docChanged) return deco;
+    const end = findFrontmatterEndOffset(tr.state);
+    return end > 0 ? Decoration.set([Decoration.replace({ block: true }).range(0, end)]) : Decoration.none;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 interface SelectionInfo {
   hasSelection: boolean;
@@ -68,9 +138,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
   function MarkdownLiveEditor(props, ref) {
     const containerRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
+    const lineNumbersCompartmentRef = useRef(new Compartment());
+    const frontmatterCompartmentRef = useRef(new Compartment());
     const propsRef = useRef(props);
     // Last text the editor itself reported; lets the value effect skip re-serializing on echo.
     const lastEmittedRef = useRef<string | null>(null);
+    const [showProperties, setShowProperties] = useState(false);
     const [selection, setSelection] = useState<SelectionInfo>({
       hasSelection: false,
       activeColor: null,
@@ -93,7 +166,11 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           extensions: [
             history(),
             keymap.of([...defaultKeymap, ...historyKeymap]),
+            drawSelection(),
             EditorView.lineWrapping,
+            editorDarkTheme,
+            lineNumbersCompartmentRef.current.of(initial.showLineNumbers ? lineNumbers() : []),
+            frontmatterCompartmentRef.current.of(hiddenFrontmatterField),
             highlightExtension(),
             livePreviewExtension(),
             wikiLinkExtension({
@@ -107,7 +184,36 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               onToggleTodo: (e) => latest().onToggleTodo?.(e),
               onTodoPropertyClick: (e) => latest().onTodoPropertyClick?.(e),
             }),
-            emojiCompletionExtension(),
+            emojiCompletionExtension([
+              (context: CompletionContext): CompletionResult | null => {
+                const match = context.matchBefore(/\[\[[^\]\n]*/);
+                if (!match) return null;
+                const query = match.text.slice(2).toLowerCase();
+                const targets = latest().availableWikiTargets ?? [];
+                if (targets.length === 0) return null;
+                const hasClosing =
+                  context.state.doc.sliceString(context.pos, context.pos + 2) === "]]";
+                const options: Array<{ label: string; apply: string }> = [];
+                for (const raw of targets) {
+                  const path = typeof raw === "string" ? raw : raw.path;
+                  const aliases = typeof raw === "string" ? [] : raw.aliases ?? [];
+                  const matchesPath = path.toLowerCase().includes(query);
+                  const matchedAlias = aliases.find((a) => a.toLowerCase().includes(query));
+                  if (!matchesPath && !matchedAlias) continue;
+                  const insertTarget = aliases.length > 0 ? `${path}|${aliases[0]}` : path;
+                  options.push({
+                    label: aliases.length > 0 ? `${aliases[0]} (${path})` : path,
+                    apply: hasClosing ? insertTarget : `${insertTarget}]]`,
+                  });
+                  if (options.length >= 12) break;
+                }
+                return {
+                  from: match.from + 2,
+                  options,
+                  validFor: /^[^\]\n]*$/,
+                };
+              },
+            ]),
             clipboardHandlerExtension({
               onImportClipboardAsset: initial.onImportClipboardAsset
                 ? (file, mode) => latest().onImportClipboardAsset!(file, mode)
@@ -155,6 +261,39 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       });
     }, [props.value]);
 
+    useEffect(() => {
+      const view = viewRef.current;
+      if (!view) return;
+      view.dispatch({
+        effects: lineNumbersCompartmentRef.current.reconfigure(
+          props.showLineNumbers ? lineNumbers() : [],
+        ),
+      });
+    }, [props.showLineNumbers]);
+
+    useEffect(() => {
+      const view = viewRef.current;
+      if (!view) return;
+      view.dispatch({
+        effects: frontmatterCompartmentRef.current.reconfigure(
+          showProperties ? [] : hiddenFrontmatterField,
+        ),
+      });
+    }, [showProperties]);
+
+    const handleToggleProperties = () => {
+      const next = !showProperties;
+      setShowProperties(next);
+      const view = viewRef.current;
+      if (next && view && findFrontmatterEndOffset(view.state) === 0) {
+        view.dispatch({
+          changes: { from: 0, to: 0, insert: "---\n\n---\n\n" },
+          selection: { anchor: 4 },
+        });
+        view.focus();
+      }
+    };
+
     const runCommand = (command: (view: EditorView) => boolean) => {
       const view = viewRef.current;
       if (view) command(view);
@@ -162,6 +301,23 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
 
     return (
       <div className="bd-markdown-editor" style={{ position: "relative" }}>
+        <div style={{ marginBottom: "6px" }}>
+          <button
+            type="button"
+            onClick={handleToggleProperties}
+            style={{
+              background: "transparent",
+              color: "#7f848e",
+              border: "1px solid #282c34",
+              borderRadius: "4px",
+              padding: "2px 8px",
+              fontSize: "11px",
+              cursor: "pointer",
+            }}
+          >
+            {showProperties ? "Hide Properties" : "Properties"}
+          </button>
+        </div>
         {selection.hasSelection && (
           <HighlightToolbar
             activeColor={selection.activeColor}

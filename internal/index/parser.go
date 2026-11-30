@@ -64,26 +64,35 @@ func ParseEventFilename(relPath string) (dateISO string, occurredISO string, ok 
 		return "", "", false
 	}
 	stem := base[:len(base)-3]
-	if len(stem) < 19 {
+	var parsed time.Time
+	var suffixStart int
+	if len(stem) >= 19 {
+		if t, err := time.ParseInLocation("2006-01-02T15-04-05", stem[:19], time.Local); err == nil {
+			parsed = t
+			suffixStart = 19
+		}
+	}
+	if parsed.IsZero() && len(stem) >= 16 {
+		if t, err := time.ParseInLocation("2006-01-02T15-04", stem[:16], time.Local); err == nil {
+			parsed = t
+			suffixStart = 16
+		}
+	}
+	if parsed.IsZero() {
 		return "", "", false
 	}
-	tsPart := stem[:19]
-	parsed, err := time.Parse("2006-01-02T15-04-05", tsPart)
-	if err != nil {
-		return "", "", false
-	}
-	if len(stem) > 19 {
-		if stem[19] != '-' || len(stem) == 20 {
+	if len(stem) > suffixStart {
+		if stem[suffixStart] != '-' || len(stem) == suffixStart+1 {
 			return "", "", false
 		}
-		for i := 20; i < len(stem); i++ {
+		for i := suffixStart + 1; i < len(stem); i++ {
 			ch := stem[i]
 			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
 				return "", "", false
 			}
 		}
 	}
-	return tsPart[:10], parsed.UTC().Format(time.RFC3339), true
+	return parsed.Format("2006-01-02"), parsed.Format(time.RFC3339), true
 }
 
 // NormalizeLinkTarget normalizes a Mind-relative WikiLink or asset target into its canonical files.path form.

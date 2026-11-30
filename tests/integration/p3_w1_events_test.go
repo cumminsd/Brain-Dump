@@ -90,7 +90,7 @@ func TestPhase3W1_Integration_EventsLifecycleOnSandboxedMindFS(t *testing.T) {
 	if err != nil {
 		t.Fatalf("RescheduleEvent failed: %v", err)
 	}
-	if res.NewPath != "events/2026-11-27T09-00-00.md" || res.NewAudioPath != "assets/audio/2026-11-27T09-00-00.opus" {
+	if res.NewPath != "events/2026-11-27T09-00.md" {
 		t.Fatalf("unexpected reschedule paths: %+v", res)
 	}
 
@@ -99,8 +99,8 @@ func TestPhase3W1_Integration_EventsLifecycleOnSandboxedMindFS(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteStr := string(noteRaw)
-	idxEv1 := strings.Index(noteStr, "2026-11-28 10:00 — Morning Standup")
-	idxEv2 := strings.Index(noteStr, "2026-11-27 09:00 — Design Deep Dive")
+	idxEv1 := strings.Index(noteStr, "Morning Standup — 2026-11-28 10:00")
+	idxEv2 := strings.Index(noteStr, "Design Deep Dive — 2026-11-27 09:00")
 	if !(idxEv1 > 0 && idxEv1 < idxEv2) {
 		t.Fatalf("expected 2026-11-28 above 2026-11-27 in Note footer, got:\n%s", noteStr)
 	}

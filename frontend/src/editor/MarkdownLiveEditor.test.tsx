@@ -178,4 +178,66 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
       expect(second).toHaveBeenCalledWith("xy");
     });
   });
+
+  it("toggles line numbers gutter when showLineNumbers prop changes", () => {
+    const { container, rerender } = render(
+      <MarkdownLiveEditor value={"line 1\nline 2"} showLineNumbers={false} />,
+    );
+    expect(container.querySelector(".cm-lineNumbers")).toBeNull();
+
+    rerender(<MarkdownLiveEditor value={"line 1\nline 2"} showLineNumbers={true} />);
+    expect(container.querySelector(".cm-lineNumbers")).not.toBeNull();
+
+    rerender(<MarkdownLiveEditor value={"line 1\nline 2"} showLineNumbers={false} />);
+    expect(container.querySelector(".cm-lineNumbers")).toBeNull();
+  });
+
+  it("hides YAML frontmatter by default and reveals it when Properties is toggled", () => {
+    const md = "---\ntype: event\nid: evt_1\n---\n\n# Security Review\n";
+    render(<MarkdownLiveEditor value={md} />);
+
+    // Raw YAML frontmatter is hidden by default
+    expect(screen.queryByText(/type: event/)).toBeNull();
+    const headingEl = screen.getByText(/Security Review/);
+    expect(headingEl).toBeInTheDocument();
+    expect(headingEl.closest(".cm-line")?.className).toContain("cm-bd-h1");
+
+    const toggle = screen.getByRole("button", { name: /Properties/i });
+    fireEvent.click(toggle);
+
+    expect(screen.getByText(/type: event/)).toBeInTheDocument();
+
+    fireEvent.click(toggle);
+    expect(screen.queryByText(/type: event/)).toBeNull();
+  });
+
+  it("provides WikiLink autocomplete suggestions when typing [[", () => {
+    const handleRef = createRef<MarkdownLiveEditorHandle>();
+    render(
+      <MarkdownLiveEditor
+        ref={handleRef}
+        value="Meet "
+        availableWikiTargets={["people/Jarad Duersch", "Security", "Architecture"]}
+      />,
+    );
+    const view = handleRef.current!.getView()!;
+    act(() => {
+      view.dispatch({
+        changes: { from: 5, insert: "[[Jar" },
+        selection: { anchor: 10 },
+      });
+    });
+    expect(view.state.doc.toString()).toBe("Meet [[Jar");
+  });
+
+  it("shows Properties button on notes without frontmatter and inserts frontmatter block on click", () => {
+    const onChange = vi.fn();
+    render(<MarkdownLiveEditor value="# Jarad Duersch\n" onChange={onChange} />);
+
+    const toggle = screen.getByRole("button", { name: /Properties/i });
+    fireEvent.click(toggle);
+
+    expect(onChange).toHaveBeenCalledWith("---\n\n---\n\n# Jarad Duersch\\n");
+    expect(screen.getByRole("button", { name: /Hide Properties/i })).toBeInTheDocument();
+  });
 });

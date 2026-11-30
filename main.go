@@ -48,14 +48,21 @@ func (w *wailsEventBusAdapter) Subscribe(topic string, handler func(any)) func()
 }
 
 type wailsWindowDriver struct {
-	mu      sync.Mutex
-	app     *application.App
-	windows map[string]*application.WebviewWindow
+	mu               sync.Mutex
+	app              *application.App
+	windows          map[string]*application.WebviewWindow
+	lastGeom         map[string]session.WindowGeometry
+	suppressSnapshot map[string]bool
+	persistTimers    map[string]*time.Timer
+	onGeometryChange func(session.WindowGeometry)
 }
 
 func newWailsWindowDriver() *wailsWindowDriver {
 	return &wailsWindowDriver{
-		windows: make(map[string]*application.WebviewWindow),
+		windows:          make(map[string]*application.WebviewWindow),
+		lastGeom:         make(map[string]session.WindowGeometry),
+		suppressSnapshot: make(map[string]bool),
+		persistTimers:    make(map[string]*time.Timer),
 	}
 }
 
@@ -63,6 +70,114 @@ func (d *wailsWindowDriver) attach(app *application.App) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.app = app
+}
+
+func (d *wailsWindowDriver) setGeometryHandler(fn func(session.WindowGeometry)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onGeometryChange = fn
+}
+
+func (d *wailsWindowDriver) snapshotWindow(id string, win *application.WebviewWindow, immediate bool) {
+	if win == nil {
+		return
+	}
+	x, y := win.Position()
+	w, h := win.Size()
+
+	d.mu.Lock()
+	suppressed := d.suppressSnapshot[id]
+	fn := d.onGeometryChange
+	prev := d.lastGeom[id]
+	if suppressed || fn == nil {
+		d.mu.Unlock()
+		return
+	}
+	// On GTK4 WindowClosing/OnShutdown, Size() may already be 0,0 after unmap.
+	// Ignore completely destroyed (0,0,0,0) reads, and preserve last known W/H if only Position() is valid.
+	if x == 0 && y == 0 && w == 0 && h == 0 {
+		d.mu.Unlock()
+		return
+	}
+	if w <= 0 || h <= 0 {
+		if prev.Width <= 0 || prev.Height <= 0 {
+			d.mu.Unlock()
+			return
+		}
+		w = prev.Width
+		h = prev.Height
+	}
+	geom := session.WindowGeometry{
+		WindowID:   id,
+		X:          x,
+		Y:          y,
+		Width:      w,
+		Height:     h,
+		Maximized:  win.IsMaximised(),
+		FullScreen: win.IsFullscreen(),
+	}
+	d.lastGeom[id] = geom
+	if timer, ok := d.persistTimers[id]; ok {
+		timer.Stop()
+		delete(d.persistTimers, id)
+	}
+	if !immediate {
+		d.persistTimers[id] = time.AfterFunc(300*time.Millisecond, func() {
+			d.mu.Lock()
+			latest := d.lastGeom[id]
+			cb := d.onGeometryChange
+			delete(d.persistTimers, id)
+			d.mu.Unlock()
+			if cb != nil && latest.Width > 0 && latest.Height > 0 {
+				cb(latest)
+			}
+		})
+		d.mu.Unlock()
+		return
+	}
+	d.mu.Unlock()
+
+	fn(geom)
+}
+
+func (d *wailsWindowDriver) snapshotAll() {
+	d.mu.Lock()
+	pairs := make([]struct {
+		id  string
+		win *application.WebviewWindow
+	}, 0, len(d.windows))
+	for id, win := range d.windows {
+		pairs = append(pairs, struct {
+			id  string
+			win *application.WebviewWindow
+		}{id: id, win: win})
+	}
+	d.mu.Unlock()
+	for _, p := range pairs {
+		d.snapshotWindow(p.id, p.win, true)
+	}
+}
+
+func (d *wailsWindowDriver) registerWindow(id string, win *application.WebviewWindow) {
+	d.mu.Lock()
+	d.windows[id] = win
+	d.mu.Unlock()
+	if win == nil {
+		return
+	}
+	for _, ev := range []events.WindowEventType{
+		events.Common.WindowDidMove,
+		events.Common.WindowDidResize,
+		events.Common.WindowFocus,
+		events.Common.WindowLostFocus,
+	} {
+		win.OnWindowEvent(ev, func(_ *application.WindowEvent) {
+			d.snapshotWindow(id, win, false)
+		})
+	}
+	win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
+		d.snapshotWindow(id, win, true)
+	})
 }
 
 func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWindowOptions) error {
@@ -75,8 +190,48 @@ func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWin
 		return errors.New("wails application not attached to window driver")
 	}
 	if existing != nil {
+		targetX, targetY := opts.Geometry.X, opts.Geometry.Y
+		d.mu.Lock()
+		d.suppressSnapshot[opts.Geometry.WindowID] = true
+		d.lastGeom[opts.Geometry.WindowID] = opts.Geometry
+		d.mu.Unlock()
+
+		if opts.Geometry.Width > 0 && opts.Geometry.Height > 0 {
+			existing.SetSize(opts.Geometry.Width, opts.Geometry.Height)
+		}
 		existing.Show()
+		existing.SetPosition(targetX, targetY)
+		if opts.Geometry.Maximized {
+			existing.Maximise()
+		}
+		if opts.Geometry.FullScreen {
+			existing.Fullscreen()
+		}
 		existing.Focus()
+
+		// Suppress initial Show() move/resize events briefly so the saved geometry isn't overwritten
+		// before the window manager finishes mapping the window, and compensate for any small
+		// X11 WM titlebar/border decoration offset (e.g. 31px) between SetPosition and Position.
+		winID := opts.Geometry.WindowID
+		isNormal := !opts.Geometry.Maximized && !opts.Geometry.FullScreen
+		time.AfterFunc(150*time.Millisecond, func() {
+			application.InvokeAsync(func() {
+				d.mu.Lock()
+				stillOpen := d.windows[winID] == existing
+				d.mu.Unlock()
+				if stillOpen && isNormal {
+					ax, ay := existing.Position()
+					dx := targetX - ax
+					dy := targetY - ay
+					if (dx != 0 || dy != 0) && dx >= -16 && dx <= 16 && dy >= -64 && dy <= 64 {
+						existing.SetPosition(targetX+dx, targetY+dy)
+					}
+				}
+				d.mu.Lock()
+				delete(d.suppressSnapshot, winID)
+				d.mu.Unlock()
+			})
+		})
 		return nil
 	}
 
@@ -90,9 +245,7 @@ func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWin
 		BackgroundColour: application.NewRGB(24, 26, 31),
 		URL:              opts.URL,
 	})
-	d.mu.Lock()
-	d.windows[opts.Geometry.WindowID] = win
-	d.mu.Unlock()
+	d.registerWindow(opts.Geometry.WindowID, win)
 	return nil
 }
 
@@ -100,6 +253,12 @@ func (d *wailsWindowDriver) CloseWindow(_ context.Context, windowID string) erro
 	d.mu.Lock()
 	win, ok := d.windows[windowID]
 	delete(d.windows, windowID)
+	delete(d.lastGeom, windowID)
+	delete(d.suppressSnapshot, windowID)
+	if timer, hasTimer := d.persistTimers[windowID]; hasTimer {
+		timer.Stop()
+		delete(d.persistTimers, windowID)
+	}
 	d.mu.Unlock()
 	if ok && win != nil {
 		win.Close()
@@ -117,14 +276,30 @@ func (d *wailsWindowDriver) FocusWindow(_ context.Context, windowID string) erro
 	return nil
 }
 
-func (d *wailsWindowDriver) ListDisplays(_ context.Context) ([]session.DisplayBounds, error) {
+func (d *wailsWindowDriver) ListDisplays(ctx context.Context) ([]session.DisplayBounds, error) {
 	d.mu.Lock()
 	app := d.app
 	d.mu.Unlock()
 	if app == nil {
 		return nil, errors.New("wails application not attached to window driver")
 	}
+
+	// On Linux GTK, Wails' processAndCacheScreens runs asynchronously on Linux.ApplicationStartup
+	// alongside Common.ApplicationStarted; wait briefly for ScreenManager to finish populating.
 	screens := app.Screen.GetAll()
+	for attempt := 0; len(screens) == 0 && attempt < 20; attempt++ {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(25 * time.Millisecond):
+		}
+		screens = app.Screen.GetAll()
+	}
+	if len(screens) == 0 {
+		if primary := app.Screen.GetPrimary(); primary != nil {
+			screens = []*application.Screen{primary}
+		}
+	}
 	if len(screens) == 0 {
 		return nil, errors.New("no connected displays reported by Wails screen service")
 	}
@@ -226,6 +401,7 @@ func main() {
 		LogLevel:    slogLevel,
 		Services: []application.Service{
 			application.NewService(container.SystemService),
+			application.NewService(container.WorkspaceService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
@@ -234,6 +410,7 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		OnShutdown: func() {
+			winDriver.snapshotAll()
 			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			defer cancel()
 			if err := container.Close(shutdownCtx); err != nil {
@@ -243,10 +420,28 @@ func main() {
 	})
 	bus.attach(app)
 	winDriver.attach(app)
+	winDriver.setGeometryHandler(func(geom session.WindowGeometry) {
+		if err := container.WindowCoordinator.UpdateWindowGeometry(ctx, geom); err != nil {
+			logger.Warn("window geometry update failed", "windowId", geom.WindowID, "error", err)
+		}
+	})
+
+	mainWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "main",
+		Title:            "Brain Dump",
+		Width:            1280,
+		Height:           820,
+		Hidden:           true,
+		BackgroundColour: application.NewRGB(24, 26, 31),
+		URL:              "/",
+	})
+	winDriver.registerWindow("main", mainWin)
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
 		if _, err := container.WindowCoordinator.Bootstrap(ctx); err != nil {
 			logger.Error("window session bootstrap failed", "error", err)
+			mainWin.Show()
+			mainWin.Focus()
 		}
 	})
 

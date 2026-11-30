@@ -361,3 +361,32 @@ Follow-up on [[Projects/Project-Alpha]] encryption.
 		t.Fatalf("expected Sarah Chen indexed after watch event, got hits=%+v err=%v", sarahHits, err)
 	}
 }
+
+func TestParseEventFilename(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name   string
+		path   string
+		wantOK bool
+		wantD  string
+	}{
+		{name: "minute precision", path: "events/2026-11-29T16-45.md", wantOK: true, wantD: "2026-11-29"},
+		{name: "second precision", path: "events/2026-11-29T16-45-12.md", wantOK: true, wantD: "2026-11-29"},
+		{name: "minute with collision suffix", path: "events/2026-11-29T16-45-abc123.md", wantOK: true, wantD: "2026-11-29"},
+		{name: "trailing dash rejected", path: "events/2026-11-29T16-45-.md", wantOK: false},
+		{name: "invalid suffix char rejected", path: "events/2026-11-29T16-45-bad!id.md", wantOK: false},
+		{name: "outside events rejected", path: "notes/2026-11-29T16-45.md", wantOK: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dateISO, occurredISO, ok := index.ParseEventFilename(tc.path)
+			if ok != tc.wantOK {
+				t.Fatalf("ParseEventFilename(%q) ok=%v, want %v", tc.path, ok, tc.wantOK)
+			}
+			if tc.wantOK && (dateISO != tc.wantD || occurredISO == "") {
+				t.Fatalf("unexpected result: date=%q occurred=%q", dateISO, occurredISO)
+			}
+		})
+	}
+}

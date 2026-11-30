@@ -1,8 +1,10 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Call } from "@wailsio/runtime";
-import { App, type HealthReport, type SystemGateway } from "./App";
+import { App, type HealthReport, type SystemGateway, type WorkspaceGateway } from "./App";
 import "./styles.css";
+
+const WORKSPACE_SVC = "github.com/darin/braindump/internal/bootstrap.WorkspaceService";
 
 const wailsSystemGateway: SystemGateway = {
   async getHealthStatus(): Promise<HealthReport> {
@@ -12,6 +14,26 @@ const wailsSystemGateway: SystemGateway = {
   },
 };
 
+const wailsWorkspaceGateway: WorkspaceGateway = {
+  getWorkspaceState: () => Call.ByName(`${WORKSPACE_SVC}.GetWorkspaceState`),
+  createMind: (name) => Call.ByName(`${WORKSPACE_SVC}.CreateMind`, name),
+  switchMind: (mindId) => Call.ByName(`${WORKSPACE_SVC}.SwitchMind`, mindId),
+  listFiles: () => Call.ByName(`${WORKSPACE_SVC}.ListFiles`),
+  readNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadNote`, relPath),
+  createNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.CreateNote`, relPath),
+  saveNote: (relPath, content) => Call.ByName(`${WORKSPACE_SVC}.SaveNote`, relPath, content),
+  quickCapture: (text, linkedNotes) =>
+    Call.ByName(`${WORKSPACE_SVC}.QuickCapture`, text, linkedNotes),
+  getDailyNote: (dateYYYYMMDD) => Call.ByName(`${WORKSPACE_SVC}.GetDailyNote`, dateYYYYMMDD),
+  listTodos: (filterMode) => Call.ByName(`${WORKSPACE_SVC}.ListTodos`, filterMode),
+  toggleTodo: (relPath, lineNumber, lineFingerprint, checked) =>
+    Call.ByName(`${WORKSPACE_SVC}.ToggleTodo`, relPath, lineNumber, lineFingerprint, checked),
+  searchNotes: (query) => Call.ByName(`${WORKSPACE_SVC}.SearchNotes`, query),
+  rescheduleEvent: (oldEventPath, newOccurredAtISO) =>
+    Call.ByName(`${WORKSPACE_SVC}.RescheduleEvent`, oldEventPath, newOccurredAtISO),
+  resolveWikiLink: (target) => Call.ByName(`${WORKSPACE_SVC}.ResolveWikiLink`, target),
+};
+
 const rootEl = document.getElementById("root");
 if (!rootEl) {
   throw new Error("Fatal UI bootstrap error: #root element missing");
@@ -19,6 +41,6 @@ if (!rootEl) {
 
 createRoot(rootEl).render(
   <StrictMode>
-    <App gateway={wailsSystemGateway} />
+    <App gateway={wailsSystemGateway} workspaceGateway={wailsWorkspaceGateway} />
   </StrictMode>,
 );

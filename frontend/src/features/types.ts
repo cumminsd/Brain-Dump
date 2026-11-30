@@ -91,11 +91,16 @@ export interface QuickCapturePayload {
   due?: string;
 }
 
+export interface WikiNoteOption {
+  path: string;
+  aliases?: string[];
+}
+
 export interface QuickCaptureModalProps {
   isOpen: boolean;
   onClose: () => void;
   onSubmit: (payload: QuickCapturePayload) => Promise<void> | void;
-  availableNotes?: string[];
+  availableNotes?: Array<string | WikiNoteOption>;
   availableCategories?: string[];
   initialMode?: QuickCaptureMode;
 }

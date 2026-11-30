@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
-import { App, type SystemGateway } from "./App";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
+import { App, type SystemGateway, type WorkspaceGateway } from "./App";
 
 describe("Brain Dump Workspace Shell", () => {
   it("renders Dockview workspace, collapsible rail, and status bar from injected SystemGateway", async () => {
@@ -96,5 +97,291 @@ describe("Brain Dump Workspace Shell", () => {
     );
     expect(await screen.findByText(/Work Mind Todos/i)).toBeInTheDocument();
     expect(container).toBeTruthy();
+  });
+
+  it("prompts to create first Mind when activeMind is null and creates it on submit", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0",
+        ready: true,
+        checkedAt: "2026-11-29T16:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: null,
+        minds: [],
+        files: [],
+      }),
+      createMind: vi.fn().mockResolvedValue({
+        activeMind: {
+          mindId: "mind-1",
+          name: "Personal",
+          rootDir: "/tmp/Minds/Personal",
+          active: true,
+        },
+        minds: [
+          {
+            mindId: "mind-1",
+            name: "Personal",
+            rootDir: "/tmp/Minds/Personal",
+            active: true,
+          },
+        ],
+        files: [{ path: "events", name: "events", isDir: true, isProtectedEvents: true }],
+      }),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-11-29", date: "2026-11-29", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    const input = await screen.findByLabelText(/Mind Name/i);
+    fireEvent.change(input, { target: { value: "Personal" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create Mind/i }));
+
+    expect(fakeWorkspace.createMind).toHaveBeenCalledWith("Personal");
+    expect(await screen.findByTestId("status-mind-name")).toHaveTextContent("Personal");
+  });
+
+  it("loads Mind files, creates a note, and opens Quick Capture via WorkspaceGateway", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0",
+        ready: true,
+        checkedAt: "2026-11-29T16:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: {
+          mindId: "mind-1",
+          name: "Personal",
+          rootDir: "/tmp/Minds/Personal",
+          active: true,
+        },
+        minds: [
+          {
+            mindId: "mind-1",
+            name: "Personal",
+            rootDir: "/tmp/Minds/Personal",
+            active: true,
+          },
+        ],
+        files: [
+          { path: "events", name: "events", isDir: true, isProtectedEvents: true },
+          { path: "inbox.md", name: "inbox.md", isDir: false },
+        ],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([
+        { path: "events", name: "events", isDir: true, isProtectedEvents: true },
+        { path: "inbox.md", name: "inbox.md", isDir: false },
+        { path: "notes/idea.md", name: "idea.md", isDir: false },
+      ]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "inbox.md",
+        title: "inbox",
+        content: "# Inbox\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn().mockResolvedValue({
+        relPath: "notes/idea.md",
+        title: "idea",
+        content: "# idea\n\n",
+        isEvent: false,
+      }),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn().mockResolvedValue({
+        id: "ev-1",
+        relPath: "events/2026-11-29T16-00-00.md",
+        title: "Standup",
+        occurredAt: "2026-11-29T16:00:00Z",
+        body: "Standup",
+        rawMarkdown: "# Standup\n",
+      }),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-11-29", date: "2026-11-29", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
+
+    // Create a note via Explorer "+ New Note"
+    fireEvent.click(screen.getByRole("button", { name: /\+ New Note/i }));
+    const noteInput = await screen.findByLabelText(/Note path/i);
+    fireEvent.change(noteInput, { target: { value: "notes/idea.md" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Create$/i }));
+
+    expect(fakeWorkspace.createNote).toHaveBeenCalledWith("notes/idea.md");
+
+    // Open Quick Capture modal and submit an event
+    fireEvent.click(screen.getByRole("button", { name: /New Event/i }));
+    const subjectInput = await screen.findByLabelText(/Event subject/i);
+    fireEvent.change(subjectInput, { target: { value: "Standup" } });
+    fireEvent.click(screen.getByRole("button", { name: /Create Event/i }));
+
+    await waitFor(() => {
+      expect(fakeWorkspace.quickCapture).toHaveBeenCalledWith("Standup", []);
+    });
+  });
+
+  it("flushes pending note edits on unmount instead of dropping them", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-11-29T16:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: {
+          mindId: "mind-1",
+          name: "Personal",
+          rootDir: "/tmp/Minds/Personal",
+          active: true,
+        },
+        minds: [
+          {
+            mindId: "mind-1",
+            name: "Personal",
+            rootDir: "/tmp/Minds/Personal",
+            active: true,
+          },
+        ],
+        files: [{ path: "inbox.md", name: "inbox.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "inbox.md", name: "inbox.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "inbox.md",
+        title: "inbox",
+        content: "# Inbox\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-11-29", date: "2026-11-29", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn().mockResolvedValue(undefined),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    const { unmount } = render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /inbox\.md/i }));
+    await waitFor(() => {
+      expect(fakeWorkspace.readNote).toHaveBeenCalledWith("inbox.md");
+    });
+
+    const editor = await screen.findByRole("textbox");
+    const cmView = EditorView.findFromDOM(editor);
+    expect(cmView).not.toBeNull();
+    act(() => {
+      cmView!.dispatch({
+        changes: { from: 0, to: cmView!.state.doc.length, insert: "# Inbox\nUnsaved edit" },
+      });
+    });
+    unmount();
+
+    expect(fakeWorkspace.saveNote).toHaveBeenCalledWith("inbox.md", "# Inbox\nUnsaved edit");
+  });
+
+  it("allows retrying readNote after a transient failure and handles toggleTodo", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-11-29T16:00:00Z",
+      }),
+    };
+    const readNote = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("transient read failure"))
+      .mockResolvedValueOnce({
+        relPath: "inbox.md",
+        title: "inbox",
+        content: "# Recovered\n",
+        isEvent: false,
+      });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: {
+          mindId: "mind-1",
+          name: "Personal",
+          rootDir: "/tmp/Minds/Personal",
+          active: true,
+        },
+        minds: [
+          {
+            mindId: "mind-1",
+            name: "Personal",
+            rootDir: "/tmp/Minds/Personal",
+            active: true,
+          },
+        ],
+        files: [{ path: "inbox.md", name: "inbox.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "inbox.md", name: "inbox.md", isDir: false }]),
+      readNote,
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-11-29", date: "2026-11-29", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([
+        {
+          todoId: "todo-1",
+          sourcePath: "inbox.md",
+          lineNumber: 2,
+          lineFingerprint: "fp-1",
+          text: "Ship tests",
+          completed: false,
+          category: "work",
+          dueDate: "",
+        },
+      ]),
+      toggleTodo: vi.fn().mockResolvedValue(undefined),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    fireEvent.click(await screen.findByRole("button", { name: /inbox\.md/i }));
+    await waitFor(() => {
+      expect(screen.getByText(/transient read failure/i)).toBeInTheDocument();
+    });
+
+    // Switch to Todos tab, open Todo Board, toggle a todo, then switch back to Explorer -> inbox.md to trigger retry
+    fireEvent.click(screen.getByRole("button", { name: /^Todos$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Open Todo Board/i }));
+    const checkbox = await screen.findByRole("checkbox");
+    fireEvent.click(checkbox);
+    await waitFor(() => {
+      expect(fakeWorkspace.toggleTodo).toHaveBeenCalledWith("inbox.md", 2, "fp-1", true);
+    });
+
+    // Opening another tab updates openTabUris, allowing failed readNote("inbox.md") to retry cleanly
+    await waitFor(() => {
+      expect(readNote).toHaveBeenCalledTimes(2);
+    });
   });
 });

@@ -1,0 +1,708 @@
+package bootstrap
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"path"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/mind"
+	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/refactor"
+	"github.com/darin/braindump/internal/todos"
+)
+
+// ExplorerFile represents a file or directory entry returned to the frontend explorer.
+type ExplorerFile struct {
+	Path              string   `json:"path"`
+	Name              string   `json:"name"`
+	IsDir             bool     `json:"isDir"`
+	IsProtectedEvents bool     `json:"isProtectedEvents,omitempty"`
+	Aliases           []string `json:"aliases,omitempty"`
+}
+
+// WorkspaceState summarizes the active Mind, available Minds, and top-level explorer items.
+type WorkspaceState struct {
+	ActiveMind *mind.MindSummary  `json:"activeMind"`
+	Minds      []mind.MindSummary `json:"minds"`
+	Files      []ExplorerFile     `json:"files"`
+}
+
+// NoteDocument is the serialized Markdown document payload for editor tabs.
+type NoteDocument struct {
+	RelPath string `json:"relPath"`
+	Title   string `json:"title"`
+	Content string `json:"content"`
+	IsEvent bool   `json:"isEvent"`
+}
+
+// SearchHit represents a note or event match returned by SearchNotes.
+type SearchHit struct {
+	Path       string `json:"path"`
+	Title      string `json:"title"`
+	LineNumber int    `json:"lineNumber"`
+	Snippet    string `json:"snippet"`
+}
+
+// WorkspaceService exposes Mind, Note, Event, Daily Note, Todo, and Search operations to Wails.
+type WorkspaceService struct {
+	mindSvc         *mind.Service
+	eventSvc        *events.Service
+	refactorSvc     *refactor.Service
+	clock           ports.Clock
+	bus             ports.WindowEventBus
+	defaultMindsDir string
+	logger          *slog.Logger
+}
+
+// NewWorkspaceService constructs a WorkspaceService from wired domain services.
+func NewWorkspaceService(
+	mindSvc *mind.Service,
+	eventSvc *events.Service,
+	refactorSvc *refactor.Service,
+	clock ports.Clock,
+	bus ports.WindowEventBus,
+	defaultMindsDir string,
+	logger *slog.Logger,
+) (*WorkspaceService, error) {
+	if mindSvc == nil {
+		return nil, errors.New("mindSvc dependency is required")
+	}
+	if eventSvc == nil {
+		return nil, errors.New("eventSvc dependency is required")
+	}
+	if refactorSvc == nil {
+		return nil, errors.New("refactorSvc dependency is required")
+	}
+	if clock == nil {
+		return nil, errors.New("clock dependency is required")
+	}
+	if bus == nil {
+		return nil, errors.New("bus dependency is required")
+	}
+	if strings.TrimSpace(defaultMindsDir) == "" {
+		return nil, errors.New("defaultMindsDir is required")
+	}
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &WorkspaceService{
+		mindSvc:         mindSvc,
+		eventSvc:        eventSvc,
+		refactorSvc:     refactorSvc,
+		clock:           clock,
+		bus:             bus,
+		defaultMindsDir: defaultMindsDir,
+		logger:          logger,
+	}, nil
+}
+
+func (s *WorkspaceService) requireActiveMind(ctx context.Context) (*mind.Mind, error) {
+	if active := s.mindSvc.ActiveMind(); active != nil {
+		return active, nil
+	}
+	minds, err := s.mindSvc.ListMinds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	for _, m := range minds {
+		if m.Active {
+			return s.mindSvc.SwitchMindByID(ctx, m.MindID)
+		}
+	}
+	return nil, errors.New("no active Mind; create or open a Mind first")
+}
+
+// GetWorkspaceState returns the current Mind summary, known Minds, and Mind files.
+func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceState, error) {
+	minds, err := s.mindSvc.ListMinds(ctx)
+	if err != nil {
+		return WorkspaceState{}, err
+	}
+	active := s.mindSvc.ActiveMind()
+	if active == nil && len(minds) > 0 {
+		targetID := minds[0].MindID
+		for _, m := range minds {
+			if m.Active {
+				targetID = m.MindID
+				break
+			}
+		}
+		opened, openErr := s.mindSvc.SwitchMindByID(ctx, targetID)
+		if openErr != nil {
+			s.logger.Error("auto-open active mind failed", "mindId", targetID, "error", openErr)
+			return WorkspaceState{}, openErr
+		}
+		active = opened
+		minds, err = s.mindSvc.ListMinds(ctx)
+		if err != nil {
+			s.logger.Error("list minds failed after switch", "mindId", targetID, "error", err)
+			return WorkspaceState{}, err
+		}
+	}
+
+	var activeSummary *mind.MindSummary
+	var files []ExplorerFile
+	if active != nil {
+		activeSummary = &mind.MindSummary{
+			MindID:  active.Manifest.MindID,
+			Name:    active.Manifest.Name,
+			RootDir: active.RootDir,
+			Active:  true,
+		}
+		files, err = s.listFilesForMind(ctx, active)
+		if err != nil {
+			return WorkspaceState{}, err
+		}
+	}
+	return WorkspaceState{
+		ActiveMind: activeSummary,
+		Minds:      minds,
+		Files:      files,
+	}, nil
+}
+
+// CreateMind creates a new Mind with the given name and returns the updated WorkspaceState.
+func (s *WorkspaceService) CreateMind(ctx context.Context, name string) (WorkspaceState, error) {
+	trimmed := strings.TrimSpace(name)
+	if trimmed == "" {
+		return WorkspaceState{}, errors.New("mind name cannot be empty")
+	}
+	if strings.TrimSpace(s.defaultMindsDir) == "" {
+		return WorkspaceState{}, errors.New("defaultMindsDir is not configured")
+	}
+	dirName := strings.ReplaceAll(trimmed, "/", "-")
+	dirName = strings.ReplaceAll(dirName, "\\", "-")
+	if dirName == "." || dirName == ".." || strings.Contains(dirName, "..") {
+		return WorkspaceState{}, errors.New("invalid mind name")
+	}
+	rootDir := filepath.Join(s.defaultMindsDir, dirName)
+	rel, relErr := filepath.Rel(filepath.Clean(s.defaultMindsDir), filepath.Clean(rootDir))
+	if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return WorkspaceState{}, errors.New("mind directory escapes defaultMindsDir")
+	}
+	if _, err := s.mindSvc.CreateMind(ctx, mind.CreateMindRequest{
+		RootDir: rootDir,
+		Name:    trimmed,
+	}); err != nil {
+		return WorkspaceState{}, err
+	}
+	return s.GetWorkspaceState(ctx)
+}
+
+// SwitchMind activates an existing Mind by ID and returns the updated WorkspaceState.
+func (s *WorkspaceService) SwitchMind(ctx context.Context, mindID string) (WorkspaceState, error) {
+	if _, err := s.mindSvc.SwitchMindByID(ctx, strings.TrimSpace(mindID)); err != nil {
+		return WorkspaceState{}, err
+	}
+	return s.GetWorkspaceState(ctx)
+}
+
+// ListFiles returns visible files and folders in the active Mind (excluding .braindump/).
+func (s *WorkspaceService) ListFiles(ctx context.Context) ([]ExplorerFile, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return s.listFilesForMind(ctx, active)
+}
+
+func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mind) ([]ExplorerFile, error) {
+	entries, err := active.FS.ListFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	seenDirs := map[string]bool{
+		"events": true,
+	}
+	out := []ExplorerFile{
+		{
+			Path:              "events",
+			Name:              "events",
+			IsDir:             true,
+			IsProtectedEvents: true,
+		},
+	}
+	for _, entry := range entries {
+		clean := path.Clean(strings.ReplaceAll(entry.RelPath, "\\", "/"))
+		if clean == "." || strings.HasPrefix(clean, ".braindump") {
+			continue
+		}
+		dir := path.Dir(clean)
+		for dir != "." && dir != "" && !seenDirs[dir] {
+			seenDirs[dir] = true
+			out = append(out, ExplorerFile{
+				Path:  dir,
+				Name:  path.Base(dir),
+				IsDir: true,
+			})
+			dir = path.Dir(dir)
+		}
+		var aliases []string
+		if strings.HasSuffix(strings.ToLower(clean), ".md") && !strings.HasPrefix(clean, "events/") {
+			if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
+				aliases = extractFrontmatterAliases(string(raw))
+			} else {
+				s.logger.Warn("failed reading note for alias extraction", "relPath", clean, "error", readErr)
+			}
+		}
+		out = append(out, ExplorerFile{
+			Path:    clean,
+			Name:    path.Base(clean),
+			IsDir:   false,
+			Aliases: aliases,
+		})
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].IsDir != out[j].IsDir {
+			return out[i].IsDir
+		}
+		return out[i].Path < out[j].Path
+	})
+	return out, nil
+}
+
+// ReadNote loads a note or event file from the active Mind.
+func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDocument, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return NoteDocument{}, err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return NoteDocument{}, err
+	}
+	raw, err := active.FS.ReadFile(ctx, clean)
+	if err != nil {
+		return NoteDocument{}, err
+	}
+	return NoteDocument{
+		RelPath: clean,
+		Title:   strings.TrimSuffix(path.Base(clean), ".md"),
+		Content: string(raw),
+		IsEvent: strings.HasPrefix(clean, "events/"),
+	}, nil
+}
+
+// CreateNote creates a new Markdown note (if it does not already exist) and returns its document.
+func (s *WorkspaceService) CreateNote(ctx context.Context, relPath string) (NoteDocument, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return NoteDocument{}, err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return NoteDocument{}, err
+	}
+	if strings.HasPrefix(clean, "events/") {
+		return NoteDocument{}, errors.New("events must be created via QuickCapture or CreateEvent")
+	}
+	if existing, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
+		return NoteDocument{
+			RelPath: clean,
+			Title:   strings.TrimSuffix(path.Base(clean), ".md"),
+			Content: string(existing),
+			IsEvent: false,
+		}, nil
+	} else if !errors.Is(readErr, ports.ErrFileNotFound) {
+		return NoteDocument{}, readErr
+	}
+	title := strings.TrimSuffix(path.Base(clean), ".md")
+	initial := fmt.Sprintf("# %s\n\n", title)
+	if err := active.FS.WriteFileAtomic(ctx, clean, []byte(initial), ports.WriteScopeUser); err != nil {
+		return NoteDocument{}, err
+	}
+	return NoteDocument{
+		RelPath: clean,
+		Title:   title,
+		Content: initial,
+		IsEvent: false,
+	}, nil
+}
+
+// SaveNote writes Markdown content atomically to the active Mind.
+func (s *WorkspaceService) SaveNote(ctx context.Context, relPath string, content string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return err
+	}
+	scope := ports.WriteScopeUser
+	if strings.HasPrefix(clean, "events/") {
+		// Allow editing an existing event's content while keeping creation/renaming guarded.
+		if _, statErr := active.FS.ReadFile(ctx, clean); statErr != nil {
+			return errors.New("events must be created via QuickCapture or CreateEvent")
+		}
+		scope = ports.WriteScopeEventEngine
+	}
+	return active.FS.WriteFileAtomic(ctx, clean, []byte(content), scope)
+}
+
+// RenameNote renames or moves a note while rewriting incoming WikiLinks.
+func (s *WorkspaceService) RenameNote(ctx context.Context, oldPath string, newPath string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	cleanOld, err := normalizeMarkdownRelPath(oldPath)
+	if err != nil {
+		return err
+	}
+	cleanNew, err := normalizeMarkdownRelPath(newPath)
+	if err != nil {
+		return err
+	}
+	_, err = s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
+	return err
+}
+
+// DeleteNote removes a user note from the active Mind (events/ cannot be deleted directly here).
+func (s *WorkspaceService) DeleteNote(ctx context.Context, relPath string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return err
+	}
+	return active.FS.Remove(ctx, clean, ports.WriteScopeUser)
+}
+
+// QuickCapture creates a timestamped Event from a quick capture entry.
+func (s *WorkspaceService) QuickCapture(ctx context.Context, text string, linkedNotes []string) (events.EventRecord, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return events.EventRecord{}, err
+	}
+	resolved := make([]string, 0, len(linkedNotes))
+	for _, raw := range linkedNotes {
+		if target, rErr := s.ResolveWikiLink(ctx, raw); rErr == nil && target != "" {
+			resolved = append(resolved, target)
+		} else {
+			if rErr != nil {
+				s.logger.Warn("wiki link resolution fallback in QuickCapture", "target", raw, "error", rErr)
+			}
+			resolved = append(resolved, raw)
+		}
+	}
+	return s.eventSvc.QuickCaptureEvent(ctx, active.FS, text, resolved)
+}
+
+// CreateEvent creates a structured Event at the requested timestamp (or now if empty).
+func (s *WorkspaceService) CreateEvent(
+	ctx context.Context,
+	title string,
+	occurredAtISO string,
+	linkedNotes []string,
+	body string,
+) (events.EventRecord, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return events.EventRecord{}, err
+	}
+	occurredAt := s.clock.Now()
+	if strings.TrimSpace(occurredAtISO) != "" {
+		parsed, parseErr := time.Parse(time.RFC3339, occurredAtISO)
+		if parseErr != nil {
+			return events.EventRecord{}, fmt.Errorf("invalid occurredAtISO: %w", parseErr)
+		}
+		occurredAt = parsed
+	}
+	return s.eventSvc.CreateEvent(ctx, active.FS, events.CreateEventRequest{
+		Title:      title,
+		OccurredAt: occurredAt,
+		Links:      linkedNotes,
+		Body:       body,
+	})
+}
+
+// GetDailyNote compiles the chronological Daily Note for YYYY-MM-DD.
+func (s *WorkspaceService) GetDailyNote(ctx context.Context, dateYYYYMMDD string) (events.DailyNote, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return events.DailyNote{}, err
+	}
+	return s.eventSvc.CompileDailyNote(ctx, active.FS, dateYYYYMMDD)
+}
+
+// RescheduleEvent atomically reschedules an Event to newOccurredAtISO (RFC3339).
+func (s *WorkspaceService) RescheduleEvent(
+	ctx context.Context,
+	oldEventPath string,
+	newOccurredAtISO string,
+) (events.RescheduleResult, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return events.RescheduleResult{}, err
+	}
+	parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(newOccurredAtISO))
+	if parseErr != nil {
+		parsedLocal, localErr := time.ParseInLocation("2006-01-02T15:04:05", strings.TrimSpace(newOccurredAtISO), time.Local)
+		if localErr != nil {
+			return events.RescheduleResult{}, fmt.Errorf("invalid newOccurredAtISO: %w", parseErr)
+		}
+		parsed = parsedLocal
+	}
+	cleanPath, err := normalizeMarkdownRelPath(oldEventPath)
+	if err != nil {
+		return events.RescheduleResult{}, err
+	}
+	if !strings.HasPrefix(cleanPath, "events/") {
+		return events.RescheduleResult{}, events.ErrInvalidEventPath
+	}
+	return s.eventSvc.RescheduleEvent(ctx, active.FS, cleanPath, parsed)
+}
+
+// ListTodos returns todos across the active Mind filtered by mode ("open", "completed", "all").
+func (s *WorkspaceService) ListTodos(ctx context.Context, filterMode string) ([]todos.Todo, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	filter := todos.QueryFilter{Completed: todos.FilterAll}
+	switch strings.ToLower(strings.TrimSpace(filterMode)) {
+	case "open":
+		filter.Completed = todos.FilterOpen
+	case "completed", "done":
+		filter.Completed = todos.FilterDone
+	}
+	return todos.QueryTodos(ctx, active.FS, filter)
+}
+
+// ToggleTodo atomically toggles a todo checkbox on disk.
+func (s *WorkspaceService) ToggleTodo(
+	ctx context.Context,
+	relPath string,
+	lineNumber int,
+	lineFingerprint string,
+	checked bool,
+) (todos.Todo, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	todoSvc, err := todos.NewService(active.FS, s.clock, s.bus)
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	return todoSvc.ToggleTodo(ctx, todos.ToggleRequest{
+		SourcePath:      clean,
+		LineNumber:      lineNumber,
+		LineFingerprint: lineFingerprint,
+		Completed:       checked,
+	})
+}
+
+// SearchNotes performs a case-insensitive search across Markdown filenames and contents.
+func (s *WorkspaceService) SearchNotes(ctx context.Context, query string) ([]SearchHit, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil, nil
+	}
+	entries, err := active.FS.ListFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var hits []SearchHit
+	for _, entry := range entries {
+		clean := path.Clean(strings.ReplaceAll(entry.RelPath, "\\", "/"))
+		if strings.HasPrefix(clean, ".braindump") || !strings.HasSuffix(strings.ToLower(clean), ".md") {
+			continue
+		}
+		raw, readErr := active.FS.ReadFile(ctx, clean)
+		if readErr != nil {
+			s.logger.Warn("failed reading note during search", "relPath", clean, "error", readErr)
+			continue
+		}
+		lines := strings.Split(string(raw), "\n")
+		matchedLine := 0
+		snippet := ""
+		for idx, line := range lines {
+			if strings.Contains(strings.ToLower(line), q) {
+				matchedLine = idx + 1
+				snippet = strings.TrimSpace(line)
+				break
+			}
+		}
+		if matchedLine > 0 || strings.Contains(strings.ToLower(clean), q) {
+			if matchedLine == 0 {
+				matchedLine = 1
+				if len(lines) > 0 {
+					snippet = strings.TrimSpace(lines[0])
+				}
+			}
+			hits = append(hits, SearchHit{
+				Path:       clean,
+				Title:      strings.TrimSuffix(path.Base(clean), ".md"),
+				LineNumber: matchedLine,
+				Snippet:    snippet,
+			})
+		}
+	}
+	sort.Slice(hits, func(i, j int) bool {
+		return hits[i].Path < hits[j].Path
+	})
+	return hits, nil
+}
+
+// ResolveWikiLink resolves a [[WikiLink]] target by exact path, filename stem, or YAML frontmatter alias/aliases.
+func (s *WorkspaceService) ResolveWikiLink(ctx context.Context, target string) (string, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return "", err
+	}
+	cleanTarget := strings.TrimSpace(target)
+	if idx := strings.IndexByte(cleanTarget, '|'); idx >= 0 {
+		cleanTarget = strings.TrimSpace(cleanTarget[:idx])
+	}
+	if idx := strings.IndexByte(cleanTarget, '#'); idx >= 0 {
+		cleanTarget = strings.TrimSpace(cleanTarget[:idx])
+	}
+	if cleanTarget == "" {
+		return "", errors.New("empty wiki link target")
+	}
+
+	normTarget, err := normalizeMarkdownRelPath(cleanTarget)
+	if err != nil {
+		return "", err
+	}
+	entries, err := active.FS.ListFiles(ctx)
+	if err != nil {
+		return "", err
+	}
+
+	// 1. Exact path match (case-insensitive)
+	for _, e := range entries {
+		clean := path.Clean(strings.ReplaceAll(e.RelPath, "\\", "/"))
+		if strings.EqualFold(clean, normTarget) {
+			return clean, nil
+		}
+	}
+
+	// 2. Filename stem match (case-insensitive)
+	wantStem := strings.TrimSuffix(path.Base(normTarget), ".md")
+	for _, e := range entries {
+		clean := path.Clean(strings.ReplaceAll(e.RelPath, "\\", "/"))
+		if strings.HasPrefix(clean, ".braindump") || !strings.HasSuffix(strings.ToLower(clean), ".md") {
+			continue
+		}
+		stem := strings.TrimSuffix(path.Base(clean), ".md")
+		if strings.EqualFold(stem, wantStem) {
+			return clean, nil
+		}
+	}
+
+	// 3. Frontmatter alias / aliases match
+	for _, e := range entries {
+		clean := path.Clean(strings.ReplaceAll(e.RelPath, "\\", "/"))
+		if strings.HasPrefix(clean, ".braindump") || !strings.HasSuffix(strings.ToLower(clean), ".md") {
+			continue
+		}
+		raw, readErr := active.FS.ReadFile(ctx, clean)
+		if readErr != nil {
+			s.logger.Warn("failed reading note during search", "relPath", clean, "error", readErr)
+			continue
+		}
+		for _, alias := range extractFrontmatterAliases(string(raw)) {
+			if strings.EqualFold(alias, cleanTarget) {
+				return clean, nil
+			}
+		}
+	}
+
+	return normTarget, nil
+}
+
+func extractFrontmatterAliases(raw string) []string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.HasPrefix(norm, "---\n") {
+		return nil
+	}
+	end := strings.Index(norm[4:], "\n---")
+	if end < 0 {
+		return nil
+	}
+	fm := norm[4 : 4+end]
+	var aliases []string
+	inList := false
+	for _, line := range strings.Split(fm, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if inList && strings.HasPrefix(trimmed, "-") {
+			item := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "-")), `"'`)
+			if item != "" {
+				aliases = append(aliases, item)
+			}
+			continue
+		}
+		inList = false
+		colon := strings.IndexByte(trimmed, ':')
+		if colon <= 0 {
+			continue
+		}
+		key := strings.ToLower(strings.TrimSpace(trimmed[:colon]))
+		val := strings.TrimSpace(trimmed[colon+1:])
+		if key != "alias" && key != "aliases" {
+			continue
+		}
+		if val == "" {
+			inList = true
+			continue
+		}
+		if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
+			for _, part := range strings.Split(val[1:len(val)-1], ",") {
+				item := strings.Trim(strings.TrimSpace(part), `"'`)
+				if item != "" {
+					aliases = append(aliases, item)
+				}
+			}
+			continue
+		}
+		item := strings.Trim(val, `"'`)
+		if item != "" {
+			aliases = append(aliases, item)
+		}
+	}
+	return aliases
+}
+
+func normalizeMarkdownRelPath(rel string) (string, error) {
+	trimmed := strings.TrimSpace(strings.ReplaceAll(rel, "\\", "/"))
+	if trimmed == "" || trimmed == "." {
+		return "", errors.New("note path cannot be empty")
+	}
+	clean := path.Clean(strings.TrimPrefix(trimmed, "/"))
+	if clean == "." || clean == "" || clean == ".." || strings.HasPrefix(clean, "../") {
+		return "", ports.ErrPathOutsideMind
+	}
+	if clean == ".braindump" || strings.HasPrefix(clean, ".braindump/") {
+		return "", errors.New("access to .braindump/ internal directory is forbidden")
+	}
+	if !strings.HasSuffix(strings.ToLower(clean), ".md") {
+		if strings.Contains(path.Base(clean), ".") {
+			return "", errors.New("only .md note paths are permitted")
+		}
+		clean += ".md"
+	}
+	return clean, nil
+}

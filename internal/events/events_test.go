@@ -64,7 +64,7 @@ func TestCreateEvent_GuardedNamingAndCollision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateEvent 1 failed: %v", err)
 	}
-	if rec1.RelPath != "events/2026-11-28T14-30-00.md" {
+	if rec1.RelPath != "events/2026-11-28T14-30.md" {
 		t.Fatalf("unexpected RelPath: %q", rec1.RelPath)
 	}
 	if !strings.HasPrefix(rec1.ID, "evt_") {
@@ -82,7 +82,7 @@ func TestCreateEvent_GuardedNamingAndCollision(t *testing.T) {
 	if rec2.RelPath == rec1.RelPath {
 		t.Fatalf("same-second collision overwrote %q", rec1.RelPath)
 	}
-	if !strings.HasPrefix(rec2.RelPath, "events/2026-11-28T14-30-00-") || !strings.HasSuffix(rec2.RelPath, ".md") {
+	if !strings.HasPrefix(rec2.RelPath, "events/2026-11-28T14-30-") || !strings.HasSuffix(rec2.RelPath, ".md") {
 		t.Fatalf("unexpected collision path: %q", rec2.RelPath)
 	}
 	if len(created) != 2 {
@@ -95,8 +95,8 @@ func TestCreateEvent_GuardedNamingAndCollision(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteStr := string(noteBytes)
-	if !strings.Contains(noteStr, events.FooterStartMarker) || !strings.Contains(noteStr, "[[events/2026-11-28T14-30-00|2026-11-28 14:30 — Q4 Architecture Sync]]") {
-		t.Fatalf("expected Project-Alpha.md footer to contain new event link, got:\n%s", noteStr)
+	if !strings.Contains(noteStr, "---\n\n## Events") || !strings.Contains(noteStr, "[[events/2026-11-28T14-30|Q4 Architecture Sync — 2026-11-28 14:30]]") {
+		t.Fatalf("expected Project-Alpha.md footer to contain --- separator and new event link, got:\n%s", noteStr)
 	}
 }
 
@@ -176,10 +176,22 @@ func TestReconcileNoteFooter_SortingCodeFenceSafetyAndVerifyOnOpen(t *testing.T)
 	if !strings.Contains(reconciled, "fake inside code block") {
 		t.Fatalf("fenced code block marker was corrupted:\n%s", reconciled)
 	}
-	// Real footer must be sorted newest at top: t3, t2, t1.
-	idx3 := strings.Index(reconciled, "2026-11-29 09:15 — Retro")
-	idx2 := strings.Index(reconciled, "2026-11-28 14:30 — Arch Sync")
-	idx1 := strings.Index(reconciled, "2026-11-25 10:00 — Kickoff")
+	// A subsequent heading placed after ## Events must be preserved on reconciliation.
+	withFollowingSection := reconciled + "\n## Appendix\n\nKeep this section.\n"
+	reconciledWithAppendix := svc.ReconcileNoteFooter(withFollowingSection, []events.LinkedEventRef{
+		{RelPath: "events/2026-11-29T09-15-00.md", OccurredAt: t3, Title: "Retro"},
+	})
+	if !strings.Contains(reconciledWithAppendix, "## Appendix\n\nKeep this section.") {
+		t.Fatalf("expected ## Appendix after ## Events to be preserved, got:\n%s", reconciledWithAppendix)
+	}
+	// Real footer must be sorted newest at top: t3, t2, t1, without XML comment markers outside code blocks.
+	afterFence := reconciled[strings.LastIndex(reconciled, "```"):]
+	if strings.Contains(afterFence, events.FooterStartMarker) || strings.Contains(afterFence, events.FooterEndMarker) {
+		t.Fatalf("expected no XML footer markers, got:\n%s", reconciled)
+	}
+	idx3 := strings.Index(reconciled, "Retro — 2026-11-29 09:15")
+	idx2 := strings.Index(reconciled, "Arch Sync — 2026-11-28 14:30")
+	idx1 := strings.Index(reconciled, "Kickoff — 2026-11-25 10:00")
 	if !(idx3 > 0 && idx3 < idx2 && idx2 < idx1) {
 		t.Fatalf("expected newest-first order (t3 < t2 < t1), got:\n%s", reconciled)
 	}
@@ -255,7 +267,7 @@ Working on [[Projects/Project-Alpha|Alpha]] and ` + "`[[Ignored/InlineCode]]`" +
 	if previews[0].TargetNote != "People/Sarah-Chen.md" || previews[1].TargetNote != "Projects/Project-Alpha.md" {
 		t.Fatalf("unexpected targets: %+v", previews)
 	}
-	if !strings.Contains(previews[0].FormattedLine, "2026-11-28 14:30 — Live Sync") {
+	if !strings.Contains(previews[0].FormattedLine, "Live Sync — 2026-11-28 14:30") {
 		t.Fatalf("unexpected formatted line: %q", previews[0].FormattedLine)
 	}
 }
@@ -295,12 +307,10 @@ See [[events/2026-11-28T14-30-00|Q4 Architecture Sync]].
 `
 	noteMD := `# Project Alpha
 
-<!-- braindump:events:start -->
 ## Events
 
-- [[events/2026-11-28T16-00-00|2026-11-28 16:00 — Follow-up]]
-- [[events/2026-11-28T14-30-00|2026-11-28 14:30 — Q4 Architecture Sync]]
-<!-- braindump:events:end -->
+- [[events/2026-11-28T16-00-00|Follow-up — 2026-11-28 16:00]]
+- [[events/2026-11-28T14-30-00|Q4 Architecture Sync — 2026-11-28 14:30]]
 `
 	if err := fs.WriteFileAtomic(ctx, oldEventPath, []byte(eventMD), ports.WriteScopeEventEngine); err != nil {
 		t.Fatal(err)
@@ -328,10 +338,10 @@ See [[events/2026-11-28T14-30-00|Q4 Architecture Sync]].
 	if err != nil {
 		t.Fatalf("RescheduleEvent failed: %v", err)
 	}
-	if res.NewPath != "events/2026-11-29T09-00-00.md" {
+	if res.NewPath != "events/2026-11-29T09-00.md" {
 		t.Fatalf("unexpected NewPath: %q", res.NewPath)
 	}
-	if res.NewAudioPath != "assets/audio/2026-11-29T09-00-00.opus" {
+	if res.NewAudioPath != "assets/audio/2026-11-29T09-00.opus" {
 		t.Fatalf("unexpected NewAudioPath: %q", res.NewAudioPath)
 	}
 	if len(busEvents) != 1 {
@@ -346,16 +356,16 @@ See [[events/2026-11-28T14-30-00|Q4 Architecture Sync]].
 		t.Fatalf("expected old audio to be removed, got %v", err)
 	}
 
-	// New event should have updated created_at and audio frontmatter.
+	// New event should preserve immutable created_at and update audio frontmatter.
 	newEventBytes, err := fs.ReadFile(ctx, res.NewPath)
 	if err != nil {
 		t.Fatal(err)
 	}
 	newEventStr := string(newEventBytes)
-	if !strings.Contains(newEventStr, "created_at: 2026-11-29T09:00:00-07:00") {
-		t.Fatalf("created_at not updated:\n%s", newEventStr)
+	if !strings.Contains(newEventStr, "created_at: 2026-11-28T14:30:00-07:00") {
+		t.Fatalf("expected immutable created_at to be preserved:\n%s", newEventStr)
 	}
-	if !strings.Contains(newEventStr, "[[assets/audio/2026-11-29T09-00-00.opus]]") {
+	if !strings.Contains(newEventStr, "[[assets/audio/2026-11-29T09-00.opus]]") {
 		t.Fatalf("audio frontmatter not updated:\n%s", newEventStr)
 	}
 
@@ -364,7 +374,7 @@ See [[events/2026-11-28T14-30-00|Q4 Architecture Sync]].
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(otherBytes), "[[events/2026-11-29T09-00-00|Q4 Architecture Sync]]") {
+	if !strings.Contains(string(otherBytes), "[[events/2026-11-29T09-00|Q4 Architecture Sync]]") {
 		t.Fatalf("other event link not rewritten:\n%s", string(otherBytes))
 	}
 
@@ -374,8 +384,8 @@ See [[events/2026-11-28T14-30-00|Q4 Architecture Sync]].
 		t.Fatal(err)
 	}
 	noteStr := string(noteBytes)
-	idxNew := strings.Index(noteStr, "2026-11-29 09:00 — Q4 Architecture Sync")
-	idxOld := strings.Index(noteStr, "2026-11-28 16:00 — Follow-up")
+	idxNew := strings.Index(noteStr, "Q4 Architecture Sync — 2026-11-29 09:00")
+	idxOld := strings.Index(noteStr, "Follow-up — 2026-11-28 16:00")
 	if !(idxNew > 0 && idxNew < idxOld) {
 		t.Fatalf("expected rescheduled event to sort to top of Note footer, got:\n%s", noteStr)
 	}
@@ -425,7 +435,7 @@ func TestCompileDailyNote_ChronologicalOldestToNewest(t *testing.T) {
 	if daily.Cards[0].Title != "Morning Standup" || daily.Cards[1].Title != "Afternoon Sync" {
 		t.Fatalf("expected oldest-to-newest order, got %q then %q", daily.Cards[0].Title, daily.Cards[1].Title)
 	}
-	if daily.Cards[0].Body != "Morning body" {
+	if !strings.Contains(daily.Cards[0].Body, "Morning body") {
 		t.Fatalf("unexpected card body: %q", daily.Cards[0].Body)
 	}
 
@@ -466,5 +476,100 @@ func TestCreateEvent_SanitizesYAMLNewlineInjectionAndUTF8QuickCapture(t *testing
 	}
 	if len([]rune(qRec.Title)) != 80 {
 		t.Fatalf("expected 80 runes in QuickCapture title, got %d", len([]rune(qRec.Title)))
+	}
+
+	// Single-line QuickCapture must not duplicate the subject below # Heading.
+	singleRec, err := svc.QuickCaptureEvent(ctx, fs, "Weekly Security Sync", nil)
+	if err != nil {
+		t.Fatalf("QuickCaptureEvent single line failed: %v", err)
+	}
+	if strings.Count(singleRec.RawMarkdown, "Weekly Security Sync") != 1 {
+		t.Fatalf("expected subject once in RawMarkdown, got:\n%s", singleRec.RawMarkdown)
+	}
+}
+
+func TestEventFormat_HeadingSubjectBodyLinksAndFilenameTimestamp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+	now := time.Date(2026, 11, 28, 14, 30, 0, 0, time.UTC)
+	svc, err := events.NewService(testkit.NewFixedClock(now), bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	rec, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title: "Security Review",
+		Links: []string{"Security", "Architecture", "IT"},
+		Body:  "Reviewed threat model.",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(rec.RawMarkdown, "\ntitle:") {
+		t.Fatalf("expected no YAML title property, got:\n%s", rec.RawMarkdown)
+	}
+	if !strings.Contains(rec.RawMarkdown, "# Security Review\n") {
+		t.Fatalf("expected # Security Review heading in body, got:\n%s", rec.RawMarkdown)
+	}
+	if !strings.Contains(rec.RawMarkdown, "[[Security]] [[Architecture]] [[IT]]") {
+		t.Fatalf("expected inline body WikiLinks below heading, got:\n%s", rec.RawMarkdown)
+	}
+
+	// Writing an event whose filename was rescheduled must use the filename timestamp in DailyNote, not created_at.
+	rescheduledPath := "events/2026-12-01T10-15-00.md"
+	if err := fs.WriteFileAtomic(ctx, rescheduledPath, []byte("---\ntype: event\nid: evt_1\ncreated_at: 2026-11-28T14:30:00Z\n---\n\n# Security Review\n[[Security]]\n"), ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+	daily, err := svc.CompileDailyNote(ctx, fs, "2026-12-01")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(daily.Cards) != 1 {
+		t.Fatalf("expected 1 card on 2026-12-01, got %d", len(daily.Cards))
+	}
+	if daily.Cards[0].Title != "Security Review" {
+		t.Fatalf("expected Title from # heading, got %q", daily.Cards[0].Title)
+	}
+	if daily.Cards[0].TimeLabel != "10:15" {
+		t.Fatalf("expected filename time 10:15, got %q", daily.Cards[0].TimeLabel)
+	}
+}
+
+func TestRescheduleEvent_RejectsTimestampConflict(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+	now := time.Date(2026, 11, 29, 16, 0, 0, 0, time.UTC)
+	svc, err := events.NewService(testkit.NewFixedClock(now), bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Existing event at 16:00:00
+	_, err = svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title: "Existing",
+		Body:  "First",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Second event at 16:05:00
+	ev2, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title:      "Move Me",
+		OccurredAt: time.Date(2026, 11, 29, 16, 5, 0, 0, time.UTC),
+		Body:       "Second",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Rescheduling ev2 to 16:00:00 must fail with ErrEventTimestampConflict instead of creating a duplicate.
+	_, err = svc.RescheduleEvent(ctx, fs, ev2.RelPath, now)
+	if !errors.Is(err, events.ErrEventTimestampConflict) {
+		t.Fatalf("expected ErrEventTimestampConflict, got %v", err)
 	}
 }

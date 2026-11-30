@@ -1,3 +1,5 @@
+import { ThemeIcon } from "../theme";
+
 export interface SyncStatusSummary {
   state: "disabled" | "synced" | "syncing" | "offline" | "conflict" | "error";
   label: string;
@@ -110,8 +112,8 @@ export function RichStatusBar({
         )}
 
         {recordingTimer && (
-          <span style={{ color: "#e06c75", fontWeight: 600 }}>
-            🎙️ Recording Active ({recordingTimer})
+          <span style={{ color: "#e06c75", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <ThemeIcon name="recorder" size={12} /> Recording Active ({recordingTimer})
           </span>
         )}
 
@@ -124,17 +126,20 @@ export function RichStatusBar({
             color: "#9da5b4",
             fontSize: "11px",
             cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "4px",
           }}
         >
-          ☑️ {openTodoCount} Open Todos
+          <ThemeIcon name="todos" size={12} /> {openTodoCount} Open Todos
         </button>
       </div>
 
       <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
         <span>🧹 {assetTrashSummary}</span>
 
-        <span style={{ color: formatStatus.ok ? "#98c379" : "#e06c75" }}>
-          {formatStatus.ok ? "✓" : "⚠"} {formatStatus.message}
+        <span style={{ color: formatStatus.ok ? "#98c379" : "#e06c75", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          <ThemeIcon name={formatStatus.ok ? "check" : "warning"} size={12} /> {formatStatus.message}
         </span>
 
         {undockedWindowCount > 0 && (

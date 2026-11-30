@@ -29,19 +29,22 @@ describe("EventHeaderBar", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /2026-11-28 10:45/i }));
 
-    const input = screen.getByLabelText(/New event date and time/i) as HTMLInputElement;
-    expect(input.value).toBe("2026-11-28T10:45");
+    const dateInput = screen.getByLabelText(/New event date/i) as HTMLInputElement;
+    const timeInput = screen.getByLabelText(/New event time/i) as HTMLInputElement;
+    expect(dateInput.value).toBe("2026-11-28");
+    expect(timeInput.value).toBe("10:45");
 
-    fireEvent.change(input, { target: { value: "2026-11-27T09:00" } });
-    fireEvent.click(screen.getByRole("button", { name: /Reschedule/i }));
+    fireEvent.change(dateInput, { target: { value: "2026-11-27" } });
+    fireEvent.change(timeInput, { target: { value: "09:15" } });
+    fireEvent.click(screen.getByRole("button", { name: /Rename/i }));
 
     await waitFor(() => {
       expect(onRescheduleEvent).toHaveBeenCalledWith(
         "events/2026-11-28T10-45-00.md",
-        "2026-11-27T09:00:00",
+        "2026-11-27T09:15:00",
       );
     });
-    expect(screen.queryByLabelText(/New event date and time/i)).not.toBeInTheDocument();
+    expect(screen.queryByLabelText(/New event date/i)).not.toBeInTheDocument();
   });
 
   it("cancels editing on Cancel or Escape and surfaces reschedule errors", async () => {
@@ -55,15 +58,18 @@ describe("EventHeaderBar", () => {
     );
 
     fireEvent.click(screen.getByRole("button", { name: /2026-11-28 10:45/i }));
-    const input = screen.getByLabelText(/New event date and time/i);
-    fireEvent.keyDown(input, { key: "Escape" });
-    expect(screen.queryByLabelText(/New event date and time/i)).not.toBeInTheDocument();
+    const dateInput = screen.getByLabelText(/New event date/i);
+    fireEvent.keyDown(dateInput, { key: "Escape" });
+    expect(screen.queryByLabelText(/New event date/i)).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /2026-11-28 10:45/i }));
-    fireEvent.change(screen.getByLabelText(/New event date and time/i), {
-      target: { value: "2026-11-29T11:15" },
+    fireEvent.change(screen.getByLabelText(/New event date/i), {
+      target: { value: "2026-11-29" },
     });
-    fireEvent.click(screen.getByRole("button", { name: /Reschedule/i }));
+    fireEvent.change(screen.getByLabelText(/New event time/i), {
+      target: { value: "11:15" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Rename/i }));
 
     expect(await screen.findByRole("alert")).toHaveTextContent(/timestamp collision/i);
   });

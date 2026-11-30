@@ -116,11 +116,10 @@ func parseEventMarkdown(eventPath, raw string) parsedEvent {
 		}
 	}
 
-	if !out.HasCreatedAt {
-		if ts, ok := parseTimestampFromEventPath(eventPath); ok {
-			out.CreatedAt = ts
-			out.HasCreatedAt = true
-		}
+	// Filename timestamp is the authoritative occurred date/time; frontmatter created_at is an immutable audit field.
+	if ts, ok := parseTimestampFromEventPath(eventPath); ok {
+		out.CreatedAt = ts
+		out.HasCreatedAt = true
 	}
 	if out.Title == "" {
 		out.Title = extractFirstHeading(out.Body)
@@ -149,14 +148,17 @@ func parseTimestamp(s string) (time.Time, error) {
 
 func parseTimestampFromEventPath(eventPath string) (time.Time, bool) {
 	stem := eventStem(eventPath)
-	if len(stem) < 19 {
-		return time.Time{}, false
+	if len(stem) >= 19 {
+		if t, err := time.ParseInLocation("2006-01-02T15-04-05", stem[:19], time.Local); err == nil {
+			return t, true
+		}
 	}
-	t, err := time.Parse("2006-01-02T15-04-05", stem[:19])
-	if err != nil {
-		return time.Time{}, false
+	if len(stem) >= 16 {
+		if t, err := time.ParseInLocation("2006-01-02T15-04", stem[:16], time.Local); err == nil {
+			return t, true
+		}
 	}
-	return t, true
+	return time.Time{}, false
 }
 
 func eventStem(relPath string) string {
@@ -209,15 +211,6 @@ func renderEventMarkdown(rec EventRecord) string {
 	b.WriteString("type: event\n")
 	b.WriteString("id: " + sanitizeYAMLSingleLine(rec.ID) + "\n")
 	b.WriteString("created_at: " + rec.OccurredAt.Format(time.RFC3339) + "\n")
-	if rec.Title != "" {
-		b.WriteString("title: " + quoteYAMLIfNeeded(rec.Title) + "\n")
-	}
-	if len(rec.Links) > 0 {
-		b.WriteString("links:\n")
-		for _, l := range rec.Links {
-			b.WriteString(`  - "` + escapeYAMLQuoted(formatWikiLink(l)) + "\"\n")
-		}
-	}
 	if len(rec.Tags) > 0 {
 		b.WriteString("tags:\n")
 		for _, t := range rec.Tags {
@@ -231,10 +224,39 @@ func renderEventMarkdown(rec EventRecord) string {
 		}
 	}
 	b.WriteString("---\n\n")
+
 	body := strings.TrimLeft(strings.ReplaceAll(rec.Body, "\r\n", "\n"), "\n")
-	b.WriteString(body)
-	if body != "" && !strings.HasSuffix(body, "\n") {
-		b.WriteByte('\n')
+	if rec.Title != "" && !strings.HasPrefix(body, "# ") {
+		b.WriteString("# " + sanitizeYAMLSingleLine(rec.Title) + "\n")
+	} else if strings.HasPrefix(body, "# ") {
+		idx := strings.IndexByte(body, '\n')
+		if idx == -1 {
+			b.WriteString(body + "\n")
+			body = ""
+		} else {
+			b.WriteString(body[:idx+1])
+			body = strings.TrimLeft(body[idx+1:], "\n")
+		}
+	}
+
+	var missingLinks []string
+	for _, l := range rec.Links {
+		wiki := formatWikiLink(l)
+		if !strings.Contains(body, wiki) {
+			missingLinks = append(missingLinks, wiki)
+		}
+	}
+	if len(missingLinks) > 0 {
+		b.WriteString(strings.Join(missingLinks, " ") + "\n")
+	}
+	if body != "" {
+		if rec.Title != "" || len(missingLinks) > 0 {
+			b.WriteByte('\n')
+		}
+		b.WriteString(body)
+		if !strings.HasSuffix(body, "\n") {
+			b.WriteByte('\n')
+		}
 	}
 	return b.String()
 }
@@ -441,7 +463,7 @@ func formatFooterLine(ref LinkedEventRef) string {
 	safeTitle := sanitizeYAMLSingleLine(ref.Title)
 	safeTitle = strings.ReplaceAll(safeTitle, "]]", "] ]")
 	if safeTitle != "" {
-		label = ts + " — " + safeTitle
+		label = safeTitle + " — " + ts
 	}
 	return fmt.Sprintf("- [[%s|%s]]", target, label)
 }
@@ -484,12 +506,13 @@ func (s *Service) ReconcileNoteFooter(noteContent string, linkedEvents []LinkedE
 	}
 
 	var footer strings.Builder
-	footer.WriteString(FooterStartMarker + "\n")
-	footer.WriteString("## Events\n\n")
-	for _, ref := range deduped {
-		footer.WriteString(formatFooterLine(ref) + "\n")
+	footer.WriteString("---\n\n## Events\n\n")
+	for i, ref := range deduped {
+		if i > 0 {
+			footer.WriteByte('\n')
+		}
+		footer.WriteString(formatFooterLine(ref))
 	}
-	footer.WriteString(FooterEndMarker)
 
 	var out strings.Builder
 	if before != "" {
@@ -509,7 +532,8 @@ func findFooterSpanOutsideFences(lines []string) (int, int) {
 	inFence := false
 	var fenceChar byte
 	var fenceLen int
-	startIdx := -1
+	markerStartIdx := -1
+	headingStartIdx := -1
 	for i, line := range lines {
 		if fc, fl, ok := parseFenceOpener(line); ok {
 			if !inFence {
@@ -525,13 +549,62 @@ func findFooterSpanOutsideFences(lines []string) (int, int) {
 			continue
 		}
 		trimmed := strings.TrimSpace(line)
-		if startIdx < 0 && trimmed == FooterStartMarker {
-			startIdx = i
-		} else if startIdx >= 0 && trimmed == FooterEndMarker {
-			return startIdx, i
+		if markerStartIdx < 0 && trimmed == FooterStartMarker {
+			markerStartIdx = i
+		} else if markerStartIdx >= 0 && trimmed == FooterEndMarker {
+			return markerStartIdx, i
+		} else if markerStartIdx < 0 && headingStartIdx < 0 && trimmed == "## Events" {
+			headingStartIdx = i
 		}
 	}
+	if headingStartIdx >= 0 {
+		start := headingStartIdx
+		for j := headingStartIdx - 1; j >= 0; j-- {
+			t := strings.TrimSpace(lines[j])
+			if t == "" {
+				continue
+			}
+			if t == "---" {
+				start = j
+			}
+			break
+		}
+		// Bound the markerless ## Events section so content under a subsequent heading is preserved.
+		end := len(lines) - 1
+		inTailFence := false
+		var tailChar byte
+		var tailLen int
+		for j := headingStartIdx + 1; j < len(lines); j++ {
+			if fc, fl, ok := parseFenceOpener(lines[j]); ok {
+				if !inTailFence {
+					inTailFence = true
+					tailChar = fc
+					tailLen = fl
+				} else if isFenceCloser(lines[j], tailChar, tailLen) {
+					inTailFence = false
+				}
+				continue
+			}
+			if inTailFence {
+				continue
+			}
+			if isMarkdownHeading(lines[j]) {
+				end = j - 1
+				break
+			}
+		}
+		return start, end
+	}
 	return -1, -1
+}
+
+func isMarkdownHeading(line string) bool {
+	trimmed := strings.TrimLeft(line, " \t")
+	hashes := 0
+	for hashes < len(trimmed) && hashes < 7 && trimmed[hashes] == '#' {
+		hashes++
+	}
+	return hashes >= 1 && hashes <= 6 && hashes < len(trimmed) && (trimmed[hashes] == ' ' || trimmed[hashes] == '\t')
 }
 
 func deduplicateAndSortEventsNewestFirst(refs []LinkedEventRef) []LinkedEventRef {
@@ -626,10 +699,15 @@ func extractFooterRefs(noteContent string) []LinkedEventRef {
 		relPath := strings.TrimSuffix(target, ".md") + ".md"
 		var ts time.Time
 		title := alias
-		if dashIdx := strings.Index(alias, " — "); dashIdx >= 0 {
-			if parsed, err := time.Parse("2006-01-02 15:04", strings.TrimSpace(alias[:dashIdx])); err == nil {
+		if dashIdx := strings.LastIndex(alias, " — "); dashIdx >= 0 {
+			right := strings.TrimSpace(alias[dashIdx+len(" — "):])
+			left := strings.TrimSpace(alias[:dashIdx])
+			if parsed, err := time.Parse("2006-01-02 15:04", right); err == nil {
 				ts = parsed
-				title = strings.TrimSpace(alias[dashIdx+len(" — "):])
+				title = left
+			} else if parsed, err := time.Parse("2006-01-02 15:04", left); err == nil {
+				ts = parsed
+				title = right
 			}
 		} else if parsed, err := time.Parse("2006-01-02 15:04", strings.TrimSpace(alias)); err == nil {
 			ts = parsed
@@ -756,16 +834,22 @@ func rewriteSingleEventWikiInner(inner, oldStem, newStem string, newTime time.Ti
 		return newTarget, true
 	}
 
-	// If alias looks like a canonical timestamp label ("YYYY-MM-DD HH:mm" or "YYYY-MM-DD HH:mm — ..."), update timestamp.
+	newTS := newTime.Format("2006-01-02 15:04")
+	// Handle "<Title> — YYYY-MM-DD HH:mm" (canonical) and legacy "YYYY-MM-DD HH:mm — <Title>".
+	if dashIdx := strings.LastIndex(aliasPart, " — "); dashIdx >= 0 {
+		right := strings.TrimSpace(aliasPart[dashIdx+len(" — "):])
+		if _, err := time.Parse("2006-01-02 15:04", right); err == nil {
+			return newTarget + "|" + aliasPart[:dashIdx] + " — " + newTS, true
+		}
+	}
 	if len(aliasPart) >= 16 {
 		if _, err := time.Parse("2006-01-02 15:04", aliasPart[:16]); err == nil {
-			newTS := newTime.Format("2006-01-02 15:04")
 			if strings.HasPrefix(aliasPart[16:], " — ") {
-				return newTarget + "|" + newTS + aliasPart[16:], true
+				return newTarget + "|" + strings.TrimSpace(aliasPart[16+len(" — "):]) + " — " + newTS, true
 			}
 			if len(aliasPart) == 16 {
 				if title != "" {
-					return newTarget + "|" + newTS + " — " + title, true
+					return newTarget + "|" + title + " — " + newTS, true
 				}
 				return newTarget + "|" + newTS, true
 			}

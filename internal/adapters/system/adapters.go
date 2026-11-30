@@ -28,7 +28,7 @@ func NewRealClock() RealClock {
 }
 
 func (RealClock) Now() time.Time {
-	return time.Now().UTC()
+	return time.Now()
 }
 
 // CommandRunner starts an external command without waiting for it to finish.

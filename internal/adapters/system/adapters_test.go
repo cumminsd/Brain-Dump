@@ -34,11 +34,11 @@ func (r *fakeRunner) Run(_ context.Context, name string, args ...string) error {
 	return r.err
 }
 
-func TestRealClock_ReturnsUTCNow(t *testing.T) {
+func TestRealClock_ReturnsLocalNow(t *testing.T) {
 	t.Parallel()
-	before := time.Now().UTC().Add(-time.Second)
+	before := time.Now().Add(-time.Second)
 	got := system.NewRealClock().Now()
-	if got.Location() != time.UTC || got.Before(before) {
+	if got.Location() != time.Local || got.Before(before) {
 		t.Fatalf("unexpected clock value %v", got)
 	}
 }

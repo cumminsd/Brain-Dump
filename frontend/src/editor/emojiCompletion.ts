@@ -3,6 +3,7 @@ import {
   type Completion,
   type CompletionContext,
   type CompletionResult,
+  type CompletionSource,
 } from "@codemirror/autocomplete";
 import { EditorSelection, EditorState } from "@codemirror/state";
 
@@ -97,6 +98,9 @@ const autoReplaceClosedShortcode = EditorState.transactionFilter.of((tr) => {
   ];
 });
 
-export function emojiCompletionExtension() {
-  return [autocompletion({ override: [emojiCompletionSource] }), autoReplaceClosedShortcode];
+export function emojiCompletionExtension(extraSources: CompletionSource[] = []) {
+  return [
+    autocompletion({ override: [emojiCompletionSource, ...extraSources] }),
+    autoReplaceClosedShortcode,
+  ];
 }

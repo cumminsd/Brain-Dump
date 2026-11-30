@@ -1,78 +1,96 @@
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
-import type { QuickCaptureModalProps, QuickCaptureMode } from "./types";
-
-const ISO_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+import { useEffect, useMemo, useState, type FormEvent, type KeyboardEvent } from "react";
+import { ThemeIcon } from "../theme";
+import type { QuickCaptureModalProps } from "./types";
 
 export function QuickCaptureModal({
   isOpen,
   onClose,
   onSubmit,
   availableNotes = [],
-  availableCategories = [],
-  initialMode = "event",
 }: QuickCaptureModalProps) {
-  const [mode, setMode] = useState<QuickCaptureMode>(initialMode);
   const [text, setText] = useState("");
+  const [linkQuery, setLinkQuery] = useState("");
+  const [activeOptionIdx, setActiveOptionIdx] = useState(0);
   const [linkedNotes, setLinkedNotes] = useState<string[]>([]);
-  const [category, setCategory] = useState("");
-  const [due, setDue] = useState("");
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
-      setMode(initialMode);
       setText("");
+      setLinkQuery("");
+      setActiveOptionIdx(0);
       setLinkedNotes([]);
-      setCategory("");
-      setDue("");
       setSubmitError(null);
     }
-  }, [isOpen, initialMode]);
+  }, [isOpen]);
+
+  const matchingNotes = useMemo(() => {
+    const q = linkQuery.trim().toLowerCase();
+    if (!q) {
+      return [];
+    }
+    const results: Array<{ display: string; value: string }> = [];
+    for (const raw of availableNotes) {
+      const path = typeof raw === "string" ? raw : raw.path;
+      const aliases = typeof raw === "string" ? [] : raw.aliases ?? [];
+      const value = aliases.length > 0 ? `${path}|${aliases[0]}` : path;
+      if (linkedNotes.includes(value) || linkedNotes.includes(path)) {
+        continue;
+      }
+      const matchesPath = path.toLowerCase().includes(q);
+      const matchedAlias = aliases.find((a) => a.toLowerCase().includes(q));
+      if (matchesPath || matchedAlias) {
+        results.push({
+          display: aliases.length > 0 ? `${aliases[0]} (${path})` : path,
+          value,
+        });
+      }
+      if (results.length >= 8) {
+        break;
+      }
+    }
+    return results;
+  }, [availableNotes, linkQuery, linkedNotes]);
 
   if (!isOpen) {
     return null;
   }
 
-  const toggleNote = (note: string) => {
-    setLinkedNotes((prev) =>
-      prev.includes(note) ? prev.filter((item) => item !== note) : [...prev, note],
-    );
+  const addLinkedNote = (note: string) => {
+    const trimmed = note.trim();
+    if (!trimmed) {
+      return;
+    }
+    setLinkedNotes((prev) => (prev.includes(trimmed) ? prev : [...prev, trimmed]));
+    setLinkQuery("");
   };
 
-  const resetForm = () => {
-    setText("");
-    setLinkedNotes([]);
-    setCategory("");
-    setDue("");
-    setSubmitError(null);
+  const removeLinkedNote = (note: string) => {
+    setLinkedNotes((prev) => prev.filter((item) => item !== note));
   };
 
   const submitCapture = async () => {
-    const trimmed = text.replace(/[\r\n]+/g, " ").trim();
-    if (!trimmed || isSubmitting) {
+    const trimmed = text.trim();
+    if (!trimmed) {
       return;
     }
-    const cleanDue = due.trim();
-    if (mode === "todo" && cleanDue && !ISO_DATE_RE.test(cleanDue)) {
-      setSubmitError("Due date must use YYYY-MM-DD format");
-      return;
-    }
-
     setIsSubmitting(true);
     setSubmitError(null);
     try {
       await onSubmit({
-        mode,
+        mode: "event",
         text: trimmed,
         linkedNotes,
-        category: category.replace(/[\r\n]+/g, " ").trim() || undefined,
-        due: mode === "todo" && cleanDue ? cleanDue : undefined,
+        category: undefined,
+        due: undefined,
       });
-      resetForm();
+      setText("");
+      setLinkQuery("");
+      setLinkedNotes([]);
       onClose();
     } catch (err) {
-      setSubmitError(err instanceof Error ? err.message : "Failed to capture item");
+      setSubmitError(err instanceof Error ? err.message : "Failed to create event");
     } finally {
       setIsSubmitting(false);
     }
@@ -97,40 +115,48 @@ export function QuickCaptureModal({
     }
   };
 
+  const handleLinkInputKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "ArrowDown" && matchingNotes.length > 0) {
+      e.preventDefault();
+      setActiveOptionIdx((prev) => (prev + 1) % matchingNotes.length);
+      return;
+    }
+    if (e.key === "ArrowUp" && matchingNotes.length > 0) {
+      e.preventDefault();
+      setActiveOptionIdx((prev) => (prev - 1 + matchingNotes.length) % matchingNotes.length);
+      return;
+    }
+    if (e.key === "Enter") {
+      e.preventDefault();
+      if (matchingNotes.length > 0) {
+        const chosen = matchingNotes[activeOptionIdx] ?? matchingNotes[0];
+        addLinkedNote(chosen.value);
+        setActiveOptionIdx(0);
+      } else if (linkQuery.trim()) {
+        addLinkedNote(linkQuery.trim());
+      }
+    }
+  };
+
   return (
     <div className="bd-modal-backdrop" onKeyDown={handleDialogKeyDown}>
       <div
         role="dialog"
         aria-modal="true"
-        aria-label="Quick Capture"
+        aria-label="New Event"
         className="bd-modal-dialog"
       >
         <div className="bd-daily-card-header">
-          <div className="bd-feature-controls">
-            <button
-              type="button"
-              className={`bd-btn${mode === "event" ? " bd-btn-primary" : ""}`}
-              aria-pressed={mode === "event"}
-              onClick={() => setMode("event")}
-            >
-              Quick Event
-            </button>
-            <button
-              type="button"
-              className={`bd-btn${mode === "todo" ? " bd-btn-primary" : ""}`}
-              aria-pressed={mode === "todo"}
-              onClick={() => setMode("todo")}
-            >
-              Quick Todo
-            </button>
-          </div>
+          <span style={{ fontWeight: 600, fontSize: "14px", color: "#e5c07b" }}>
+            New Event
+          </span>
           <button
             type="button"
             className="bd-btn"
-            aria-label="Close Quick Capture"
+            aria-label="Close New Event"
             onClick={onClose}
           >
-            ✕
+            <ThemeIcon name="close" size={14} />
           </button>
         </div>
 
@@ -138,12 +164,8 @@ export function QuickCaptureModal({
           <input
             type="text"
             className="bd-input"
-            aria-label="Capture text"
-            placeholder={
-              mode === "event"
-                ? "Log an event note..."
-                : "Describe a todo..."
-            }
+            aria-label="Event subject"
+            placeholder="Event subject..."
             value={text}
             onChange={(e) => setText(e.target.value)}
             onKeyDown={handleInputKeyDown}
@@ -151,51 +173,89 @@ export function QuickCaptureModal({
             autoFocus
           />
 
-          {availableNotes.length > 0 ? (
-            <div className="bd-feature-controls">
-              <span style={{ fontSize: "11px", color: "#9da5b4" }}>Link Notes:</span>
-              {availableNotes.map((note) => {
-                const selected = linkedNotes.includes(note);
-                return (
+          <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+            <div style={{ display: "flex", gap: "6px" }}>
+              <input
+                type="text"
+                className="bd-input"
+                aria-label="Link note"
+                placeholder="Link a note (type to search)..."
+                value={linkQuery}
+                onChange={(e) => {
+                  setLinkQuery(e.target.value);
+                  setActiveOptionIdx(0);
+                }}
+                onKeyDown={handleLinkInputKeyDown}
+                disabled={isSubmitting}
+                style={{ flex: 1 }}
+              />
+              {linkQuery.trim() ? (
+                <button
+                  type="button"
+                  className="bd-btn"
+                  onClick={() => addLinkedNote(matchingNotes[0]?.value ?? linkQuery.trim())}
+                >
+                  + Link
+                </button>
+              ) : null}
+            </div>
+
+            {matchingNotes.length > 0 ? (
+              <div
+                role="listbox"
+                aria-label="Matching notes"
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "2px",
+                  maxHeight: "140px",
+                  overflowY: "auto",
+                  background: "#181a1f",
+                  border: "1px solid #3e4451",
+                  borderRadius: "4px",
+                  padding: "4px",
+                }}
+              >
+                {matchingNotes.map((item, idx) => {
+                  const isActive = idx === activeOptionIdx;
+                  return (
+                    <button
+                      key={item.value}
+                      type="button"
+                      role="option"
+                      aria-selected={isActive}
+                      className={`bd-btn${isActive ? " bd-btn-primary" : ""}`}
+                      style={{
+                        textAlign: "left",
+                        justifyContent: "flex-start",
+                        background: isActive ? "rgba(97, 175, 239, 0.25)" : "transparent",
+                        border: isActive ? "1px solid #61afef" : "1px solid transparent",
+                        color: isActive ? "#ffffff" : "#dcdfe4",
+                      }}
+                      onMouseEnter={() => setActiveOptionIdx(idx)}
+                      onClick={() => addLinkedNote(item.value)}
+                    >
+                      {item.display}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
+
+            {linkedNotes.length > 0 ? (
+              <div className="bd-feature-controls">
+                {linkedNotes.map((note) => (
                   <button
                     key={note}
                     type="button"
-                    className={`bd-btn${selected ? " bd-btn-primary" : ""}`}
-                    aria-pressed={selected}
-                    onClick={() => toggleNote(note)}
+                    className="bd-btn bd-btn-primary"
+                    title="Click to remove link"
+                    onClick={() => removeLinkedNote(note)}
                   >
-                    [[{note}]]
+                    [[{note}]] ×
                   </button>
-                );
-              })}
-            </div>
-          ) : null}
-
-          <div className="bd-feature-controls">
-            {availableCategories.length > 0 ? (
-              <select
-                className="bd-select"
-                aria-label="Category"
-                value={category}
-                onChange={(e) => setCategory(e.target.value)}
-              >
-                <option value="">No category</option>
-                {availableCategories.map((cat) => (
-                  <option key={cat} value={cat}>
-                    {cat}
-                  </option>
                 ))}
-              </select>
-            ) : null}
-
-            {mode === "todo" ? (
-              <input
-                type="date"
-                className="bd-input"
-                aria-label="Due date"
-                value={due}
-                onChange={(e) => setDue(e.target.value)}
-              />
+              </div>
             ) : null}
           </div>
 
@@ -207,14 +267,14 @@ export function QuickCaptureModal({
 
           <div className="bd-daily-card-header">
             <span style={{ fontSize: "11px", color: "#7f848e" }}>
-              Enter / Cmd+Enter to capture • Esc to cancel
+              Enter / Cmd+Enter to create • Esc to cancel
             </span>
             <button
               type="submit"
               className="bd-btn bd-btn-primary"
               disabled={isSubmitting || !text.trim()}
             >
-              Capture
+              Create Event
             </button>
           </div>
         </form>

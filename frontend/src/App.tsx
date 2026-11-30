@@ -1,8 +1,23 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { MarkdownLiveEditor } from "./editor";
-import { DailyNoteView, TodoBoardView } from "./features";
+import {
+  DailyNoteView,
+  EventHeaderBar,
+  QuickCaptureModal,
+  TodoBoardView,
+  type DailyEventEntry,
+  type QuickCapturePayload,
+  type TodoItem,
+} from "./features";
+import { createThemeIconElement } from "./theme";
 import { DocumentViewport, createViewerDeps, detectDocumentKind } from "./viewers";
-import { WorkspaceLayout, type PaneTabState, type WorkspaceTab } from "./workspace";
+import {
+  WorkspaceLayout,
+  type ExplorerItem,
+  type LeftPanelSearchHit,
+  type PaneTabState,
+  type WorkspaceTab,
+} from "./workspace";
 
 export interface HealthReport {
   appName: string;
@@ -15,76 +30,173 @@ export interface SystemGateway {
   getHealthStatus(): Promise<HealthReport>;
 }
 
+export interface MindSummary {
+  mindId: string;
+  name: string;
+  rootDir: string;
+  active: boolean;
+}
+
+export interface WorkspaceState {
+  activeMind: MindSummary | null;
+  minds: MindSummary[];
+  files: ExplorerItem[];
+}
+
+export interface NoteDocument {
+  relPath: string;
+  title: string;
+  content: string;
+  isEvent: boolean;
+}
+
+export interface DailyNoteCard {
+  eventPath: string;
+  eventId: string;
+  title: string;
+  occurredAt: string;
+  timeLabel: string;
+  body: string;
+  rawMarkdown: string;
+}
+
+export interface DailyNoteData {
+  uri: string;
+  date: string;
+  cards: DailyNoteCard[];
+}
+
+export interface BackendTodo {
+  todoId: string;
+  sourcePath: string;
+  sourceKind: string;
+  lineNumber: number;
+  lineFingerprint: string;
+  completed: boolean;
+  body: string;
+  category?: string;
+  dueDate?: string;
+  priority?: string;
+  properties?: Record<string, string>;
+}
+
+export interface WorkspaceGateway {
+  getWorkspaceState(): Promise<WorkspaceState>;
+  createMind(name: string): Promise<WorkspaceState>;
+  switchMind(mindId: string): Promise<WorkspaceState>;
+  listFiles(): Promise<ExplorerItem[]>;
+  readNote(relPath: string): Promise<NoteDocument>;
+  createNote(relPath: string): Promise<NoteDocument>;
+  saveNote(relPath: string, content: string): Promise<void>;
+  quickCapture(
+    text: string,
+    linkedNotes: string[],
+  ): Promise<{ id: string; relPath: string; title: string; occurredAt: string; body: string; rawMarkdown: string }>;
+  getDailyNote(dateYYYYMMDD: string): Promise<DailyNoteData>;
+  listTodos(filterMode: string): Promise<BackendTodo[]>;
+  toggleTodo(
+    relPath: string,
+    lineNumber: number,
+    lineFingerprint: string,
+    checked: boolean,
+  ): Promise<BackendTodo>;
+  searchNotes(query: string): Promise<LeftPanelSearchHit[]>;
+  rescheduleEvent?: (
+    oldEventPath: string,
+    newOccurredAtISO: string,
+  ) => Promise<{ oldPath: string; newPath: string }>;
+  resolveWikiLink?: (target: string) => Promise<string>;
+}
+
 export interface AppProps {
   gateway: SystemGateway;
+  workspaceGateway?: WorkspaceGateway;
   initialPanes?: PaneTabState[];
 }
 
-export function App({ gateway, initialPanes }: AppProps) {
+function mapBackendTodoToItem(t: BackendTodo): TodoItem {
+  const parts = t.sourcePath.split("/");
+  const fileName = parts[parts.length - 1] ?? t.sourcePath;
+  return {
+    id: t.todoId,
+    text: t.body,
+    completed: t.completed,
+    category: t.category,
+    due: t.dueDate,
+    priority: t.priority,
+    properties: t.properties,
+    sourcePath: t.sourcePath,
+    sourceLabel: fileName.replace(/\.md$/i, ""),
+    sourceType: t.sourceKind === "event" ? "event" : "note",
+  };
+}
+
+export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
+  const [workspaceLoaded, setWorkspaceLoaded] = useState(!workspaceGateway);
+  const [newMindName, setNewMindName] = useState("Personal");
+  const [creatingMind, setCreatingMind] = useState(false);
+
   const [noteBuffers, setNoteBuffers] = useState<Record<string, string>>({});
+  const [loadedNotes, setLoadedNotes] = useState<Record<string, boolean>>({});
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved">("saved");
 
-  const viewerDeps = useMemo(
-    () =>
-      createViewerDeps(async () => {
-        return new ArrayBuffer(0);
-      }),
-    [],
-  );
+  const [dailyNotesByDate, setDailyNotesByDate] = useState<Record<string, DailyEventEntry[]>>({});
+  const [todos, setTodos] = useState<BackendTodo[]>([]);
+  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const [requestOpenUri, setRequestOpenUri] = useState<{ uri: string; title?: string; seq: number } | null>(null);
+  const [requestRenameTab, setRequestRenameTab] = useState<{ oldPath: string; newPath: string; seq: number } | null>(null);
+  const [openTabUris, setOpenTabUris] = useState<string[]>([]);
+  const [showLineNumbers, setShowLineNumbers] = useState<boolean>(() => {
+    try {
+      return globalThis.localStorage?.getItem("braindump.showLineNumbers") === "true";
+    } catch {
+      return false;
+    }
+  });
 
-  const renderTabContent = useCallback(
-    (tab: WorkspaceTab) => {
-      if (tab.uri.startsWith("daily://")) {
-        const rawDate = tab.uri.slice("daily://".length);
-        const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
-          ? rawDate
-          : new Date().toISOString().slice(0, 10);
-        return (
-          <DailyNoteView
-            date={date}
-            events={[]}
-            onNavigateDate={() => undefined}
-            onOpenEvent={() => undefined}
-            onToggleTodo={() => undefined}
-          />
-        );
-      }
-      if (tab.uri === "todos://board" || tab.uri === "todos://") {
-        return (
-          <TodoBoardView
-            title="Work Mind Todos"
-            todos={[]}
-            onToggleTodo={() => undefined}
-            onOpenSource={() => undefined}
-          />
-        );
-      }
-      const kind = detectDocumentKind(tab.uri);
-      if (kind !== "unsupported") {
-        return (
-          <DocumentViewport
-            relPath={tab.uri}
-            mode="tab"
-            deps={viewerDeps}
-            onOpenInNewTab={() => undefined}
-            onOpenInExternalApp={() => undefined}
-            onViewerStateChange={() => undefined}
-          />
-        );
-      }
-      const value = noteBuffers[tab.uri] ?? `# ${tab.title}\n`;
-      return (
-        <MarkdownLiveEditor
-          value={value}
-          onChange={(next) => {
-            setNoteBuffers((prev) => ({ ...prev, [tab.uri]: next }));
-          }}
-        />
-      );
-    },
-    [noteBuffers, viewerDeps],
-  );
+  const handleToggleLineNumbers = useCallback((show: boolean) => {
+    setShowLineNumbers(show);
+    try {
+      globalThis.localStorage?.setItem("braindump.showLineNumbers", String(show));
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }, []);
+
+  const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const pendingSavesRef = useRef<Record<string, string>>({});
+  const loadingNotesRef = useRef<Set<string>>(new Set());
+  const loadingDailyRef = useRef<Set<string>>(new Set());
+  const openSeqRef = useRef(0);
+
+  const queueOpenUri = useCallback((uri: string, title?: string) => {
+    openSeqRef.current += 1;
+    setRequestOpenUri({ uri, title, seq: openSeqRef.current });
+  }, []);
+
+  const queueRenameTab = useCallback((oldPath: string, newPath: string) => {
+    openSeqRef.current += 1;
+    setRequestRenameTab({ oldPath, newPath, seq: openSeqRef.current });
+  }, []);
+
+  const refreshWorkspaceFilesAndTodos = useCallback(async () => {
+    if (!workspaceGateway) {
+      return;
+    }
+    try {
+      const [files, todoList] = await Promise.all([
+        workspaceGateway.listFiles(),
+        workspaceGateway.listTodos("all"),
+      ]);
+      setWorkspace((prev) => (prev ? { ...prev, files: files ?? [] } : prev));
+      setTodos(todoList ?? []);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to refresh workspace");
+    }
+  }, [workspaceGateway]);
 
   useEffect(() => {
     let active = true;
@@ -105,29 +217,609 @@ export function App({ gateway, initialPanes }: AppProps) {
     };
   }, [gateway]);
 
+  useEffect(() => {
+    if (!workspaceGateway) {
+      return;
+    }
+    let active = true;
+    workspaceGateway
+      .getWorkspaceState()
+      .then(async (state) => {
+        if (!active) {
+          return;
+        }
+        setWorkspace(state);
+        setWorkspaceLoaded(true);
+        if (state.activeMind) {
+          const todoList = await workspaceGateway.listTodos("all");
+          if (active) {
+            setTodos(todoList ?? []);
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : "Failed to load Mind");
+          setWorkspaceLoaded(true);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [workspaceGateway]);
+
+  useEffect(() => {
+    const flushPendingSaves = () => {
+      const timers = saveTimersRef.current;
+      for (const timer of Object.values(timers)) {
+        clearTimeout(timer);
+      }
+      saveTimersRef.current = {};
+      if (!workspaceGateway) {
+        return;
+      }
+      const pending = pendingSavesRef.current;
+      const entries = Object.entries(pending);
+      pendingSavesRef.current = {};
+      for (const [relPath, content] of entries) {
+        void workspaceGateway.saveNote(relPath, content).catch((err: unknown) => {
+          setError(err instanceof Error ? err.message : `Failed to save ${relPath}`);
+        });
+      }
+    };
+    window.addEventListener("beforeunload", flushPendingSaves);
+    return () => {
+      window.removeEventListener("beforeunload", flushPendingSaves);
+      flushPendingSaves();
+    };
+  }, [workspaceGateway]);
+
+  const viewerDeps = useMemo(
+    () =>
+      createViewerDeps(async () => {
+        return new ArrayBuffer(0);
+      }),
+    [],
+  );
+
+  const ensureNoteLoaded = useCallback(
+    (relPath: string) => {
+      if (!workspaceGateway || loadedNotes[relPath] || loadingNotesRef.current.has(relPath)) {
+        return;
+      }
+      loadingNotesRef.current.add(relPath);
+      workspaceGateway
+        .readNote(relPath)
+        .then((doc) => {
+          setLoadedNotes((prev) => ({ ...prev, [relPath]: true }));
+          setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
+        })
+        .catch((err: unknown) => {
+          setLoadedNotes((prev) => ({ ...prev, [relPath]: false }));
+          setError(err instanceof Error ? err.message : `Failed to open ${relPath}`);
+        })
+        .finally(() => {
+          loadingNotesRef.current.delete(relPath);
+        });
+    },
+    [loadedNotes, workspaceGateway],
+  );
+
+  const ensureDailyLoaded = useCallback(
+    (date: string) => {
+      if (!workspaceGateway || dailyNotesByDate[date] || loadingDailyRef.current.has(date)) {
+        return;
+      }
+      loadingDailyRef.current.add(date);
+      workspaceGateway
+        .getDailyNote(date)
+        .then((daily) => {
+          const entries: DailyEventEntry[] = (daily.cards ?? []).map((c) => ({
+            id: c.eventId,
+            path: c.eventPath,
+            title: c.title,
+            createdAt: c.occurredAt,
+            body: c.body,
+          }));
+          setDailyNotesByDate((prev) => ({ ...prev, [date]: entries }));
+        })
+        .catch((err: unknown) => {
+          setError(err instanceof Error ? err.message : `Failed to load daily note ${date}`);
+        })
+        .finally(() => {
+          loadingDailyRef.current.delete(date);
+        });
+    },
+    [dailyNotesByDate, workspaceGateway],
+  );
+
+  useEffect(() => {
+    if (!workspaceGateway || !workspace?.activeMind) {
+      return;
+    }
+    for (const uri of openTabUris) {
+      if (uri.startsWith("daily://")) {
+        const rawDate = uri.slice("daily://".length);
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+          ? rawDate
+          : new Date().toISOString().slice(0, 10);
+        ensureDailyLoaded(date);
+        continue;
+      }
+      if (uri === "todos://board" || uri === "todos://") {
+        continue;
+      }
+      if (detectDocumentKind(uri) !== "unsupported") {
+        continue;
+      }
+      ensureNoteLoaded(uri);
+    }
+  }, [ensureDailyLoaded, ensureNoteLoaded, openTabUris, workspace?.activeMind, workspaceGateway]);
+
+  const handleCreateMind = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!workspaceGateway || !newMindName.trim()) {
+      return;
+    }
+    setCreatingMind(true);
+    try {
+      const next = await workspaceGateway.createMind(newMindName.trim());
+      setWorkspace(next);
+      setError(null);
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to create Mind");
+    } finally {
+      setCreatingMind(false);
+    }
+  };
+
+  const handleCreateNote = useCallback(
+    async (relPath: string) => {
+      if (!workspaceGateway) {
+        return;
+      }
+      try {
+        const doc = await workspaceGateway.createNote(relPath);
+        setLoadedNotes((prev) => ({ ...prev, [doc.relPath]: true }));
+        setNoteBuffers((prev) => ({ ...prev, [doc.relPath]: doc.content }));
+        await refreshWorkspaceFilesAndTodos();
+        queueOpenUri(doc.relPath, doc.title);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : `Failed to create ${relPath}`);
+      }
+    },
+    [queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
+  const handleNoteChange = useCallback(
+    (relPath: string, next: string) => {
+      setNoteBuffers((prev) => ({ ...prev, [relPath]: next }));
+      if (!workspaceGateway) {
+        return;
+      }
+      pendingSavesRef.current[relPath] = next;
+      setSaveState("unsaved");
+      if (saveTimersRef.current[relPath]) {
+        clearTimeout(saveTimersRef.current[relPath]);
+      }
+      saveTimersRef.current[relPath] = setTimeout(() => {
+        delete saveTimersRef.current[relPath];
+        delete pendingSavesRef.current[relPath];
+        setSaveState("saving");
+        workspaceGateway
+          .saveNote(relPath, next)
+          .then(() => {
+            setSaveState("saved");
+            if (relPath.startsWith("events/")) {
+              setDailyNotesByDate({});
+            }
+            return refreshWorkspaceFilesAndTodos();
+          })
+          .catch((err: unknown) => {
+            setSaveState("unsaved");
+            setError(err instanceof Error ? err.message : `Failed to save ${relPath}`);
+          });
+      }, 350);
+    },
+    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
+  const handleToggleTodo = useCallback(
+    async (todoId: string, completed: boolean) => {
+      if (!workspaceGateway) {
+        return;
+      }
+      const target = todos.find((t) => t.todoId === todoId);
+      if (!target) {
+        return;
+      }
+      try {
+        await workspaceGateway.toggleTodo(
+          target.sourcePath,
+          target.lineNumber,
+          target.lineFingerprint,
+          completed,
+        );
+        await refreshWorkspaceFilesAndTodos();
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to toggle todo");
+      }
+    },
+    [refreshWorkspaceFilesAndTodos, todos, workspaceGateway],
+  );
+
+  const handleQuickCaptureSubmit = useCallback(
+    async (payload: QuickCapturePayload) => {
+      if (!workspaceGateway) {
+        return;
+      }
+      if (payload.mode === "event") {
+        const ev = await workspaceGateway.quickCapture(payload.text, payload.linkedNotes);
+        const dateKey = ev.occurredAt.slice(0, 10);
+        setDailyNotesByDate((prev) => {
+          const copy = { ...prev };
+          delete copy[dateKey];
+          return copy;
+        });
+        // Re-fetch any open/cached linked notes so their updated ## Events footer appears immediately.
+        for (const rawTarget of payload.linkedNotes) {
+          const notePath = workspaceGateway.resolveWikiLink
+            ? await workspaceGateway.resolveWikiLink(rawTarget)
+            : rawTarget.endsWith(".md")
+              ? rawTarget
+              : `${rawTarget}.md`;
+          try {
+            const updatedDoc = await workspaceGateway.readNote(notePath);
+            setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
+            setLoadedNotes((prev) => ({ ...prev, [notePath]: true }));
+          } catch {
+            // Note may not exist yet (unresolved [[WikiLink]]).
+          }
+        }
+        await refreshWorkspaceFilesAndTodos();
+        queueOpenUri(ev.relPath, ev.relPath.split("/").pop());
+        return;
+      }
+      const props = [
+        payload.category ? `[category:: ${payload.category}]` : "",
+        payload.due ? `[due:: ${payload.due}]` : "",
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const line = `- [ ] ${payload.text}${props ? ` ${props}` : ""}\n`;
+      const doc = await workspaceGateway.createNote("inbox.md");
+      const nextContent = doc.content.endsWith("\n") ? `${doc.content}${line}` : `${doc.content}\n${line}`;
+      await workspaceGateway.saveNote("inbox.md", nextContent);
+      setLoadedNotes((prev) => ({ ...prev, "inbox.md": true }));
+      setNoteBuffers((prev) => ({ ...prev, "inbox.md": nextContent }));
+      await refreshWorkspaceFilesAndTodos();
+      queueOpenUri("inbox.md", "inbox");
+    },
+    [queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
+  const handleOpenWikiLink = useCallback(
+    async (target: string) => {
+      if (!workspaceGateway) {
+        queueOpenUri(target, target);
+        return;
+      }
+      const resolvedPath = workspaceGateway.resolveWikiLink
+        ? await workspaceGateway.resolveWikiLink(target)
+        : target.endsWith(".md")
+          ? target
+          : `${target}.md`;
+      const existing = (workspace?.files ?? []).some((f) => f.path === resolvedPath);
+      if (!existing && !resolvedPath.startsWith("events/")) {
+        await handleCreateNote(resolvedPath);
+        return;
+      }
+      queueOpenUri(resolvedPath, resolvedPath.split("/").pop());
+    },
+    [handleCreateNote, queueOpenUri, workspace?.files, workspaceGateway],
+  );
+
+  const availableWikiTargets = useMemo(
+    () =>
+      (workspace?.files ?? [])
+        .filter((f) => !f.isDir && f.path.endsWith(".md") && !f.path.startsWith("events/"))
+        .map((f) => ({
+          path: f.path.replace(/\.md$/i, ""),
+          aliases: f.aliases,
+        })),
+    [workspace?.files],
+  );
+
+  const renderInlineEmbed = useCallback(
+    (embed: { kind: string; target: string; title?: string }) => {
+      const box = document.createElement("div");
+      box.style.cssText =
+        "border-left: 3px solid #61afef; background: #1e2127; padding: 8px 12px; border-radius: 4px; margin: 4px 0; white-space: pre-wrap; font-size: 13px;";
+
+      const header = document.createElement("button");
+      header.type = "button";
+      header.replaceChildren(
+        createThemeIconElement("fileNote", 12),
+        document.createTextNode(` ${embed.title || embed.target}`),
+      );
+      header.style.cssText =
+        "background: transparent; border: none; color: #61afef; font-weight: 600; cursor: pointer; padding: 0 0 4px 0; font-size: 12px; display: block;";
+      header.onclick = () => void handleOpenWikiLink(embed.target);
+
+      const body = document.createElement("div");
+      body.style.cssText = "color: #dcdfe4;";
+      body.textContent = "Loading...";
+
+      box.appendChild(header);
+      box.appendChild(body);
+
+      if (embed.kind === "internal-asset" && workspaceGateway) {
+        const load = async () => {
+          try {
+            const resolved = workspaceGateway.resolveWikiLink
+              ? await workspaceGateway.resolveWikiLink(embed.target)
+              : embed.target.endsWith(".md")
+                ? embed.target
+                : `${embed.target}.md`;
+            const doc = await workspaceGateway.readNote(resolved);
+            const stripped = doc.content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/, "").trim();
+            body.textContent = stripped || "(Empty note)";
+          } catch {
+            body.textContent = `(Unresolved embed: ${embed.target})`;
+          }
+        };
+        void load();
+      } else {
+        body.textContent = embed.target;
+      }
+      return box;
+    },
+    [handleOpenWikiLink, workspaceGateway],
+  );
+
+  const renderTabContent = useCallback(
+    (tab: WorkspaceTab, helpers?: { openUri: (uri: string, title?: string) => void }) => {
+      const openUri = helpers?.openUri ?? queueOpenUri;
+      if (tab.uri.startsWith("daily://")) {
+        const rawDate = tab.uri.slice("daily://".length);
+        const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
+          ? rawDate
+          : new Date().toISOString().slice(0, 10);
+        return (
+          <DailyNoteView
+            date={date}
+            events={dailyNotesByDate[date] ?? []}
+            onNavigateDate={(nextDate) => openUri(`daily://${nextDate}`, nextDate)}
+            onOpenEvent={(eventPath) => openUri(eventPath, eventPath.split("/").pop())}
+            onToggleTodo={handleToggleTodo}
+          />
+        );
+      }
+      if (tab.uri === "todos://board" || tab.uri === "todos://") {
+        const mindLabel = workspace?.activeMind?.name ?? "Work Mind";
+        return (
+          <TodoBoardView
+            title={`${mindLabel} Todos`}
+            todos={todos.map(mapBackendTodoToItem)}
+            onToggleTodo={handleToggleTodo}
+            onOpenSource={(sourcePath) => openUri(sourcePath, sourcePath.split("/").pop())}
+          />
+        );
+      }
+      const kind = detectDocumentKind(tab.uri);
+      if (kind !== "unsupported") {
+        return (
+          <DocumentViewport
+            relPath={tab.uri}
+            mode="tab"
+            deps={viewerDeps}
+            onOpenInNewTab={() => undefined}
+            onOpenInExternalApp={() => undefined}
+            onViewerStateChange={() => undefined}
+          />
+        );
+      }
+      const value = noteBuffers[tab.uri] ?? `# ${tab.title}\n`;
+      if (tab.uri.startsWith("events/")) {
+        const stemMatch = tab.uri.match(/^events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/);
+        const createdAt = stemMatch
+          ? `${stemMatch[1]}T${stemMatch[2]}:${stemMatch[3]}`
+          : tab.uri
+              .slice("events/".length)
+              .replace(/\.md$/i, "")
+              .replace(/T(\d{2})-(\d{2})(?:-(\d{2}))?.*$/, "T$1:$2");
+        return (
+          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            <EventHeaderBar
+              eventPath={tab.uri}
+              createdAt={createdAt}
+              saveStatus={saveState}
+              onRescheduleEvent={async (eventPath, newIso) => {
+                if (!workspaceGateway?.rescheduleEvent) return;
+                const res = await workspaceGateway.rescheduleEvent(eventPath, newIso);
+                setDailyNotesByDate({});
+                await refreshWorkspaceFilesAndTodos();
+                if (res.newPath && res.newPath !== eventPath) {
+                  setNoteBuffers((prev) => {
+                    const next = { ...prev };
+                    if (next[eventPath] !== undefined) {
+                      next[res.newPath] = next[eventPath];
+                      delete next[eventPath];
+                    }
+                    return next;
+                  });
+                  setLoadedNotes((prev) => ({ ...prev, [res.newPath]: true }));
+                  queueRenameTab(eventPath, res.newPath);
+                }
+              }}
+            />
+            <MarkdownLiveEditor
+              value={value}
+              showLineNumbers={showLineNumbers}
+              availableWikiTargets={availableWikiTargets}
+              renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
+              onChange={(next) => handleNoteChange(tab.uri, next)}
+              onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
+            />
+          </div>
+        );
+      }
+      return (
+        <MarkdownLiveEditor
+          value={value}
+          showLineNumbers={showLineNumbers}
+          availableWikiTargets={availableWikiTargets}
+          renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
+          onChange={(next) => handleNoteChange(tab.uri, next)}
+          onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
+        />
+      );
+    },
+    [
+      availableWikiTargets,
+      dailyNotesByDate,
+      handleNoteChange,
+      handleOpenWikiLink,
+      handleToggleTodo,
+      noteBuffers,
+      queueOpenUri,
+      queueRenameTab,
+      refreshWorkspaceFilesAndTodos,
+      renderInlineEmbed,
+      saveState,
+      showLineNumbers,
+      todos,
+      viewerDeps,
+      workspace?.activeMind?.name,
+      workspaceGateway,
+    ],
+  );
+
+  if (workspaceGateway && workspaceLoaded && !workspace?.activeMind) {
+    return (
+      <div
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          height: "100vh",
+          width: "100vw",
+          background: "#181a1f",
+          color: "#dcdfe4",
+        }}
+      >
+        <form
+          onSubmit={handleCreateMind}
+          style={{
+            background: "#21252b",
+            border: "1px solid #282c34",
+            borderRadius: "8px",
+            padding: "24px",
+            width: "360px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "12px",
+          }}
+        >
+          <h1 style={{ margin: 0, fontSize: "18px", color: "#e5c07b" }}>
+            Create your first Mind
+          </h1>
+          <p style={{ margin: 0, fontSize: "13px", color: "#9da5b4" }}>
+            A Mind is an isolated local workspace for your notes, events, and todos.
+          </p>
+          <label htmlFor="mind-name-input" style={{ fontSize: "12px", color: "#abb2bf" }}>
+            Mind Name
+          </label>
+          <input
+            id="mind-name-input"
+            type="text"
+            value={newMindName}
+            onChange={(e) => setNewMindName(e.target.value)}
+            style={{
+              background: "#181a1f",
+              color: "#dcdfe4",
+              border: "1px solid #3e4451",
+              borderRadius: "4px",
+              padding: "8px 10px",
+              fontSize: "14px",
+            }}
+          />
+          {error && <div style={{ color: "#e06c75", fontSize: "12px" }}>{error}</div>}
+          <button
+            type="submit"
+            disabled={creatingMind}
+            style={{
+              background: "#61afef",
+              color: "#181a1f",
+              border: "none",
+              borderRadius: "4px",
+              padding: "8px 12px",
+              fontWeight: 600,
+              cursor: "pointer",
+            }}
+          >
+            {creatingMind ? "Creating..." : "Create Mind"}
+          </button>
+        </form>
+      </div>
+    );
+  }
+
   const params = new URLSearchParams(globalThis.location?.search ?? "");
   const windowId = params.get("windowId") || "main";
   const isDetachedWindow = windowId !== "main";
 
+  const activeMindName = workspace?.activeMind?.name ?? "Work Mind";
+  const activeMindPath = workspace?.activeMind?.rootDir ?? "~/BrainDumpMinds/Work";
+  const openTodoCount = todos.filter((t) => !t.completed).length;
+
   return (
-    <WorkspaceLayout
-      windowId={windowId}
-      isDetachedWindow={isDetachedWindow}
-      mindName="Work Mind"
-      mindPath="~/BrainDumpMinds/Work"
-      initialPanes={initialPanes}
-      renderTabContent={renderTabContent}
-      statusBar={{
-        saveState: error ? "unsaved" : health?.ready ? "saved" : "saving",
-        walActive: true,
-        syncStatus: { state: "disabled", label: "Local Only" },
-        openTodoCount: 0,
-        assetTrashSummary: "Assets: Clean",
-        formatStatus: {
-          ok: !error,
-          message: error ? `Error: ${error}` : "Format Verified",
-        },
-      }}
-    />
+    <>
+      <WorkspaceLayout
+        windowId={windowId}
+        isDetachedWindow={isDetachedWindow}
+        mindName={activeMindName}
+        mindPath={activeMindPath}
+        files={workspace?.files ?? []}
+        initialPanes={initialPanes}
+        requestOpenUri={requestOpenUri}
+        requestRenameTab={requestRenameTab}
+        onOpenTabsChange={setOpenTabUris}
+        onCreateNote={workspaceGateway ? handleCreateNote : undefined}
+        onOpenQuickCapture={workspaceGateway ? () => setQuickCaptureOpen(true) : undefined}
+        onSearch={
+          workspaceGateway
+            ? async (q) => {
+                try {
+                  return await workspaceGateway.searchNotes(q);
+                } catch (err: unknown) {
+                  setError(err instanceof Error ? err.message : "Search failed");
+                  return [];
+                }
+              }
+            : undefined
+        }
+        showLineNumbers={showLineNumbers}
+        onToggleLineNumbers={handleToggleLineNumbers}
+        renderTabContent={renderTabContent}
+        statusBar={{
+          saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,
+          walActive: true,
+          syncStatus: { state: "disabled", label: "Local Only" },
+          openTodoCount,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: {
+            ok: !error,
+            message: error ? `Error: ${error}` : "Format Verified",
+          },
+        }}
+      />
+      <QuickCaptureModal
+        isOpen={quickCaptureOpen}
+        onClose={() => setQuickCaptureOpen(false)}
+        onSubmit={handleQuickCaptureSubmit}
+        availableNotes={availableWikiTargets}
+      />
+    </>
   );
 }

@@ -124,4 +124,39 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     expect(onChange).not.toHaveBeenCalled();
     remove.mockRestore();
   });
+
+  it("nests files inside folders and hides children when folder is collapsed", () => {
+    function Harness() {
+      const [state, setState] = useState<LeftToolPanelState>({
+        expanded: true,
+        drawerWidth: 260,
+        activeTool: "explorer",
+        expandedFolders: [],
+        todoFilterState: {},
+        backlinksDrawerOpen: false,
+        historyDrawerOpen: false,
+      });
+      return (
+        <LeftToolPanel
+          mindName="Work Mind"
+          state={state}
+          files={[
+            { path: "people", name: "people", isDir: true },
+            { path: "people/alice.md", name: "alice.md", isDir: false },
+            { path: "inbox.md", name: "inbox.md", isDir: false },
+          ]}
+          onChange={setState}
+        />
+      );
+    }
+
+    render(<Harness />);
+
+    expect(screen.getByText("people")).toBeInTheDocument();
+    expect(screen.getByText("inbox.md")).toBeInTheDocument();
+    expect(screen.queryByText("alice.md")).not.toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /people/i }));
+    expect(screen.getByText("alice.md")).toBeInTheDocument();
+  });
 });

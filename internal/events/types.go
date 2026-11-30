@@ -24,14 +24,15 @@ const (
 )
 
 var (
-	ErrNilClock          = errors.New("events: Clock dependency is required")
-	ErrNilEventBus       = errors.New("events: WindowEventBus dependency is required")
-	ErrNilMindFS         = errors.New("events: MindFS is required")
-	ErrEmptyQuickCapture = errors.New("events: quick capture text cannot be empty")
-	ErrInvalidEventPath  = errors.New("events: path must be a markdown file inside events/")
-	ErrInvalidNotePath   = errors.New("events: path must be a markdown note outside events/")
-	ErrInvalidDate       = errors.New("events: date must use YYYY-MM-DD format")
-	ErrInvalidTimestamp  = errors.New("events: occurred_at timestamp is required")
+	ErrNilClock               = errors.New("events: Clock dependency is required")
+	ErrNilEventBus            = errors.New("events: WindowEventBus dependency is required")
+	ErrNilMindFS              = errors.New("events: MindFS is required")
+	ErrEmptyQuickCapture      = errors.New("events: quick capture text cannot be empty")
+	ErrInvalidEventPath       = errors.New("events: path must be a markdown file inside events/")
+	ErrInvalidNotePath        = errors.New("events: path must be a markdown note outside events/")
+	ErrInvalidDate            = errors.New("events: date must use YYYY-MM-DD format")
+	ErrInvalidTimestamp       = errors.New("events: occurred_at timestamp is required")
+	ErrEventTimestampConflict = errors.New("events: an event already exists at this date and time")
 )
 
 // CreateEventRequest configures a new guarded Event file.
