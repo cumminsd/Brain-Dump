@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ThemeIcon, type AppIconName } from "../theme";
+import type { RailPanelExtension } from "../plugins";
 
 export type ActivityToolId =
   | "explorer"
@@ -9,7 +10,8 @@ export type ActivityToolId =
   | "history"
   | "recorder"
   | "ai"
-  | "settings";
+  | "settings"
+  | `plugin:${string}`;
 
 export const MIN_DRAWER_WIDTH = 240;
 export const MAX_DRAWER_WIDTH = 400;
@@ -65,6 +67,7 @@ export interface LeftToolPanelProps {
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
   renderPluginsPanel?: () => ReactNode;
+  pluginRailPanels?: RailPanelExtension[];
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;
 }
@@ -181,6 +184,7 @@ export function LeftToolPanel({
   renderRecorderPanel,
   renderAIPanel,
   renderPluginsPanel,
+  pluginRailPanels = [],
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
@@ -319,6 +323,34 @@ export function LeftToolPanel({
             >
               <span>
                 <ThemeIcon name={tool.icon} size={17} />
+              </span>
+            </button>
+          );
+        })}
+        {pluginRailPanels.map((panel) => {
+          const toolId: ActivityToolId = `plugin:${panel.id}`;
+          const isActive = state.activeTool === toolId && state.expanded;
+          return (
+            <button
+              key={toolId}
+              type="button"
+              aria-label={panel.label}
+              aria-pressed={isActive}
+              title={panel.label}
+              onClick={() => handleToolClick(toolId)}
+              style={{
+                width: "100%",
+                height: "34px",
+                background: "transparent",
+                border: "none",
+                borderLeft: isActive ? "2px solid #61afef" : "2px solid transparent",
+                color: isActive ? "#ffffff" : "#9da5b4",
+                cursor: "pointer",
+                fontSize: "14px",
+              }}
+            >
+              <span>
+                <ThemeIcon name={(panel.iconName as AppIconName) ?? "ai"} size={17} />
               </span>
             </button>
           );
@@ -695,13 +727,20 @@ export function LeftToolPanel({
 
           {state.activeTool === "ai" && renderAIPanel ? renderAIPanel() : null}
 
+          {pluginRailPanels.map((panel) =>
+            state.activeTool === `plugin:${panel.id}` ? (
+              <div key={panel.id}>{panel.render()}</div>
+            ) : null,
+          )}
+
           {state.activeTool !== "explorer" &&
             state.activeTool !== "calendar" &&
             state.activeTool !== "todos" &&
             state.activeTool !== "search" &&
             state.activeTool !== "settings" &&
             !(state.activeTool === "recorder" && renderRecorderPanel) &&
-            !(state.activeTool === "ai" && renderAIPanel) && (
+            !(state.activeTool === "ai" && renderAIPanel) &&
+            !pluginRailPanels.some((p) => state.activeTool === `plugin:${p.id}`) && (
               <div style={{ color: "#9da5b4" }}>
                 Active tool: <strong>{state.activeTool}</strong>
               </div>

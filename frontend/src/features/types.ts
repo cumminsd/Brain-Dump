@@ -1,3 +1,5 @@
+import type { TodoPropertyRenderer } from "../plugins";
+
 export type TodoGroupBy = "category" | "due" | "source";
 export type TodoStatusFilter = "open" | "completed" | "all";
 
@@ -24,6 +26,7 @@ export interface TodoBoardViewProps {
   initialFilter?: TodoStatusFilter;
   initialSearch?: string;
   title?: string;
+  resolvePropertyRenderer?: (key: string) => TodoPropertyRenderer | undefined;
 }
 
 export interface DailyEventTodo {

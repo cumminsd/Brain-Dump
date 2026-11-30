@@ -1,4 +1,4 @@
-import { useEffect, useState, type CSSProperties } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { ThemeIcon } from "../theme";
 
 export type AIAssistantMode = "Rewrite" | "Summarize" | "Research";
@@ -62,6 +62,8 @@ export function AIAssistantPanel({
   const [error, setError] = useState<string | null>(null);
 
   const [sourceText, setSourceText] = useState(selectedText ?? "");
+  const userEditedSourceRef = useRef(false);
+  const lastNotePathRef = useRef(activeNotePath);
   const [instruction, setInstruction] = useState("");
   const [rewriteResult, setRewriteResult] = useState<RewriteResult | null>(null);
 
@@ -73,10 +75,14 @@ export function AIAssistantPanel({
   const [researchResult, setResearchResult] = useState<ResearchResult | null>(null);
 
   useEffect(() => {
-    if (selectedText !== undefined) {
+    if (lastNotePathRef.current !== activeNotePath) {
+      lastNotePathRef.current = activeNotePath;
+      userEditedSourceRef.current = false;
+    }
+    if (selectedText !== undefined && !userEditedSourceRef.current) {
       setSourceText(selectedText);
     }
-  }, [selectedText]);
+  }, [activeNotePath, selectedText]);
 
   const runAction = async (action: () => Promise<void>) => {
     setError(null);
@@ -136,7 +142,10 @@ export function AIAssistantPanel({
             className="bd-input"
             rows={4}
             value={sourceText}
-            onChange={(e) => setSourceText(e.target.value)}
+            onChange={(e) => {
+              userEditedSourceRef.current = true;
+              setSourceText(e.target.value);
+            }}
             placeholder="Select text in a note or paste here..."
             disabled={isBusy}
           />
@@ -232,7 +241,10 @@ export function AIAssistantPanel({
             className="bd-input"
             rows={4}
             value={sourceText}
-            onChange={(e) => setSourceText(e.target.value)}
+            onChange={(e) => {
+              userEditedSourceRef.current = true;
+              setSourceText(e.target.value);
+            }}
             placeholder="Paste note or event content..."
             disabled={isBusy}
           />

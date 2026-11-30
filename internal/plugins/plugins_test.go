@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -539,4 +540,52 @@ func TestService_RuntimeErrorBranchesAndStrictIDs(t *testing.T) {
 			t.Fatalf("expected ErrInvalidManifest for bad pluginID %q, got %v", badID, err)
 		}
 	}
+}
+
+func TestService_ConcurrentInvocationsAndSubsetGrants(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	clk := testkit.NewFixedClock(time.Date(2026, 11, 29, 21, 0, 0, 0, time.UTC))
+	bus := testkit.NewInMemoryEventBus()
+
+	installTestPlugin(t, fs, plugins.Manifest{
+		ID:           "conc-echo",
+		Name:         "Concurrent Echo",
+		Version:      "1.0.0",
+		Entrypoint:   "plugin.wasm",
+		Capabilities: []plugins.Capability{plugins.CapMindRead},
+	}, buildEchoWASM())
+
+	svc, err := plugins.NewService(plugins.Deps{MindFS: fs, Clock: clk, EventBus: bus, Searcher: fakeSearcher{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer svc.Close(ctx)
+
+	// Granting an undeclared capability must fail.
+	if err := svc.GrantCapabilities(ctx, "conc-echo", []plugins.Capability{plugins.CapMindWrite}); !errors.Is(err, plugins.ErrInvalidCapability) {
+		t.Fatalf("expected ErrInvalidCapability for undeclared capability, got %v", err)
+	}
+	// Duplicate granted capabilities are deduplicated.
+	if err := svc.GrantCapabilities(ctx, "conc-echo", []plugins.Capability{plugins.CapMindRead, plugins.CapMindRead}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.SetPluginEnabled(ctx, "conc-echo", true); err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	for range 12 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			_, _ = svc.ListPlugins(ctx)
+			res, invErr := svc.InvokePlugin(ctx, "conc-echo", "run", "ok")
+			if invErr != nil || res.Output != "ok" {
+				t.Errorf("concurrent InvokePlugin = %+v err=%v", res, invErr)
+			}
+		}()
+	}
+	wg.Wait()
 }

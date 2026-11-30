@@ -68,11 +68,13 @@ func invokeWASM(
 		return "", fmt.Errorf("%w: build host module: %v", ErrWASMExecutionFailed, err)
 	}
 
+	compileStart := time.Now()
 	compiled, err := rt.CompileModule(ctx, wasmBytes)
 	if err != nil {
 		return "", fmt.Errorf("%w: compile wasm: %v", ErrWASMExecutionFailed, err)
 	}
 	defer compiled.Close(context.Background())
+	compileMs := time.Since(compileStart).Milliseconds()
 
 	modCfg := wazero.NewModuleConfig().WithName(sb.pluginID)
 	mod, err := rt.InstantiateModule(ctx, compiled, modCfg)
@@ -108,10 +110,17 @@ func invokeWASM(
 		}
 	}
 
+	execStart := time.Now()
 	results, err := fn.Call(ctx, inPtr, inLen)
 	if err != nil {
 		return "", fmt.Errorf("%w: %v", ErrWASMExecutionFailed, err)
 	}
+	sb.logger.Debug("wasm execution timings",
+		"pluginId", sb.pluginID,
+		"function", fnName,
+		"compileMs", compileMs,
+		"execMs", time.Since(execStart).Milliseconds(),
+	)
 	if len(results) == 0 {
 		return "", nil
 	}

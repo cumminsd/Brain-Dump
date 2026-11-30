@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { ThemeIcon } from "../theme";
 
 export interface RecorderStatus {
@@ -47,6 +47,12 @@ export function RecorderPanel({
   const [eventPath, setEventPath] = useState(status.eventPath ?? "");
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (status.recording && status.eventPath) {
+      setEventPath(status.eventPath);
+    }
+  }, [status.recording, status.eventPath]);
 
   const runAction = async (action: () => Promise<void>) => {
     setError(null);

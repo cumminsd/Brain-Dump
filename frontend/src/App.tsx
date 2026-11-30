@@ -270,9 +270,20 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }:
   const [mindPlugins, setMindPlugins] = useState<MindPluginSummary[]>([]);
 
   const emptyStatusItems = useMemo(() => [], []);
+  const emptyRailPanels = useMemo(() => [], []);
+  const emptySlashCommands = useMemo(() => [], []);
+
   const pluginStatusItems = useSyncExternalStore(
     (cb) => pluginRegistry?.subscribe(cb) ?? (() => {}),
     () => (pluginRegistry ? pluginRegistry.getStatusBarItems() : emptyStatusItems),
+  );
+  const pluginRailPanels = useSyncExternalStore(
+    (cb) => pluginRegistry?.subscribe(cb) ?? (() => {}),
+    () => (pluginRegistry ? pluginRegistry.getRailPanels() : emptyRailPanels),
+  );
+  const pluginSlashCommands = useSyncExternalStore(
+    (cb) => pluginRegistry?.subscribe(cb) ?? (() => {}),
+    () => (pluginRegistry ? pluginRegistry.getSlashCommands() : emptySlashCommands),
   );
   const [requestOpenUri, setRequestOpenUri] = useState<{ uri: string; title?: string; seq: number } | null>(null);
   const [requestRenameTab, setRequestRenameTab] = useState<{ oldPath: string; newPath: string; seq: number } | null>(null);
@@ -835,6 +846,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }:
             todos={todos.map(mapBackendTodoToItem)}
             onToggleTodo={handleToggleTodo}
             onOpenSource={(sourcePath) => openUri(sourcePath, sourcePath.split("/").pop())}
+            resolvePropertyRenderer={(key) => pluginRegistry?.getTodoPropertyRenderer(key)}
           />
         );
       }
@@ -889,6 +901,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }:
               value={value}
               showLineNumbers={showLineNumbers}
               availableWikiTargets={availableWikiTargets}
+            slashCommands={pluginSlashCommands}
               renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
               onChange={(next) => handleNoteChange(tab.uri, next)}
               onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
@@ -914,6 +927,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }:
       handleOpenWikiLink,
       handleToggleTodo,
       noteBuffers,
+      pluginRegistry,
+      pluginSlashCommands,
       queueOpenUri,
       queueRenameTab,
       refreshWorkspaceFilesAndTodos,
@@ -1161,6 +1176,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry }:
               )
             : undefined
         }
+        pluginRailPanels={pluginRailPanels}
         renderTabContent={renderTabContent}
         statusBar={{
           saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,

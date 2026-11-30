@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Call, Events } from "@wailsio/runtime";
 import { App, type HealthReport, type SystemGateway, type WorkspaceGateway } from "./App";
+import { createDefaultCodeBlockRegistry } from "./blocks/registry";
 import { PluginRegistry } from "./plugins";
 import "./styles.css";
 
@@ -89,7 +90,8 @@ if (!rootEl) {
   throw new Error("Fatal UI bootstrap error: #root element missing");
 }
 
-const pluginRegistry = new PluginRegistry();
+const codeBlockRegistry = createDefaultCodeBlockRegistry();
+const pluginRegistry = new PluginRegistry(codeBlockRegistry);
 
 createRoot(rootEl).render(
   <StrictMode>

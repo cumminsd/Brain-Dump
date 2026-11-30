@@ -12,13 +12,15 @@ import (
 	"net/url"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/darin/braindump/internal/ports"
 )
 
 const (
-	maxSTTErrorBodyBytes    = 4096
+	maxSTTErrorBodyBytes    = 256
 	maxSTTResponseBodyBytes = 8 << 20 // 8 MiB
+	maxSTTRetries           = 2
 )
 
 type providerSpec struct {
@@ -135,21 +137,35 @@ func (a *CloudSTTAdapter) Transcribe(ctx context.Context, filename string, audio
 		filename = "audio.wav"
 	}
 
-	req, err := a.buildRequest(ctx, apiKey, filename, audioBytes)
-	if err != nil {
-		return TranscriptResult{}, fmt.Errorf("%w: build request: %v", ErrTranscriptionFailed, err)
-	}
+	var resp *http.Response
+	for attempt := 0; attempt <= maxSTTRetries; attempt++ {
+		req, err := a.buildRequest(ctx, apiKey, filename, audioBytes)
+		if err != nil {
+			return TranscriptResult{}, fmt.Errorf("%w: build request: %v", ErrTranscriptionFailed, err)
+		}
 
-	resp, err := a.client.Do(req)
-	if err != nil {
-		return TranscriptResult{}, fmt.Errorf("%w: http request: %v", ErrTranscriptionFailed, err)
-	}
-	defer resp.Body.Close()
+		resp, err = a.client.Do(req)
+		if err != nil {
+			return TranscriptResult{}, fmt.Errorf("%w: http request: %v", ErrTranscriptionFailed, err)
+		}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			break
+		}
+		if attempt < maxSTTRetries && isTransientSTTStatus(resp.StatusCode) {
+			_ = resp.Body.Close()
+			select {
+			case <-ctx.Done():
+				return TranscriptResult{}, ctx.Err()
+			case <-time.After(time.Duration(attempt+1) * 100 * time.Millisecond):
+			}
+			continue
+		}
 		errBody, _ := io.ReadAll(io.LimitReader(resp.Body, maxSTTErrorBodyBytes))
+		_ = resp.Body.Close()
 		return TranscriptResult{}, fmt.Errorf("%w: %s returned status %d: %s", ErrTranscriptionFailed, a.provider, resp.StatusCode, strings.TrimSpace(string(errBody)))
 	}
+	defer resp.Body.Close()
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxSTTResponseBodyBytes))
 	if err != nil {
@@ -163,6 +179,13 @@ func (a *CloudSTTAdapter) Transcribe(ctx context.Context, filename string, audio
 	res.Provider = a.provider
 	res.Model = a.model
 	return res, nil
+}
+
+func isTransientSTTStatus(code int) bool {
+	return code == http.StatusTooManyRequests ||
+		code == http.StatusBadGateway ||
+		code == http.StatusServiceUnavailable ||
+		code == http.StatusGatewayTimeout
 }
 
 func (a *CloudSTTAdapter) buildRequest(ctx context.Context, apiKey, filename string, audioBytes []byte) (*http.Request, error) {

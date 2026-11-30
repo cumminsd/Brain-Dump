@@ -45,6 +45,7 @@ export function TodoBoardView({
   initialFilter = "open",
   initialSearch = "",
   title = "Categorized Todos",
+  resolvePropertyRenderer,
 }: TodoBoardViewProps) {
   const [groupBy, setGroupBy] = useState<TodoGroupBy>(initialGroupBy);
   const [filter, setFilter] = useState<TodoStatusFilter>(initialFilter);
@@ -155,6 +156,20 @@ export function TodoBoardView({
                       </span>
                     ) : null}
                     {todo.due ? <span className="bd-pill">due: {todo.due}</span> : null}
+                    {todo.properties
+                      ? Object.entries(todo.properties)
+                          .filter(([k]) => !["category", "priority", "due"].includes(k.toLowerCase()))
+                          .map(([key, value]) => {
+                            const customRenderer = resolvePropertyRenderer?.(key);
+                            return (
+                              <span key={key} className="bd-pill">
+                                {customRenderer
+                                  ? customRenderer({ todoId: todo.id, key, value })
+                                  : `${key}: ${value}`}
+                              </span>
+                            );
+                          })
+                      : null}
                   </div>
                   <button
                     type="button"

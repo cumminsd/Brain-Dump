@@ -145,4 +145,34 @@ describe("PluginsPanel", () => {
     });
     expect(runBeta).not.toBeDisabled();
   });
+
+  it("truncates oversized plugin output", async () => {
+    const huge = "x".repeat(20_000);
+    const onInvokePlugin = vi.fn().mockResolvedValue({
+      pluginId: "big",
+      function: "run",
+      output: huge,
+      durationMs: 4,
+    });
+    render(
+      <PluginsPanel
+        plugins={[
+          {
+            id: "big",
+            name: "Big",
+            version: "1.0.0",
+            enabled: true,
+            requestedCapabilities: [],
+            grantedCapabilities: [],
+          },
+        ]}
+        onToggleEnabled={vi.fn()}
+        onGrantCapabilities={vi.fn()}
+        onInvokePlugin={onInvokePlugin}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Run Big/i }));
+    expect(await screen.findByText(/truncated 3616 chars/i)).toBeInTheDocument();
+  });
 });

@@ -48,6 +48,13 @@ export interface MarkdownLiveEditorProps {
   onClipboardError?: (error: unknown) => void;
   showLineNumbers?: boolean;
   availableWikiTargets?: Array<string | { path: string; aliases?: string[] }>;
+  slashCommands?: Array<{
+    id: string;
+    label: string;
+    description?: string;
+    insertText: string;
+    onExecute?: () => void;
+  }>;
 }
 
 const editorDarkTheme = EditorView.theme(
@@ -212,6 +219,28 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                   options,
                   validFor: /^[^\]\n]*$/,
                 };
+              },
+              (context: CompletionContext): CompletionResult | null => {
+                const match = context.matchBefore(/\/[a-z0-9_-]*/i);
+                if (!match) return null;
+                const cmds = latest().slashCommands ?? [];
+                if (cmds.length === 0) return null;
+                const query = match.text.slice(1).toLowerCase();
+                const options = cmds
+                  .filter(
+                    (c) =>
+                      c.label.toLowerCase().includes(query) || c.id.toLowerCase().includes(query),
+                  )
+                  .map((c) => ({
+                    label: `/${c.id}`,
+                    detail: c.description ?? c.label,
+                    apply: (view: EditorView, _completion: unknown, from: number, to: number) => {
+                      view.dispatch({ changes: { from, to, insert: c.insertText } });
+                      c.onExecute?.();
+                    },
+                  }));
+                if (options.length === 0) return null;
+                return { from: match.from, options };
               },
             ]),
             clipboardHandlerExtension({

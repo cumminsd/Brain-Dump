@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/darin/braindump/internal/ports"
 )
@@ -347,33 +348,48 @@ func (p *HTTPProvider) doJSON(ctx context.Context, targetURL string, headers map
 		return nil, fmt.Errorf("ai: marshal request: %w", err)
 	}
 
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("ai: build request: %w", err)
-	}
-	httpReq.Header.Set("Content-Type", "application/json")
-	for k, v := range headers {
-		httpReq.Header.Set(k, v)
-	}
+	const maxHTTPRetries = 2
+	for attempt := 0; attempt <= maxHTTPRetries; attempt++ {
+		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, targetURL, bytes.NewReader(bodyBytes))
+		if err != nil {
+			return nil, fmt.Errorf("ai: build request: %w", err)
+		}
+		httpReq.Header.Set("Content-Type", "application/json")
+		for k, v := range headers {
+			httpReq.Header.Set(k, v)
+		}
 
-	resp, err := p.client.Do(httpReq)
-	if err != nil {
-		return nil, fmt.Errorf("ai: HTTP request failed: %w", err)
-	}
-	defer resp.Body.Close()
+		resp, err := p.client.Do(httpReq)
+		if err != nil {
+			return nil, fmt.Errorf("ai: HTTP request failed: %w", err)
+		}
 
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
-	if err != nil {
-		return nil, fmt.Errorf("ai: read response body: %w", err)
-	}
+		raw, readErr := io.ReadAll(io.LimitReader(resp.Body, maxResponseBodyBytes))
+		_ = resp.Body.Close()
+		if readErr != nil {
+			return nil, fmt.Errorf("ai: read response body: %w", readErr)
+		}
 
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+			return raw, nil
+		}
+		if attempt < maxHTTPRetries && (resp.StatusCode == http.StatusTooManyRequests ||
+			resp.StatusCode == http.StatusBadGateway ||
+			resp.StatusCode == http.StatusServiceUnavailable ||
+			resp.StatusCode == http.StatusGatewayTimeout) {
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(time.Duration(attempt+1) * 100 * time.Millisecond):
+			}
+			continue
+		}
+
 		msg := strings.TrimSpace(string(raw))
 		if len(msg) > 256 {
 			msg = msg[:256] + "..."
 		}
 		return nil, fmt.Errorf("%w: status %d: %s", ErrProviderHTTP, resp.StatusCode, msg)
 	}
-
-	return raw, nil
+	return nil, ErrProviderHTTP
 }

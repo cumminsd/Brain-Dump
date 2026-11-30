@@ -17,6 +17,7 @@ import {
   type LeftPanelSearchHit,
   type LeftToolPanelState,
 } from "./LeftToolPanel";
+import type { RailPanelExtension } from "../plugins";
 import {
   BacklinksHistoryDrawer,
   type FileHistorySnapshot,
@@ -72,6 +73,7 @@ export interface WorkspaceLayoutProps {
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
   renderPluginsPanel?: () => ReactNode;
+  pluginRailPanels?: RailPanelExtension[];
   requestOpenUri?: { uri: string; title?: string; seq: number } | null;
   requestRenameTab?: { oldPath: string; newPath: string; seq: number } | null;
   onOpenTabsChange?: (uris: string[]) => void;
@@ -117,6 +119,7 @@ export function WorkspaceLayout({
   renderRecorderPanel,
   renderAIPanel,
   renderPluginsPanel,
+  pluginRailPanels,
   requestOpenUri,
   requestRenameTab,
   onOpenTabsChange,
@@ -404,6 +407,7 @@ export function WorkspaceLayout({
             renderRecorderPanel={renderRecorderPanel}
             renderAIPanel={renderAIPanel}
             renderPluginsPanel={renderPluginsPanel}
+            pluginRailPanels={pluginRailPanels}
           />
         )}
 

@@ -22,9 +22,10 @@ import (
 )
 
 const (
-	pluginsDir       = ".braindump/plugins"
-	grantsFile       = ".braindump/plugins/grants.json"
-	maxWASMFileBytes = 10 << 20 // 10 MiB
+	pluginsDir        = ".braindump/plugins"
+	grantsFile        = ".braindump/plugins/grants.json"
+	maxWASMFileBytes  = 10 << 20 // 10 MiB
+	maxConcurrentWASM = 8
 )
 
 var pluginIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
@@ -40,6 +41,7 @@ type Service struct {
 	logger   *slog.Logger
 	timeout  time.Duration
 	cache    wazero.CompilationCache
+	sem      chan struct{}
 }
 
 // NewService constructs a plugin Service, failing fast on nil dependencies.
@@ -78,6 +80,7 @@ func NewService(deps Deps) (*Service, error) {
 		logger:   logger,
 		timeout:  timeout,
 		cache:    cache,
+		sem:      make(chan struct{}, maxConcurrentWASM),
 	}, nil
 }
 
@@ -138,6 +141,21 @@ func (s *Service) GrantCapabilities(ctx context.Context, pluginID string, caps [
 	if err != nil {
 		return err
 	}
+	allowed := make(map[Capability]bool, len(manifest.Capabilities))
+	for _, c := range manifest.Capabilities {
+		allowed[c] = true
+	}
+	seen := make(map[Capability]bool, len(caps))
+	deduped := make([]Capability, 0, len(caps))
+	for _, c := range caps {
+		if !allowed[c] {
+			return fmt.Errorf("%w: capability %q not declared in plugin manifest", ErrInvalidCapability, c)
+		}
+		if !seen[c] {
+			seen[c] = true
+			deduped = append(deduped, c)
+		}
+	}
 	_, digest, err := s.readWASMAndDigest(ctx, cleanID, manifest.Entrypoint)
 	if err != nil {
 		return err
@@ -147,7 +165,7 @@ func (s *Service) GrantCapabilities(ctx context.Context, pluginID string, caps [
 		return err
 	}
 	entry := grants[cleanID]
-	entry.GrantedCapabilities = append([]Capability(nil), caps...)
+	entry.GrantedCapabilities = deduped
 	entry.EntrypointSHA256 = digest
 	grants[cleanID] = entry
 	return s.saveGrants(ctx, grants)
@@ -215,6 +233,15 @@ func (s *Service) InvokePlugin(ctx context.Context, pluginID, fnName, payload st
 	grantedSet := make(map[Capability]bool, len(grant.GrantedCapabilities))
 	for _, c := range grant.GrantedCapabilities {
 		grantedSet[c] = true
+	}
+
+	if s.sem != nil {
+		select {
+		case s.sem <- struct{}{}:
+			defer func() { <-s.sem }()
+		case <-ctx.Done():
+			return InvokeResult{}, ctx.Err()
+		}
 	}
 
 	started := s.clock.Now()

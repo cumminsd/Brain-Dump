@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { MindPluginSummary, PluginCapability, PluginInvokeResult } from "./PluginRegistry";
 
+const MAX_DISPLAYED_OUTPUT_CHARS = 16_384;
+
 export interface PluginsPanelProps {
   plugins: MindPluginSummary[];
   onToggleEnabled: (pluginId: string, enabled: boolean) => Promise<void>;
@@ -15,18 +17,21 @@ export function PluginsPanel({
   onInvokePlugin,
 }: PluginsPanelProps) {
   const [busyIds, setBusyIds] = useState<Record<string, boolean>>({});
-  const [error, setError] = useState<string | null>(null);
+  const [errorById, setErrorById] = useState<Record<string, string | null>>({});
   const [payloadById, setPayloadById] = useState<Record<string, string>>({});
   const [resultById, setResultById] = useState<Record<string, PluginInvokeResult>>({});
 
   const runPluginAction = async (pluginId: string, actionLabel: string, fn: () => Promise<void>) => {
     setBusyIds((prev) => ({ ...prev, [pluginId]: true }));
-    setError(null);
+    setErrorById((prev) => ({ ...prev, [pluginId]: null }));
     try {
       await fn();
     } catch (err) {
       console.error(`[PluginsPanel] ${actionLabel} failed for "${pluginId}"`, err);
-      setError(err instanceof Error ? err.message : `Failed to ${actionLabel}`);
+      setErrorById((prev) => ({
+        ...prev,
+        [pluginId]: err instanceof Error ? err.message : `Failed to ${actionLabel}`,
+      }));
     } finally {
       setBusyIds((prev) => ({ ...prev, [pluginId]: false }));
     }
@@ -57,22 +62,6 @@ export function PluginsPanel({
     <section aria-label="WASM Plugins" style={{ display: "grid", gap: "10px" }}>
       <h3 style={{ margin: 0, fontSize: "13px", fontWeight: 600 }}>WASM Plugins</h3>
 
-      {error && (
-        <div
-          role="alert"
-          style={{
-            padding: "8px 10px",
-            borderRadius: "6px",
-            background: "rgba(224, 108, 117, 0.14)",
-            border: "1px solid #e06c75",
-            color: "#f28b94",
-            fontSize: "12px",
-          }}
-        >
-          {error}
-        </div>
-      )}
-
       {plugins.length === 0 ? (
         <p style={{ margin: 0, fontSize: "12px", color: "#9da5b4" }}>
           No WASM plugins installed in <code>.braindump/plugins/</code>.
@@ -80,8 +69,14 @@ export function PluginsPanel({
       ) : (
         plugins.map((plugin) => {
           const isBusy = Object.hasOwn(busyIds, plugin.id) ? busyIds[plugin.id] : false;
+          const pluginError = Object.hasOwn(errorById, plugin.id) ? errorById[plugin.id] : null;
           const payloadValue = Object.hasOwn(payloadById, plugin.id) ? payloadById[plugin.id] : "";
           const result = Object.hasOwn(resultById, plugin.id) ? resultById[plugin.id] : undefined;
+          const rawOutput = result?.output ?? "";
+          const truncatedOutput =
+            rawOutput.length > MAX_DISPLAYED_OUTPUT_CHARS
+              ? `${rawOutput.slice(0, MAX_DISPLAYED_OUTPUT_CHARS)}\n… [truncated ${rawOutput.length - MAX_DISPLAYED_OUTPUT_CHARS} chars]`
+              : rawOutput;
           return (
             <div
               key={plugin.id}
@@ -113,6 +108,22 @@ export function PluginsPanel({
 
               {plugin.description && (
                 <p style={{ margin: 0, fontSize: "12px", color: "#9da5b4" }}>{plugin.description}</p>
+              )}
+
+              {pluginError && (
+                <div
+                  role="alert"
+                  style={{
+                    padding: "6px 8px",
+                    borderRadius: "5px",
+                    background: "rgba(224, 108, 117, 0.14)",
+                    border: "1px solid #e06c75",
+                    color: "#f28b94",
+                    fontSize: "12px",
+                  }}
+                >
+                  {pluginError}
+                </div>
               )}
 
               {plugin.requestedCapabilities.length > 0 && (
@@ -167,7 +178,7 @@ export function PluginsPanel({
                     whiteSpace: "pre-wrap",
                   }}
                 >
-                  {result.output || "(empty output)"} ({result.durationMs}ms)
+                  {truncatedOutput || "(empty output)"} ({result.durationMs}ms)
                 </pre>
               )}
             </div>

@@ -205,4 +205,30 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     fireEvent.click(screen.getByRole("button", { name: /Cloud Sync & E2EE/i }));
     expect(onOpenSyncSettings).toHaveBeenCalledTimes(1);
   });
+
+  it("renders pluginRailPanels and switches activeTool to plugin:<id>", () => {
+    const onChange = vi.fn();
+    render(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "plugin:graph",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        onChange={onChange}
+        pluginRailPanels={[
+          { id: "graph", label: "Graph View", render: () => <div>Graph Canvas</div> },
+        ]}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Graph View" })).toBeInTheDocument();
+    expect(screen.getByText("Graph Canvas")).toBeInTheDocument();
+    expect(screen.queryByText(/Active tool:/i)).not.toBeInTheDocument();
+  });
 });

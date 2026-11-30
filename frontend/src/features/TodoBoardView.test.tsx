@@ -158,4 +158,30 @@ describe("TodoBoardView", () => {
     fireEvent.click(noteSourceButton);
     expect(onOpenSource).toHaveBeenCalledWith("Projects/Project-Alpha.md");
   });
+
+  it("renders custom todo properties via resolvePropertyRenderer", () => {
+    render(
+      <TodoBoardView
+        todos={[
+          {
+            id: "t-prop",
+            text: "Review PR",
+            completed: false,
+            sourcePath: "inbox.md",
+            sourceLabel: "inbox",
+            sourceType: "note",
+            properties: { effort: "L", owner: "Darin" },
+          },
+        ]}
+        onToggleTodo={vi.fn()}
+        onOpenSource={vi.fn()}
+        resolvePropertyRenderer={(key) =>
+          key === "effort" ? ({ value }) => <strong>Effort:{value}</strong> : undefined
+        }
+      />,
+    );
+
+    expect(screen.getByText("Effort:L")).toBeInTheDocument();
+    expect(screen.getByText("owner: Darin")).toBeInTheDocument();
+  });
 });

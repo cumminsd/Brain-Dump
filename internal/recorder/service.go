@@ -78,7 +78,7 @@ func (s *Service) StartRecording(ctx context.Context, eventRelPath string) (Reco
 	}
 
 	startedAt := s.clock.Now().UTC()
-	assetPath := fmt.Sprintf("assets/audio/%s.wav", startedAt.Format("2006-01-02T15-04-05"))
+	assetPath := s.nextAvailableAudioPath(ctx, startedAt)
 
 	session, err := s.driver.StartCapture(ctx, s.sampleRate)
 	if err != nil {
@@ -187,6 +187,20 @@ func (s *Service) Status() RecordingStatus {
 		StartedAt:  s.active.startedAt,
 		SampleRate: s.active.sampleRate,
 	}
+}
+
+func (s *Service) nextAvailableAudioPath(ctx context.Context, startedAt time.Time) string {
+	stamp := startedAt.Format("2006-01-02T15-04-05")
+	candidate := fmt.Sprintf("assets/audio/%s.wav", stamp)
+	for suffix := 2; suffix <= 100; suffix++ {
+		rc, err := s.fs.OpenReader(ctx, candidate)
+		if err != nil {
+			return candidate
+		}
+		_ = rc.Close()
+		candidate = fmt.Sprintf("assets/audio/%s-%d.wav", stamp, suffix)
+	}
+	return candidate
 }
 
 func normalizeOptionalEventPath(eventRelPath string) (string, error) {
