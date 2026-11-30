@@ -64,6 +64,13 @@ export function GetDailyNote(dateYYYYMMDD: string): $CancellablePromise<events$0
 }
 
 /**
+ * GetSyncSettings returns the active Mind's non-secret sync settings.
+ */
+export function GetSyncSettings(): $CancellablePromise<$models.SyncSettingsDTO> {
+    return $Call.ByID(839174834);
+}
+
+/**
  * GetWorkspaceState returns the current Mind summary, known Minds, and Mind files.
  */
 export function GetWorkspaceState(): $CancellablePromise<$models.WorkspaceState> {
@@ -120,6 +127,13 @@ export function RescheduleEvent(oldEventPath: string, newOccurredAtISO: string):
 }
 
 /**
+ * ResolveSyncConflicts applies per-file conflict resolutions and finishes syncing.
+ */
+export function ResolveSyncConflicts(resolutions: { [_ in string]?: string } | null): $CancellablePromise<$models.SyncRunResultDTO> {
+    return $Call.ByID(1856636826, resolutions);
+}
+
+/**
  * ResolveWikiLink resolves a [[WikiLink]] target by exact path, filename stem, or YAML frontmatter alias/aliases.
  */
 export function ResolveWikiLink(target: string): $CancellablePromise<string> {
@@ -134,10 +148,24 @@ export function SaveNote(relPath: string, content: string): $CancellablePromise<
 }
 
 /**
+ * SaveSyncSettings validates and persists per-Mind sync config and credentials/E2EE keys.
+ */
+export function SaveSyncSettings(cfg: $models.SyncSettingsDTO, creds: $models.SyncCredentialsDTO): $CancellablePromise<$models.SyncStatusDTO> {
+    return $Call.ByID(2897854903, cfg, creds);
+}
+
+/**
  * SearchNotes performs a case-insensitive search across Markdown filenames and contents.
  */
 export function SearchNotes(query: string): $CancellablePromise<$models.SearchHit[] | null> {
     return $Call.ByID(2980377089, query);
+}
+
+/**
+ * SetRemoteStoreFactory overrides the remote store factory (intended for DI tests).
+ */
+export function SetRemoteStoreFactory(f: $models.RemoteStoreFactory): $CancellablePromise<void> {
+    return $Call.ByID(4076960371, f);
 }
 
 /**
@@ -148,8 +176,22 @@ export function SwitchMind(mindID: string): $CancellablePromise<$models.Workspac
 }
 
 /**
+ * TestSyncConnection verifies remote connectivity without mutating local files.
+ */
+export function TestSyncConnection(cfg: $models.SyncSettingsDTO, creds: $models.SyncCredentialsDTO): $CancellablePromise<$models.SyncTestResultDTO> {
+    return $Call.ByID(748094751, cfg, creds);
+}
+
+/**
  * ToggleTodo atomically toggles a todo checkbox on disk.
  */
 export function ToggleTodo(relPath: string, lineNumber: number, lineFingerprint: string, checked: boolean): $CancellablePromise<todos$0.Todo> {
     return $Call.ByID(3483272628, relPath, lineNumber, lineFingerprint, checked);
+}
+
+/**
+ * TriggerSync executes one bidirectional sync pass for the active Mind.
+ */
+export function TriggerSync(): $CancellablePromise<$models.SyncRunResultDTO> {
+    return $Call.ByID(3974063775);
 }

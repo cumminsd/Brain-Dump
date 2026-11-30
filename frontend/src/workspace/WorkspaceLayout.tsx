@@ -68,6 +68,7 @@ export interface WorkspaceLayoutProps {
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenMigrationWizard?: () => void;
+  onOpenSyncSettings?: () => void;
   requestOpenUri?: { uri: string; title?: string; seq: number } | null;
   requestRenameTab?: { oldPath: string; newPath: string; seq: number } | null;
   onOpenTabsChange?: (uris: string[]) => void;
@@ -109,6 +110,7 @@ export function WorkspaceLayout({
   showLineNumbers,
   onToggleLineNumbers,
   onOpenMigrationWizard,
+  onOpenSyncSettings,
   requestOpenUri,
   requestRenameTab,
   onOpenTabsChange,
@@ -392,6 +394,7 @@ export function WorkspaceLayout({
             showLineNumbers={showLineNumbers}
             onToggleLineNumbers={onToggleLineNumbers}
             onOpenMigrationWizard={onOpenMigrationWizard}
+            onOpenSyncSettings={onOpenSyncSettings}
           />
         )}
 

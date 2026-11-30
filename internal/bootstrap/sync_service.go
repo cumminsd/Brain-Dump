@@ -1,0 +1,528 @@
+package bootstrap
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"path/filepath"
+	"strings"
+	stdsync "sync"
+	"time"
+
+	"github.com/go-git/go-git/v5/plumbing/transport"
+	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
+	"gocloud.dev/blob"
+	_ "gocloud.dev/blob/azureblob"
+	_ "gocloud.dev/blob/gcsblob"
+	_ "gocloud.dev/blob/s3blob"
+
+	"github.com/darin/braindump/internal/crypto"
+	"github.com/darin/braindump/internal/mind"
+	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/sync"
+	"github.com/darin/braindump/internal/sync/remote"
+)
+
+const defaultSyncTimeout = 60 * time.Second
+
+// RemoteStoreFactory creates a RemoteStore and optional cleanup closer for a Mind's SyncConfig.
+type RemoteStoreFactory func(ctx context.Context, mindID, mindRoot string, cfg mind.SyncConfig, secrets ports.SecretStore) (remote.RemoteStore, func() error, error)
+
+// SyncSettingsDTO is the non-secret per-Mind sync configuration exposed to the UI.
+type SyncSettingsDTO struct {
+	Provider           string `json:"provider"`
+	BucketOrRepo       string `json:"bucketOrRepo"`
+	RegionOrBranch     string `json:"regionOrBranch"`
+	Prefix             string `json:"prefix"`
+	E2EEEnabled        bool   `json:"e2eeEnabled"`
+	HasSavedPassphrase bool   `json:"hasSavedPassphrase"`
+}
+
+// SyncCredentialsDTO holds transient credentials/passphrases passed from the UI to SecretStore.
+type SyncCredentialsDTO struct {
+	AccessKeyOrToken string `json:"accessKeyOrToken"`
+	SecretKey        string `json:"secretKey"`
+	E2EEPassphrase   string `json:"e2eePassphrase"`
+}
+
+// SyncStatusDTO represents the Status Bar sync indicator state.
+type SyncStatusDTO struct {
+	State        string `json:"state"`
+	Label        string `json:"label"`
+	PendingCount int    `json:"pendingCount,omitempty"`
+	LastSyncedAt string `json:"lastSyncedAt,omitempty"`
+	ErrorMessage string `json:"errorMessage,omitempty"`
+}
+
+// SyncTestResultDTO summarizes a connection test from SyncSettingsModal.
+type SyncTestResultDTO struct {
+	OK      bool   `json:"ok"`
+	Message string `json:"message"`
+}
+
+// SyncRunResultDTO summarizes a TriggerSync or ResolveSyncConflicts call.
+type SyncRunResultDTO struct {
+	Status     SyncStatusDTO       `json:"status"`
+	Uploaded   int                 `json:"uploaded"`
+	Downloaded int                 `json:"downloaded"`
+	Deleted    int                 `json:"deleted"`
+	Conflicts  []sync.ConflictItem `json:"conflicts"`
+}
+
+type storedSyncTarget struct {
+	BucketOrRepo   string `json:"bucketOrRepo"`
+	RegionOrBranch string `json:"regionOrBranch"`
+	Prefix         string `json:"prefix"`
+}
+
+var mindSyncLocks stdsync.Map
+
+func lockMindSync(mindID string) func() {
+	val, _ := mindSyncLocks.LoadOrStore(mindID, &stdsync.Mutex{})
+	mu := val.(*stdsync.Mutex)
+	mu.Lock()
+	return mu.Unlock
+}
+
+func parseSyncTarget(raw string) (storedSyncTarget, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return storedSyncTarget{}, nil
+	}
+	if strings.HasPrefix(trimmed, "{") {
+		var parsed storedSyncTarget
+		if err := json.Unmarshal([]byte(trimmed), &parsed); err != nil {
+			return storedSyncTarget{}, fmt.Errorf("invalid sync target config: %w", err)
+		}
+		return parsed, nil
+	}
+	return storedSyncTarget{BucketOrRepo: trimmed}, nil
+}
+
+func validateBlobBucketURL(provider mind.SyncProvider, bucketOrRepo, region string) (string, error) {
+	raw := strings.TrimSpace(bucketOrRepo)
+	if raw == "" {
+		return "", errors.New("bucket name is required")
+	}
+	expectedScheme := string(provider)
+	switch provider {
+	case mind.SyncProviderGCS:
+		expectedScheme = "gs"
+	case mind.SyncProviderAzure:
+		expectedScheme = "azblob"
+	}
+	if strings.Contains(raw, "?") || strings.Contains(raw, "#") {
+		return "", errors.New("bucket target must not contain query parameters or fragments")
+	}
+	if strings.Contains(raw, "://") {
+		u, err := url.Parse(raw)
+		if err != nil || u.Scheme != expectedScheme || u.Host == "" {
+			return "", fmt.Errorf("bucket URL must use %s:// scheme", expectedScheme)
+		}
+	} else {
+		raw = expectedScheme + "://" + strings.TrimPrefix(raw, "/")
+	}
+	if provider == mind.SyncProviderS3 && strings.TrimSpace(region) != "" {
+		raw += "?region=" + url.QueryEscape(strings.TrimSpace(region))
+	}
+	return raw, nil
+}
+
+func normalizeGitRemoteURL(raw string) (string, error) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", errors.New("Git repository URL is required")
+	}
+	if !strings.Contains(trimmed, "://") {
+		// Support owner/repo shorthand -> https://github.com/owner/repo.git
+		if strings.Count(trimmed, "/") == 1 && !strings.HasPrefix(trimmed, "/") && !strings.HasPrefix(trimmed, ".") {
+			return "https://github.com/" + strings.TrimSuffix(trimmed, ".git") + ".git", nil
+		}
+		return "", errors.New("Git remote must be an https:// URL or owner/repo shorthand")
+	}
+	u, err := url.Parse(trimmed)
+	if err != nil || u.Scheme != "https" || u.Host == "" {
+		return "", errors.New("Git remote URL must use https://")
+	}
+	return trimmed, nil
+}
+
+// DefaultRemoteStoreFactory opens a Go CDK blob bucket or go-git adapter from SyncConfig + SecretStore.
+func DefaultRemoteStoreFactory(ctx context.Context, mindID, mindRoot string, cfg mind.SyncConfig, secrets ports.SecretStore) (remote.RemoteStore, func() error, error) {
+	parsed, err := parseSyncTarget(cfg.Target)
+	if err != nil {
+		return nil, nil, err
+	}
+
+	switch cfg.Provider {
+	case mind.SyncProviderS3, mind.SyncProviderGCS, mind.SyncProviderAzure:
+		bucketURL, urlErr := validateBlobBucketURL(cfg.Provider, parsed.BucketOrRepo, parsed.RegionOrBranch)
+		if urlErr != nil {
+			return nil, nil, urlErr
+		}
+		bucket, openErr := blob.OpenBucket(ctx, bucketURL)
+		if openErr != nil {
+			return nil, nil, fmt.Errorf("open %s bucket: %w", cfg.Provider, openErr)
+		}
+		adapter, err := remote.NewBlobSyncAdapter(bucket, parsed.Prefix)
+		if err != nil {
+			_ = bucket.Close()
+			return nil, nil, err
+		}
+		return adapter, bucket.Close, nil
+
+	case mind.SyncProviderGit:
+		remoteURL, urlErr := normalizeGitRemoteURL(parsed.BucketOrRepo)
+		if urlErr != nil {
+			return nil, nil, urlErr
+		}
+		branch := strings.TrimSpace(parsed.RegionOrBranch)
+		if branch == "" {
+			branch = "main"
+		}
+		var auth transport.AuthMethod
+		token, tokErr := secrets.GetSecret(ctx, syncTokenSecretKey(mindID))
+		if tokErr != nil && !errors.Is(tokErr, ports.ErrSecretNotFound) {
+			return nil, nil, fmt.Errorf("read git token from SecretStore: %w", tokErr)
+		}
+		if tokErr == nil && strings.TrimSpace(token) != "" {
+			auth = &githttp.BasicAuth{Username: "x-access-token", Password: token}
+		}
+		localMirror := filepath.Join(mindRoot, ".braindump", "git-sync")
+		adapter, err := remote.NewGitSyncAdapter(localMirror, remoteURL, branch, auth)
+		if err != nil {
+			return nil, nil, err
+		}
+		return adapter, nil, nil
+
+	default:
+		return nil, nil, fmt.Errorf("unsupported sync provider: %q", cfg.Provider)
+	}
+}
+
+func syncTokenSecretKey(mindID string) string {
+	return "braindump/mind/" + mindID + "/sync_token"
+}
+
+func syncSecretKey(mindID string) string {
+	return "braindump/mind/" + mindID + "/sync_secret"
+}
+
+// SetRemoteStoreFactory overrides the remote store factory (intended for DI tests).
+func (s *WorkspaceService) SetRemoteStoreFactory(f RemoteStoreFactory) {
+	if f != nil {
+		s.remoteFactory = f
+	}
+}
+
+// GetSyncSettings returns the active Mind's non-secret sync settings.
+func (s *WorkspaceService) GetSyncSettings(ctx context.Context) (SyncSettingsDTO, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return SyncSettingsDTO{}, err
+	}
+	km, err := crypto.NewKeyManager(s.secrets)
+	if err != nil {
+		return SyncSettingsDTO{}, err
+	}
+	_, keyErr := km.LoadMasterKey(ctx, active.Manifest.MindID)
+	hasPassphrase := keyErr == nil
+
+	sc := active.Manifest.Sync
+	if sc == nil || !sc.Enabled {
+		return SyncSettingsDTO{Provider: "", HasSavedPassphrase: hasPassphrase}, nil
+	}
+	parsed, parseErr := parseSyncTarget(sc.Target)
+	if parseErr != nil {
+		return SyncSettingsDTO{}, parseErr
+	}
+	return SyncSettingsDTO{
+		Provider:           string(sc.Provider),
+		BucketOrRepo:       parsed.BucketOrRepo,
+		RegionOrBranch:     parsed.RegionOrBranch,
+		Prefix:             parsed.Prefix,
+		E2EEEnabled:        sc.E2EEEnabled,
+		HasSavedPassphrase: hasPassphrase,
+	}, nil
+}
+
+// SaveSyncSettings validates and persists per-Mind sync config and credentials/E2EE keys.
+func (s *WorkspaceService) SaveSyncSettings(ctx context.Context, cfg SyncSettingsDTO, creds SyncCredentialsDTO) (SyncStatusDTO, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return SyncStatusDTO{}, err
+	}
+	mindID := active.Manifest.MindID
+	provider := strings.TrimSpace(cfg.Provider)
+
+	if provider == "" {
+		_ = s.secrets.DeleteSecret(ctx, syncTokenSecretKey(mindID))
+		_ = s.secrets.DeleteSecret(ctx, syncSecretKey(mindID))
+		if _, err := s.mindSvc.UpdateSyncConfig(ctx, &mind.SyncConfig{Enabled: false}); err != nil {
+			return SyncStatusDTO{}, err
+		}
+		return SyncStatusDTO{State: string(sync.StateDisabled), Label: "Local Only"}, nil
+	}
+
+	if strings.TrimSpace(cfg.BucketOrRepo) == "" {
+		return SyncStatusDTO{}, errors.New("bucket or repository URL is required")
+	}
+
+	// Validate target format before mutating secrets or manifest.
+	switch mind.SyncProvider(provider) {
+	case mind.SyncProviderS3, mind.SyncProviderGCS, mind.SyncProviderAzure:
+		if _, urlErr := validateBlobBucketURL(mind.SyncProvider(provider), cfg.BucketOrRepo, cfg.RegionOrBranch); urlErr != nil {
+			return SyncStatusDTO{}, urlErr
+		}
+	case mind.SyncProviderGit:
+		if _, urlErr := normalizeGitRemoteURL(cfg.BucketOrRepo); urlErr != nil {
+			return SyncStatusDTO{}, urlErr
+		}
+	default:
+		return SyncStatusDTO{}, fmt.Errorf("unsupported sync provider: %q", provider)
+	}
+
+	if strings.TrimSpace(creds.AccessKeyOrToken) != "" {
+		if err := s.secrets.SetSecret(ctx, syncTokenSecretKey(mindID), strings.TrimSpace(creds.AccessKeyOrToken)); err != nil {
+			return SyncStatusDTO{}, err
+		}
+	}
+	if strings.TrimSpace(creds.SecretKey) != "" {
+		if err := s.secrets.SetSecret(ctx, syncSecretKey(mindID), strings.TrimSpace(creds.SecretKey)); err != nil {
+			return SyncStatusDTO{}, err
+		}
+	}
+
+	km, err := crypto.NewKeyManager(s.secrets)
+	if err != nil {
+		return SyncStatusDTO{}, err
+	}
+	e2eeKeyID := ""
+	if cfg.E2EEEnabled {
+		e2eeKeyID = "braindump/mind/" + mindID + "/master_key"
+		_, loadErr := km.LoadMasterKey(ctx, mindID)
+		if loadErr != nil {
+			if !errors.Is(loadErr, crypto.ErrKeyUnavailable) {
+				return SyncStatusDTO{}, loadErr
+			}
+			pass := strings.TrimSpace(creds.E2EEPassphrase)
+			if len(pass) < 8 {
+				return SyncStatusDTO{}, errors.New("E2EE passphrase must be at least 8 characters")
+			}
+			masterKey, genErr := crypto.GenerateMasterKey()
+			if genErr != nil {
+				return SyncStatusDTO{}, genErr
+			}
+			wrapped, wrapErr := crypto.WrapMasterKey(masterKey, pass)
+			if wrapErr != nil {
+				clear(masterKey)
+				return SyncStatusDTO{}, wrapErr
+			}
+			if err := km.StoreWrappedKey(ctx, mindID, wrapped); err != nil {
+				clear(masterKey)
+				return SyncStatusDTO{}, err
+			}
+			if err := km.StoreMasterKey(ctx, mindID, masterKey); err != nil {
+				clear(masterKey)
+				return SyncStatusDTO{}, err
+			}
+			clear(masterKey)
+		} else if strings.TrimSpace(creds.E2EEPassphrase) != "" {
+			wrapped, wErr := km.LoadWrappedKey(ctx, mindID)
+			if wErr != nil {
+				return SyncStatusDTO{}, wErr
+			}
+			masterKey, uErr := crypto.UnwrapMasterKey(wrapped, strings.TrimSpace(creds.E2EEPassphrase))
+			if uErr != nil {
+				return SyncStatusDTO{}, uErr
+			}
+			clear(masterKey)
+		}
+	}
+
+	targetJSON, err := json.Marshal(storedSyncTarget{
+		BucketOrRepo:   strings.TrimSpace(cfg.BucketOrRepo),
+		RegionOrBranch: strings.TrimSpace(cfg.RegionOrBranch),
+		Prefix:         strings.TrimSpace(cfg.Prefix),
+	})
+	if err != nil {
+		return SyncStatusDTO{}, err
+	}
+
+	if _, err := s.mindSvc.UpdateSyncConfig(ctx, &mind.SyncConfig{
+		Enabled:     true,
+		Provider:    mind.SyncProvider(provider),
+		Target:      string(targetJSON),
+		E2EEEnabled: cfg.E2EEEnabled,
+		E2EEKeyID:   e2eeKeyID,
+	}); err != nil {
+		return SyncStatusDTO{}, err
+	}
+
+	s.logger.Info("saved mind sync settings", "mindId", mindID, "provider", provider, "e2ee", cfg.E2EEEnabled)
+	return SyncStatusDTO{State: string(sync.StateSynced), Label: "Configured (Ready)"}, nil
+}
+
+// TestSyncConnection verifies remote connectivity without mutating local files.
+func (s *WorkspaceService) TestSyncConnection(ctx context.Context, cfg SyncSettingsDTO, creds SyncCredentialsDTO) (SyncTestResultDTO, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return SyncTestResultDTO{OK: false, Message: err.Error()}, err
+	}
+	provider := strings.TrimSpace(cfg.Provider)
+	if provider == "" {
+		return SyncTestResultDTO{OK: true, Message: "Local Only mode selected."}, nil
+	}
+	targetJSON, err := json.Marshal(storedSyncTarget{
+		BucketOrRepo:   strings.TrimSpace(cfg.BucketOrRepo),
+		RegionOrBranch: strings.TrimSpace(cfg.RegionOrBranch),
+		Prefix:         strings.TrimSpace(cfg.Prefix),
+	})
+	if err != nil {
+		return SyncTestResultDTO{OK: false, Message: err.Error()}, err
+	}
+	syncCtx, cancel := withSyncTimeout(ctx)
+	defer cancel()
+
+	// Persist provided token temporarily in-memory? Only if already saved or provided:
+	if strings.TrimSpace(creds.AccessKeyOrToken) != "" {
+		_ = s.secrets.SetSecret(syncCtx, syncTokenSecretKey(active.Manifest.MindID), strings.TrimSpace(creds.AccessKeyOrToken))
+	}
+	store, closer, err := s.remoteFactory(syncCtx, active.Manifest.MindID, active.RootDir, mind.SyncConfig{
+		Enabled:  true,
+		Provider: mind.SyncProvider(provider),
+		Target:   string(targetJSON),
+	}, s.secrets)
+	if err != nil {
+		return SyncTestResultDTO{OK: false, Message: err.Error()}, nil
+	}
+	if closer != nil {
+		defer func() { _ = closer() }()
+	}
+	if _, _, err := store.GetManifest(syncCtx); err != nil {
+		return SyncTestResultDTO{OK: false, Message: err.Error()}, nil
+	}
+	return SyncTestResultDTO{OK: true, Message: "Connection verified successfully."}, nil
+}
+
+// TriggerSync executes one bidirectional sync pass for the active Mind.
+func (s *WorkspaceService) TriggerSync(ctx context.Context) (SyncRunResultDTO, error) {
+	return s.runSync(ctx, nil)
+}
+
+// ResolveSyncConflicts applies per-file conflict resolutions and finishes syncing.
+func (s *WorkspaceService) ResolveSyncConflicts(ctx context.Context, resolutions map[string]string) (SyncRunResultDTO, error) {
+	parsed := make(map[string]sync.ConflictResolution, len(resolutions))
+	for p, r := range resolutions {
+		cr := sync.ConflictResolution(r)
+		if cr != sync.ResolutionKeepLocal && cr != sync.ResolutionKeepRemote && cr != sync.ResolutionKeepBoth {
+			return SyncRunResultDTO{}, fmt.Errorf("%w: %q for %s", sync.ErrInvalidResolution, r, p)
+		}
+		parsed[p] = cr
+	}
+	return s.runSync(ctx, parsed)
+}
+
+func (s *WorkspaceService) runSync(ctx context.Context, resolutions map[string]sync.ConflictResolution) (SyncRunResultDTO, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return SyncRunResultDTO{}, err
+	}
+	unlock := lockMindSync(active.Manifest.MindID)
+	defer unlock()
+
+	sc := active.Manifest.Sync
+	if sc == nil || !sc.Enabled {
+		return SyncRunResultDTO{
+			Status:    SyncStatusDTO{State: string(sync.StateDisabled), Label: "Local Only"},
+			Conflicts: []sync.ConflictItem{},
+		}, nil
+	}
+
+	syncCtx, cancel := withSyncTimeout(ctx)
+	defer cancel()
+
+	km, err := crypto.NewKeyManager(s.secrets)
+	if err != nil {
+		return SyncRunResultDTO{}, err
+	}
+	eng, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     active.FS,
+		KeyManager: km,
+		Clock:      s.clock,
+		EventBus:   s.bus,
+		Logger:     s.logger,
+	})
+	if err != nil {
+		return SyncRunResultDTO{}, err
+	}
+
+	store, closer, err := s.remoteFactory(syncCtx, active.Manifest.MindID, active.RootDir, *sc, s.secrets)
+	if err != nil {
+		s.logger.Error("sync remote store init failed", "mindId", active.Manifest.MindID, "provider", sc.Provider, "err", err)
+		return SyncRunResultDTO{
+			Status: SyncStatusDTO{
+				State:        string(sync.StateAuthError),
+				Label:        "Auth / Config Error",
+				ErrorMessage: err.Error(),
+			},
+			Conflicts: []sync.ConflictItem{},
+		}, err
+	}
+	if closer != nil {
+		defer func() { _ = closer() }()
+	}
+
+	var res sync.SyncResult
+	if resolutions != nil {
+		res, err = eng.ResolveConflicts(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, resolutions)
+	} else {
+		res, err = eng.SyncOnce(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, nil)
+	}
+	if err != nil {
+		s.logger.Error("sync pass failed", "mindId", active.Manifest.MindID, "state", res.State, "err", err)
+		label := "Auth / Config Error"
+		if res.State == sync.StateOffline {
+			label = "Offline"
+		}
+		return SyncRunResultDTO{
+			Status: SyncStatusDTO{
+				State:        string(res.State),
+				Label:        label,
+				ErrorMessage: err.Error(),
+			},
+			Conflicts: []sync.ConflictItem{},
+		}, err
+	}
+
+	status := SyncStatusDTO{
+		State:        string(res.State),
+		Label:        "Synced",
+		PendingCount: len(res.Conflicts),
+	}
+	if !res.LastSyncedAt.IsZero() {
+		status.LastSyncedAt = res.LastSyncedAt.Format(time.RFC3339)
+	}
+	if res.State == sync.StateConflict {
+		status.Label = fmt.Sprintf("Conflict (%d)", len(res.Conflicts))
+	}
+	if res.Conflicts == nil {
+		res.Conflicts = []sync.ConflictItem{}
+	}
+	return SyncRunResultDTO{
+		Status:     status,
+		Uploaded:   res.Uploaded,
+		Downloaded: res.Downloaded,
+		Deleted:    res.Deleted,
+		Conflicts:  res.Conflicts,
+	}, nil
+}
+
+func withSyncTimeout(ctx context.Context) (context.Context, context.CancelFunc) {
+	if _, hasDeadline := ctx.Deadline(); hasDeadline {
+		return context.WithCancel(ctx)
+	}
+	return context.WithTimeout(ctx, defaultSyncTimeout)
+}

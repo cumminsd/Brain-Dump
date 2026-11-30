@@ -4,6 +4,7 @@ export interface SyncStatusSummary {
   state: "disabled" | "synced" | "syncing" | "offline" | "conflict" | "error";
   label: string;
   conflictCount?: number;
+  errorMessage?: string;
 }
 
 export interface SignedUpdateBadge {
@@ -23,6 +24,7 @@ export interface RichStatusBarProps {
   undockedWindowCount?: number;
   signedUpdateReady?: SignedUpdateBadge | null;
   onOpenConflictModal?: () => void;
+  onTriggerSync?: () => void;
   onApplySignedUpdate?: (version: string) => void;
   onOpenTodos?: () => void;
 }
@@ -39,6 +41,7 @@ export function RichStatusBar({
   undockedWindowCount = 0,
   signedUpdateReady,
   onOpenConflictModal,
+  onTriggerSync,
   onApplySignedUpdate,
   onOpenTodos,
 }: RichStatusBarProps) {
@@ -96,6 +99,7 @@ export function RichStatusBar({
             role={syncStatus.state === "error" ? "alert" : "status"}
             data-testid={`sync-status-${syncStatus.state}`}
             data-sync-alert="true"
+            title={syncStatus.errorMessage || syncStatus.label}
             style={{
               background: syncStatus.state === "error" ? "#3b1d20" : "#3a2f1a",
               color: syncStatus.state === "error" ? "#e06c75" : "#e5c07b",
@@ -106,7 +110,25 @@ export function RichStatusBar({
             }}
           >
             {syncStatus.state === "error" ? "❌" : "📴"} {syncStatus.label}
+            {syncStatus.errorMessage ? `: ${syncStatus.errorMessage}` : ""}
           </span>
+        ) : onTriggerSync && syncStatus.state !== "disabled" ? (
+          <button
+            type="button"
+            onClick={onTriggerSync}
+            disabled={syncStatus.state === "syncing"}
+            title="Sync Now"
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "#9da5b4",
+              fontSize: "11px",
+              cursor: syncStatus.state === "syncing" ? "default" : "pointer",
+              padding: 0,
+            }}
+          >
+            ☁️ {syncStatus.label}
+          </button>
         ) : (
           <span>☁️ {syncStatus.label}</span>
         )}

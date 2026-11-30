@@ -482,4 +482,95 @@ describe("Brain Dump Workspace Shell", () => {
     expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Migrated");
     expect(screen.queryByRole("dialog", { name: /Import Obsidian Vault/i })).not.toBeInTheDocument();
   });
+
+  it("configures Cloud Sync & E2EE, triggers sync, and resolves conflicts via ConflictResolutionModal", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-11-29T16:00:00Z",
+      }),
+    };
+    const saveSyncSettings = vi.fn().mockResolvedValue({
+      state: "synced",
+      label: "Sync Ready",
+    });
+    const triggerSync = vi.fn().mockResolvedValue({
+      status: { state: "conflict", label: "Conflict (1)", pendingCount: 1 },
+      conflicts: [
+        {
+          path: "inbox.md",
+          localUpdatedAt: "2026-11-29T20:00:00Z",
+          remoteUpdatedAt: "2026-11-29T20:01:00Z",
+          localPreview: "Local text",
+          remotePreview: "Remote text",
+        },
+      ],
+    });
+    const resolveSyncConflicts = vi.fn().mockResolvedValue({
+      status: { state: "synced", label: "Synced" },
+      conflicts: [],
+    });
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [{ path: "inbox.md", name: "inbox.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "inbox.md", name: "inbox.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "inbox.md",
+        title: "inbox",
+        content: "# Inbox\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-11-29", date: "2026-11-29", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      getSyncSettings: vi.fn().mockResolvedValue({
+        provider: "",
+        bucketOrRepo: "",
+        regionOrBranch: "",
+        prefix: "",
+        e2eeEnabled: false,
+        hasSavedPassphrase: false,
+      }),
+      saveSyncSettings,
+      triggerSync,
+      resolveSyncConflicts,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Cloud Sync & E2EE/i }));
+
+    fireEvent.change(await screen.findByLabelText(/Sync Provider/i), { target: { value: "s3" } });
+    fireEvent.change(screen.getByLabelText(/Bucket Name/i), { target: { value: "my-bucket" } });
+    fireEvent.change(screen.getByLabelText(/Region/i), { target: { value: "us-west-2" } });
+    fireEvent.click(screen.getByRole("button", { name: /Save Sync Settings/i }));
+
+    await waitFor(() => {
+      expect(saveSyncSettings).toHaveBeenCalled();
+    });
+
+    // Trigger sync from Status Bar -> opens ConflictResolutionModal on conflict
+    fireEvent.click(await screen.findByRole("button", { name: /Sync Ready/i }));
+    expect(await screen.findByRole("dialog", { name: /Resolve Sync Conflicts/i })).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Apply Resolutions/i }));
+    await waitFor(() => {
+      expect(resolveSyncConflicts).toHaveBeenCalledWith({ "inbox.md": "keep_local" });
+    });
+    expect(screen.queryByRole("dialog", { name: /Resolve Sync Conflicts/i })).not.toBeInTheDocument();
+  });
 });

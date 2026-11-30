@@ -61,6 +61,7 @@ export interface LeftToolPanelProps {
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenMigrationWizard?: () => void;
+  onOpenSyncSettings?: () => void;
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;
 }
@@ -173,6 +174,7 @@ export function LeftToolPanel({
   showLineNumbers = false,
   onToggleLineNumbers,
   onOpenMigrationWizard,
+  onOpenSyncSettings,
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
@@ -659,6 +661,24 @@ export function LeftToolPanel({
                   }}
                 >
                   Import Obsidian Vault...
+                </button>
+              )}
+              {onOpenSyncSettings && (
+                <button
+                  type="button"
+                  onClick={onOpenSyncSettings}
+                  style={{
+                    background: "#2c313c",
+                    color: "#98c379",
+                    border: "1px solid #3e4451",
+                    padding: "6px 10px",
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    fontSize: "12px",
+                    textAlign: "left",
+                  }}
+                >
+                  Cloud Sync & E2EE...
                 </button>
               )}
             </div>

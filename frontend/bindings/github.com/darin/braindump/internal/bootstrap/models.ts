@@ -7,6 +7,9 @@ import * as migrate$0 from "../migrate/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as mind$0 from "../mind/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as sync$0 from "../sync/models.js";
 
 /**
  * ExplorerFile represents a file or directory entry returned to the frontend explorer.
@@ -69,6 +72,11 @@ export interface NoteDocument {
 }
 
 /**
+ * RemoteStoreFactory creates a RemoteStore and optional cleanup closer for a Mind's SyncConfig.
+ */
+export type RemoteStoreFactory = any;
+
+/**
  * SearchHit represents a note or event match returned by SearchNotes.
  */
 export interface SearchHit {
@@ -76,6 +84,57 @@ export interface SearchHit {
     "title": string;
     "lineNumber": number;
     "snippet": string;
+}
+
+/**
+ * SyncCredentialsDTO holds transient credentials/passphrases passed from the UI to SecretStore.
+ */
+export interface SyncCredentialsDTO {
+    "accessKeyOrToken": string;
+    "secretKey": string;
+    "e2eePassphrase": string;
+}
+
+/**
+ * SyncRunResultDTO summarizes a TriggerSync or ResolveSyncConflicts call.
+ */
+export interface SyncRunResultDTO {
+    "status": SyncStatusDTO;
+    "uploaded": number;
+    "downloaded": number;
+    "deleted": number;
+    "conflicts": sync$0.ConflictItem[] | null;
+}
+
+/**
+ * SyncSettingsDTO is the non-secret per-Mind sync configuration exposed to the UI.
+ */
+export interface SyncSettingsDTO {
+    "provider": string;
+    "bucketOrRepo": string;
+    "regionOrBranch": string;
+    "prefix": string;
+    "e2eeEnabled": boolean;
+    "hasSavedPassphrase": boolean;
+}
+
+/**
+ * SyncStatusDTO represents the Status Bar sync indicator state.
+ */
+export interface SyncStatusDTO {
+    "state": string;
+    "label": string;
+    "pendingCount"?: number;
+    "lastSyncedAt"?: string;
+    "errorMessage"?: string;
+}
+
+/**
+ * SyncTestResultDTO summarizes a connection test from SyncSettingsModal.
+ */
+export interface SyncTestResultDTO {
+    "ok": boolean;
+    "message": string;
 }
 
 /**

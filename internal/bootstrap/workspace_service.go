@@ -64,6 +64,8 @@ type WorkspaceService struct {
 	eventSvc        *events.Service
 	refactorSvc     *refactor.Service
 	migrateSvc      ObsidianMigrator
+	secrets         ports.SecretStore
+	remoteFactory   RemoteStoreFactory
 	clock           ports.Clock
 	bus             ports.WindowEventBus
 	defaultMindsDir string
@@ -76,6 +78,8 @@ func NewWorkspaceService(
 	eventSvc *events.Service,
 	refactorSvc *refactor.Service,
 	migrateSvc ObsidianMigrator,
+	secrets ports.SecretStore,
+	remoteFactory RemoteStoreFactory,
 	clock ports.Clock,
 	bus ports.WindowEventBus,
 	defaultMindsDir string,
@@ -92,6 +96,12 @@ func NewWorkspaceService(
 	}
 	if migrateSvc == nil {
 		return nil, errors.New("migrateSvc dependency is required")
+	}
+	if secrets == nil {
+		return nil, errors.New("secrets dependency is required")
+	}
+	if remoteFactory == nil {
+		return nil, errors.New("remoteFactory dependency is required")
 	}
 	if clock == nil {
 		return nil, errors.New("clock dependency is required")
@@ -110,6 +120,8 @@ func NewWorkspaceService(
 		eventSvc:        eventSvc,
 		refactorSvc:     refactorSvc,
 		migrateSvc:      migrateSvc,
+		secrets:         secrets,
+		remoteFactory:   remoteFactory,
 		clock:           clock,
 		bus:             bus,
 		defaultMindsDir: defaultMindsDir,

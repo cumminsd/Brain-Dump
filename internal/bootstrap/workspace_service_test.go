@@ -8,10 +8,14 @@ import (
 	"testing"
 	"time"
 
+	"gocloud.dev/blob/memblob"
+
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/session"
+	"github.com/darin/braindump/internal/sync/remote"
 	"github.com/darin/braindump/internal/testkit"
 )
 
@@ -258,7 +262,7 @@ func TestWorkspaceService_SecurityGuardsAndValidation(t *testing.T) {
 	}
 
 	// Constructor fail-fast check.
-	if _, err := bootstrap.NewWorkspaceService(nil, nil, nil, nil, nil, nil, "", nil); err == nil {
+	if _, err := bootstrap.NewWorkspaceService(nil, nil, nil, nil, nil, nil, nil, nil, "", nil); err == nil {
 		t.Fatal("expected NewWorkspaceService with nil deps to fail fast")
 	}
 }
@@ -334,5 +338,89 @@ func TestWorkspaceService_ObsidianMigrationPreviewAndExecute(t *testing.T) {
 	}
 	if afterState.ActiveMind == nil || afterState.ActiveMind.MindID != prevMindID {
 		t.Fatalf("expected active mind restored to %s after rollback, got %+v", prevMindID, afterState.ActiveMind)
+	}
+}
+
+func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	ws.SetRemoteStoreFactory(func(_ context.Context, mindID, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		store, sErr := remote.NewBlobSyncAdapter(bucket, mindID)
+		return store, nil, sErr
+	})
+
+	if _, err := ws.CreateMind(ctx, "SyncMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/hello.md"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Disabled by default.
+	res0, err := ws.TriggerSync(ctx)
+	if err != nil || res0.Status.State != "disabled" {
+		t.Fatalf("expected disabled sync initially, got res=%+v err=%v", res0, err)
+	}
+
+	// 2. Reject short E2EE passphrase and invalid URL scheme.
+	if _, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:     "s3",
+		BucketOrRepo: "file:///etc/passwd",
+	}, bootstrap.SyncCredentialsDTO{}); err == nil {
+		t.Fatal("expected file:// bucket URL to be rejected")
+	}
+	if _, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:     "s3",
+		BucketOrRepo: "my-bucket",
+		E2EEEnabled:  true,
+	}, bootstrap.SyncCredentialsDTO{E2EEPassphrase: "short"}); err == nil {
+		t.Fatal("expected short E2EE passphrase to be rejected")
+	}
+
+	// 3. Save valid S3 + E2EE settings, test connection, and TriggerSync.
+	status, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "my-bucket",
+		RegionOrBranch: "us-west-2",
+		Prefix:         "vault",
+		E2EEEnabled:    true,
+	}, bootstrap.SyncCredentialsDTO{
+		AccessKeyOrToken: "AKIA-TEST",
+		SecretKey:        "SECRET-TEST",
+		E2EEPassphrase:   "correct-horse-battery",
+	})
+	if err != nil || status.State != "synced" {
+		t.Fatalf("SaveSyncSettings failed: status=%+v err=%v", status, err)
+	}
+
+	gotCfg, err := ws.GetSyncSettings(ctx)
+	if err != nil || !gotCfg.HasSavedPassphrase || !gotCfg.E2EEEnabled || gotCfg.Provider != "s3" {
+		t.Fatalf("unexpected GetSyncSettings: %+v err=%v", gotCfg, err)
+	}
+
+	testRes, err := ws.TestSyncConnection(ctx, gotCfg, bootstrap.SyncCredentialsDTO{})
+	if err != nil || !testRes.OK {
+		t.Fatalf("TestSyncConnection failed: %+v err=%v", testRes, err)
+	}
+
+	syncRes, err := ws.TriggerSync(ctx)
+	if err != nil || syncRes.Status.State != "synced" || syncRes.Uploaded == 0 {
+		t.Fatalf("TriggerSync failed: %+v err=%v", syncRes, err)
+	}
+
+	// 4. Reject invalid conflict resolution.
+	if _, err := ws.ResolveSyncConflicts(ctx, map[string]string{"notes/hello.md": "invalid"}); err == nil {
+		t.Fatal("expected invalid conflict resolution to fail fast")
+	}
+
+	// 5. Disable sync -> cleans up tokens and returns disabled.
+	offStatus, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{Provider: ""}, bootstrap.SyncCredentialsDTO{})
+	if err != nil || offStatus.State != "disabled" {
+		t.Fatalf("expected disabled status, got %+v err=%v", offStatus, err)
 	}
 }

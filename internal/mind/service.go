@@ -699,3 +699,36 @@ func (s *Service) UpdateManifest(ctx context.Context, rootDir string, manifest M
 
 	return updated, nil
 }
+
+// UpdateSyncConfig validates and persists the active Mind's SyncConfig in .braindump/mind.json.
+func (s *Service) UpdateSyncConfig(ctx context.Context, syncCfg *SyncConfig) (*Mind, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	if s.active == nil {
+		return nil, ErrMindNotFound
+	}
+	nextManifest := s.active.Manifest
+	nextManifest.Sync = syncCfg
+	if err := nextManifest.Validate(); err != nil {
+		return nil, err
+	}
+	if err := s.verifySecrets(ctx, nextManifest); err != nil {
+		return nil, err
+	}
+	encoded, err := json.MarshalIndent(nextManifest, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	encoded = append(encoded, '\n')
+	if err := s.active.FS.WriteFileAtomic(ctx, ManifestRelPath, encoded, ports.WriteScopeSystem); err != nil {
+		return nil, err
+	}
+	updated := &Mind{
+		Manifest: nextManifest,
+		RootDir:  s.active.RootDir,
+		FS:       s.active.FS,
+	}
+	s.active = updated
+	return updated, nil
+}

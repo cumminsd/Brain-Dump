@@ -182,4 +182,27 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     fireEvent.click(screen.getByRole("button", { name: /Import Obsidian Vault/i }));
     expect(onOpenMigrationWizard).toHaveBeenCalledTimes(1);
   });
+
+  it("invokes onOpenSyncSettings from Settings", () => {
+    const onOpenSyncSettings = vi.fn();
+    render(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "settings",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        onChange={vi.fn()}
+        onOpenSyncSettings={onOpenSyncSettings}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Cloud Sync & E2EE/i }));
+    expect(onOpenSyncSettings).toHaveBeenCalledTimes(1);
+  });
 });

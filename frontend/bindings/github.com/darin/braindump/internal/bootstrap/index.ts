@@ -14,6 +14,12 @@ export type {
     MigrationExecutionResult,
     MigrationPreviewReport,
     NoteDocument,
+    RemoteStoreFactory,
     SearchHit,
+    SyncCredentialsDTO,
+    SyncRunResultDTO,
+    SyncSettingsDTO,
+    SyncStatusDTO,
+    SyncTestResultDTO,
     WorkspaceState
 } from "./models.js";

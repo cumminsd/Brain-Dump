@@ -6,6 +6,22 @@ export { EventHeaderBar } from "./EventHeaderBar";
 export { NoteEventsFooter } from "./NoteEventsFooter";
 export { QuickCaptureModal } from "./QuickCaptureModal";
 export { MigrationWizardModal } from "./MigrationWizardModal";
+export { ConflictResolutionModal } from "./ConflictResolutionModal";
+export { SyncSettingsModal } from "./SyncSettingsModal";
+
+export type {
+  SyncConflictItem,
+  ConflictResolutionChoice,
+  ConflictResolutionModalProps,
+} from "./ConflictResolutionModal";
+
+export type {
+  SyncProvider,
+  SyncSettingsConfig,
+  SyncCredentialsInput,
+  SyncTestResult,
+  SyncSettingsModalProps,
+} from "./SyncSettingsModal";
 
 export type {
   MigrationScratchAction,

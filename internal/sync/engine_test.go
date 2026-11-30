@@ -1,0 +1,321 @@
+package sync_test
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"testing"
+	"time"
+
+	"gocloud.dev/blob/memblob"
+
+	"github.com/darin/braindump/internal/crypto"
+	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/sync"
+	"github.com/darin/braindump/internal/sync/remote"
+	"github.com/darin/braindump/internal/testkit"
+)
+
+func newTestSyncEnv(t *testing.T) (*sync.Engine, *testkit.InMemoryMindFS, *testkit.FakeSecretStore, *testkit.InMemoryEventBus, *remote.BlobSyncAdapter) {
+	t.Helper()
+	fs := testkit.NewInMemoryMindFS()
+	secrets := testkit.NewFakeSecretStore(nil)
+	km, err := crypto.NewKeyManager(secrets)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 29, 20, 0, 0, 0, time.UTC))
+	bus := testkit.NewInMemoryEventBus()
+	eng, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     fs,
+		KeyManager: km,
+		Clock:      clock,
+		EventBus:   bus,
+		Logger:     slog.Default(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := memblob.OpenBucket(nil)
+	t.Cleanup(func() { _ = bucket.Close() })
+	store, err := remote.NewBlobSyncAdapter(bucket, "mind-1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	return eng, fs, secrets, bus, store
+}
+
+func TestEngine_FailsFastOnNilDepsAndMissingE2EEKey(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	if _, err := sync.NewEngine(sync.EngineDeps{}); err == nil {
+		t.Fatal("expected NewEngine with nil deps to fail fast")
+	}
+
+	eng, fs, _, _, store := newTestSyncEnv(t)
+	if err := fs.WriteFileAtomic(ctx, "notes/secret.md", []byte("# Secret\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	// E2EE enabled but no master key in SecretStore -> MUST fail fast and NEVER upload plaintext.
+	_, err := eng.SyncOnce(ctx, "mind-1", true, store, nil)
+	if !errors.Is(err, crypto.ErrKeyUnavailable) {
+		t.Fatalf("expected crypto.ErrKeyUnavailable, got %v", err)
+	}
+	manifest, _, err := store.GetManifest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(manifest.Files) != 0 {
+		t.Fatalf("expected zero uploaded files when E2EE key is unavailable, got %+v", manifest.Files)
+	}
+}
+
+func TestEngine_TwoDeviceSync_E2EE_PendingDelete_And_ConflictResolution(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	// Shared remote bucket + shared master key representing two devices for the same Mind.
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	storeA, err := remote.NewBlobSyncAdapter(bucket, "mind-shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeB, err := remote.NewBlobSyncAdapter(bucket, "mind-shared")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	masterKey, err := crypto.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 29, 20, 0, 0, 0, time.UTC))
+	bus := testkit.NewInMemoryEventBus()
+
+	fsA := testkit.NewInMemoryMindFS()
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	if err := kmA.StoreMasterKey(ctx, "mind-shared", masterKey); err != nil {
+		t.Fatal(err)
+	}
+	engA, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clock, EventBus: bus})
+
+	fsB := testkit.NewInMemoryMindFS()
+	kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	if err := kmB.StoreMasterKey(ctx, "mind-shared", masterKey); err != nil {
+		t.Fatal(err)
+	}
+	engB, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsB, KeyManager: kmB, Clock: clock, EventBus: bus})
+
+	// 1. Device A creates note + asset and syncs with E2EE enabled.
+	if err := fsA.WriteFileAtomic(ctx, "notes/plan.md", []byte("# Plan\nConfidential body\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsA.WriteFileAtomic(ctx, "assets/images/old.png", []byte("PNG-BYTES"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	resA, err := engA.SyncOnce(ctx, "mind-shared", true, storeA, nil)
+	if err != nil {
+		t.Fatalf("Device A sync failed: %v", err)
+	}
+	if resA.State != sync.StateSynced || resA.Uploaded != 2 {
+		t.Fatalf("unexpected Device A sync result: %+v", resA)
+	}
+
+	// Verify remote manifest paths AND SHA-256/size are encrypted (zero plaintext metadata leaks).
+	manifest, _, err := storeA.GetManifest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, plainVisible := manifest.Files["notes/plan.md"]; plainVisible {
+		t.Fatalf("plaintext path leaked in E2EE remote manifest!")
+	}
+	for _, entry := range manifest.Files {
+		if entry.SHA256 != "" || entry.SizeBytes != 0 || entry.EncryptedMeta == "" {
+			t.Fatalf("expected plaintext SHA256/SizeBytes zeroed and EncryptedMeta populated in E2EE manifest, got %+v", entry)
+		}
+	}
+
+	// Reject E2EE downgrade (connecting with e2eeEnabled=false to an E2EE remote).
+	if _, downErr := engB.SyncOnce(ctx, "mind-shared", false, storeB, nil); downErr == nil {
+		t.Fatal("expected E2EE downgrade sync to fail fast")
+	}
+
+	// 2. Device B syncs and receives decrypted files.
+	resB, err := engB.SyncOnce(ctx, "mind-shared", true, storeB, nil)
+	if err != nil {
+		t.Fatalf("Device B sync failed: %v", err)
+	}
+	if resB.Downloaded != 2 {
+		t.Fatalf("expected Device B to download 2 files, got %+v", resB)
+	}
+	gotPlan, err := fsB.ReadFile(ctx, "notes/plan.md")
+	if err != nil || string(gotPlan) != "# Plan\nConfidential body\n" {
+		t.Fatalf("Device B decrypted content mismatch: got=%q err=%v", string(gotPlan), err)
+	}
+
+	// 3. Device A propagates pending_delete for pruned asset.
+	if err := fsA.Remove(ctx, "assets/images/old.png", ports.WriteScopeSystem); err != nil {
+		t.Fatal(err)
+	}
+	resDel, err := engA.SyncOnce(ctx, "mind-shared", true, storeA, []string{"assets/images/old.png"})
+	if err != nil {
+		t.Fatalf("Device A pending_delete sync failed: %v", err)
+	}
+	if resDel.Deleted != 1 {
+		t.Fatalf("expected 1 remote delete, got %+v", resDel)
+	}
+	resB2, err := engB.SyncOnce(ctx, "mind-shared", true, storeB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resB2.Deleted != 1 {
+		t.Fatalf("expected Device B to delete pruned asset locally, got %+v", resB2)
+	}
+	if _, err := fsB.ReadFile(ctx, "assets/images/old.png"); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected old.png deleted on Device B, got err=%v", err)
+	}
+
+	// 4. Both devices edit notes/plan.md concurrently -> Conflict detected, then resolved via keep_both.
+	if err := fsA.WriteFileAtomic(ctx, "notes/plan.md", []byte("# Plan\nEdit from A\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-shared", true, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsB.WriteFileAtomic(ctx, "notes/plan.md", []byte("# Plan\nEdit from B\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	conflictRes, err := engB.SyncOnce(ctx, "mind-shared", true, storeB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if conflictRes.State != sync.StateConflict || len(conflictRes.Conflicts) != 1 || conflictRes.Conflicts[0].Path != "notes/plan.md" {
+		t.Fatalf("expected 1 conflict on notes/plan.md, got %+v", conflictRes)
+	}
+
+	resolved, err := engB.ResolveConflicts(ctx, "mind-shared", true, storeB, map[string]sync.ConflictResolution{
+		"notes/plan.md": sync.ResolutionKeepBoth,
+	})
+	if err != nil {
+		t.Fatalf("ResolveConflicts failed: %v", err)
+	}
+	if resolved.State != sync.StateSynced {
+		t.Fatalf("expected StateSynced after conflict resolution, got %+v", resolved)
+	}
+	finalB, err := fsB.ReadFile(ctx, "notes/plan.md")
+	if err != nil || string(finalB) != "# Plan\nEdit from A\n" {
+		t.Fatalf("expected remote version at notes/plan.md, got %q", string(finalB))
+	}
+	copyB, err := fsB.ReadFile(ctx, "notes/plan.conflict-20261129T200000Z.md")
+	if err != nil || string(copyB) != "# Plan\nEdit from B\n" {
+		t.Fatalf("expected local copy at conflict path, got %q err=%v", string(copyB), err)
+	}
+}
+
+func TestEngine_KeepLocal_KeepRemote_InvalidResolution_NonE2EE_And_AutoDelete(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	storeA, _ := remote.NewBlobSyncAdapter(bucket, "mind-plain")
+	storeB, _ := remote.NewBlobSyncAdapter(bucket, "mind-plain")
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 29, 20, 0, 0, 0, time.UTC))
+
+	var statuses []sync.StatusEvent
+	bus := testkit.NewInMemoryEventBus()
+	unsub := bus.Subscribe("sync:status", func(payload any) {
+		if ev, ok := payload.(sync.StatusEvent); ok {
+			statuses = append(statuses, ev)
+		}
+	})
+	defer unsub()
+
+	fsA := testkit.NewInMemoryMindFS()
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engA, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clock, EventBus: bus})
+
+	fsB := testkit.NewInMemoryMindFS()
+	kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engB, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsB, KeyManager: kmB, Clock: clock, EventBus: bus})
+
+	// 1. Non-E2EE sync including an event file (tests WriteScopeEventEngine on download).
+	if err := fsA.WriteFileAtomic(ctx, "events/2026-11-29T10-00.md", []byte("# Sync Event\n"), ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsA.WriteFileAtomic(ctx, "notes/a.md", []byte("A v1"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsA.WriteFileAtomic(ctx, "notes/b.md", []byte("B v1"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-plain", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engB.SyncOnce(ctx, "mind-plain", false, storeB, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Verify k/N progress status events were emitted.
+	sawProgress := false
+	for _, st := range statuses {
+		if st.State == sync.StateSyncing && st.Total == 3 && st.Progress == 3 {
+			sawProgress = true
+		}
+	}
+	if !sawProgress {
+		t.Fatalf("expected Syncing (3/3) status event, got %+v", statuses)
+	}
+
+	// 2. Concurrent edits on notes/a.md and notes/b.md -> resolve with keep_local and keep_remote.
+	_ = fsA.WriteFileAtomic(ctx, "notes/a.md", []byte("A from A"), ports.WriteScopeUser)
+	_ = fsA.WriteFileAtomic(ctx, "notes/b.md", []byte("B from A"), ports.WriteScopeUser)
+	if _, err := engA.SyncOnce(ctx, "mind-plain", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+	_ = fsB.WriteFileAtomic(ctx, "notes/a.md", []byte("A from B"), ports.WriteScopeUser)
+	_ = fsB.WriteFileAtomic(ctx, "notes/b.md", []byte("B from B"), ports.WriteScopeUser)
+
+	cRes, err := engB.SyncOnce(ctx, "mind-plain", false, storeB, nil)
+	if err != nil || len(cRes.Conflicts) != 2 {
+		t.Fatalf("expected 2 conflicts, got res=%+v err=%v", cRes, err)
+	}
+
+	if _, err := engB.ResolveConflicts(ctx, "mind-plain", false, storeB, map[string]sync.ConflictResolution{
+		"notes/a.md": "bogus",
+	}); !errors.Is(err, sync.ErrInvalidResolution) {
+		t.Fatalf("expected ErrInvalidResolution, got %v", err)
+	}
+
+	if _, err := engB.ResolveConflicts(ctx, "mind-plain", false, storeB, map[string]sync.ConflictResolution{
+		"notes/a.md": sync.ResolutionKeepLocal,
+		"notes/b.md": sync.ResolutionKeepRemote,
+	}); err != nil {
+		t.Fatalf("ResolveConflicts failed: %v", err)
+	}
+
+	gotA, _ := fsB.ReadFile(ctx, "notes/a.md")
+	gotB, _ := fsB.ReadFile(ctx, "notes/b.md")
+	if string(gotA) != "A from B" || string(gotB) != "B from A" {
+		t.Fatalf("unexpected resolved contents: a=%q b=%q", string(gotA), string(gotB))
+	}
+
+	// 3. Auto-detected local delete (without passing pendingDeletes) propagates to Device A.
+	if err := fsB.Remove(ctx, "notes/b.md", ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	delRes, err := engB.SyncOnce(ctx, "mind-plain", false, storeB, nil)
+	if err != nil || delRes.Deleted != 1 {
+		t.Fatalf("expected auto-detected local delete to propagate (Deleted=1), got res=%+v err=%v", delRes, err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-plain", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fsA.ReadFile(ctx, "notes/b.md"); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected notes/b.md deleted on Device A, got err=%v", err)
+	}
+}

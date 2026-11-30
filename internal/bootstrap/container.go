@@ -227,7 +227,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		return nil, fmt.Errorf("wire MigrateService: %w", err)
 	}
 
-	workspaceSvc, err := NewWorkspaceService(mindSvc, eventSvc, refactorSvc, migrateSvc, deps.Clock, deps.EventBus, cfg.DefaultMindsDir, logger)
+	workspaceSvc, err := NewWorkspaceService(mindSvc, eventSvc, refactorSvc, migrateSvc, deps.SecretStore, DefaultRemoteStoreFactory, deps.Clock, deps.EventBus, cfg.DefaultMindsDir, logger)
 	if err != nil {
 		return nil, fmt.Errorf("wire WorkspaceService: %w", err)
 	}

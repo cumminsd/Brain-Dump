@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { Call } from "@wailsio/runtime";
+import { Call, Events } from "@wailsio/runtime";
 import { App, type HealthReport, type SystemGateway, type WorkspaceGateway } from "./App";
 import "./styles.css";
 
@@ -36,6 +36,32 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.PreviewObsidianMigration`, sourceDir, mindName),
   executeObsidianMigration: (sourceDir, mindName, scratchDecisions) =>
     Call.ByName(`${WORKSPACE_SVC}.ExecuteObsidianMigration`, sourceDir, mindName, scratchDecisions),
+  getSyncSettings: () => Call.ByName(`${WORKSPACE_SVC}.GetSyncSettings`),
+  saveSyncSettings: (cfg, creds) => Call.ByName(`${WORKSPACE_SVC}.SaveSyncSettings`, cfg, creds),
+  testSyncConnection: (cfg, creds) =>
+    Call.ByName(`${WORKSPACE_SVC}.TestSyncConnection`, cfg, creds),
+  triggerSync: () => Call.ByName(`${WORKSPACE_SVC}.TriggerSync`),
+  resolveSyncConflicts: (resolutions) =>
+    Call.ByName(`${WORKSPACE_SVC}.ResolveSyncConflicts`, resolutions),
+  subscribeSyncStatus: (handler) => {
+    const cancel = Events.On("sync:status", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(
+          ev.data as {
+            state: string;
+            label: string;
+            pendingCount?: number;
+            errorMessage?: string;
+          },
+        );
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
 };
 
 const rootEl = document.getElementById("root");

@@ -1,15 +1,21 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { MarkdownLiveEditor } from "./editor";
 import {
+  ConflictResolutionModal,
   DailyNoteView,
   EventHeaderBar,
   MigrationWizardModal,
   QuickCaptureModal,
+  SyncSettingsModal,
   TodoBoardView,
+  type ConflictResolutionChoice,
   type DailyEventEntry,
   type MigrationExecutionResult,
   type MigrationPreviewReport,
   type QuickCapturePayload,
+  type SyncConflictItem,
+  type SyncCredentialsInput,
+  type SyncSettingsConfig,
   type TodoItem,
 } from "./features";
 import { createThemeIconElement } from "./theme";
@@ -115,6 +121,28 @@ export interface WorkspaceGateway {
     mindName: string,
     scratchDecisions: Record<string, "keep_as_note" | "convert_to_event">,
   ) => Promise<MigrationExecutionResult>;
+  getSyncSettings?: () => Promise<SyncSettingsConfig & { hasSavedPassphrase?: boolean }>;
+  saveSyncSettings?: (
+    cfg: SyncSettingsConfig,
+    creds: SyncCredentialsInput,
+  ) => Promise<{ state: string; label: string; pendingCount?: number; errorMessage?: string }>;
+  testSyncConnection?: (
+    cfg: SyncSettingsConfig,
+    creds: SyncCredentialsInput,
+  ) => Promise<{ ok: boolean; message: string }>;
+  triggerSync?: () => Promise<{
+    status: { state: string; label: string; pendingCount?: number; errorMessage?: string };
+    conflicts: SyncConflictItem[];
+  }>;
+  resolveSyncConflicts?: (
+    resolutions: Record<string, ConflictResolutionChoice>,
+  ) => Promise<{
+    status: { state: string; label: string; pendingCount?: number; errorMessage?: string };
+    conflicts: SyncConflictItem[];
+  }>;
+  subscribeSyncStatus?: (
+    handler: (ev: { state: string; label: string; pendingCount?: number; errorMessage?: string }) => void,
+  ) => () => void;
 }
 
 export interface AppProps {
@@ -140,6 +168,29 @@ function mapBackendTodoToItem(t: BackendTodo): TodoItem {
   };
 }
 
+function mapBackendSyncStatus(s: {
+  state: string;
+  label: string;
+  pendingCount?: number;
+  errorMessage?: string;
+}): {
+  state: "disabled" | "synced" | "syncing" | "offline" | "conflict" | "error";
+  label: string;
+  conflictCount?: number;
+  errorMessage?: string;
+} {
+  const mappedState =
+    s.state === "auth_error"
+      ? "error"
+      : (s.state as "disabled" | "synced" | "syncing" | "offline" | "conflict" | "error");
+  return {
+    state: mappedState,
+    label: s.label,
+    conflictCount: s.pendingCount,
+    errorMessage: s.errorMessage,
+  };
+}
+
 export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -156,6 +207,25 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
   const [todos, setTodos] = useState<BackendTodo[]>([]);
   const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
   const [migrationOpen, setMigrationOpen] = useState(false);
+  const [syncSettingsOpen, setSyncSettingsOpen] = useState(false);
+  const [conflictModalOpen, setConflictModalOpen] = useState(false);
+  const [syncSettings, setSyncSettings] = useState<
+    SyncSettingsConfig & { hasSavedPassphrase?: boolean }
+  >({
+    provider: "",
+    bucketOrRepo: "",
+    regionOrBranch: "",
+    prefix: "",
+    e2eeEnabled: false,
+    hasSavedPassphrase: false,
+  });
+  const [syncStatus, setSyncStatus] = useState<{
+    state: "disabled" | "synced" | "syncing" | "offline" | "conflict" | "error";
+    label: string;
+    conflictCount?: number;
+    errorMessage?: string;
+  }>({ state: "disabled", label: "Local Only" });
+  const [syncConflicts, setSyncConflicts] = useState<SyncConflictItem[]>([]);
   const [requestOpenUri, setRequestOpenUri] = useState<{ uri: string; title?: string; seq: number } | null>(null);
   const [requestRenameTab, setRequestRenameTab] = useState<{ oldPath: string; newPath: string; seq: number } | null>(null);
   const [openTabUris, setOpenTabUris] = useState<string[]>([]);
@@ -257,6 +327,47 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
       active = false;
     };
   }, [workspaceGateway]);
+
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeSyncStatus) {
+      return;
+    }
+    return workspaceGateway.subscribeSyncStatus((ev) => {
+      setSyncStatus(mapBackendSyncStatus(ev));
+    });
+  }, [workspaceGateway]);
+
+  useEffect(() => {
+    const mindId = workspace?.activeMind?.mindId;
+    if (!workspaceGateway?.getSyncSettings || !mindId) {
+      setSyncStatus({ state: "disabled", label: "Local Only" });
+      setSyncConflicts([]);
+      return;
+    }
+    let active = true;
+    workspaceGateway
+      .getSyncSettings()
+      .then((cfg) => {
+        if (!active) return;
+        setSyncSettings(cfg);
+        if (!cfg.provider) {
+          setSyncStatus({ state: "disabled", label: "Local Only" });
+        } else {
+          setSyncStatus({ state: "synced", label: "Sync Ready" });
+        }
+      })
+      .catch((err: unknown) => {
+        if (!active) return;
+        setSyncStatus({
+          state: "error",
+          label: "Auth / Config Error",
+          errorMessage: err instanceof Error ? err.message : "Failed to load sync config",
+        });
+      });
+    return () => {
+      active = false;
+    };
+  }, [workspace?.activeMind?.mindId, workspaceGateway]);
 
   useEffect(() => {
     const flushPendingSaves = () => {
@@ -817,11 +928,50 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
             ? () => setMigrationOpen(true)
             : undefined
         }
+        onOpenSyncSettings={
+          workspaceGateway?.saveSyncSettings
+            ? async () => {
+                if (workspaceGateway.getSyncSettings) {
+                  try {
+                    const current = await workspaceGateway.getSyncSettings();
+                    setSyncSettings(current);
+                  } catch (err: unknown) {
+                    setError(err instanceof Error ? err.message : "Failed to load sync settings");
+                  }
+                }
+                setSyncSettingsOpen(true);
+              }
+            : undefined
+        }
         renderTabContent={renderTabContent}
         statusBar={{
           saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,
           walActive: true,
-          syncStatus: { state: "disabled", label: "Local Only" },
+          syncStatus,
+          onOpenConflictModal:
+            syncConflicts.length > 0 ? () => setConflictModalOpen(true) : undefined,
+          onTriggerSync: workspaceGateway?.triggerSync
+            ? () => {
+                void workspaceGateway
+                  .triggerSync!()
+                  .then((res) => {
+                    setSyncStatus(mapBackendSyncStatus(res.status));
+                    const conflicts = res.conflicts ?? [];
+                    setSyncConflicts(conflicts);
+                    if (conflicts.length > 0) {
+                      setConflictModalOpen(true);
+                    }
+                    return refreshWorkspaceFilesAndTodos();
+                  })
+                  .catch((err: unknown) => {
+                    setSyncStatus({
+                      state: "error",
+                      label: "Sync Error",
+                      errorMessage: err instanceof Error ? err.message : "Sync failed",
+                    });
+                  });
+              }
+            : undefined,
           openTodoCount,
           assetTrashSummary: "Assets: Clean",
           formatStatus: {
@@ -853,6 +1003,38 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
             const todoList = await workspaceGateway.listTodos("all");
             setTodos(todoList ?? []);
             setMigrationOpen(false);
+          }}
+        />
+      ) : null}
+      {workspaceGateway?.saveSyncSettings ? (
+        <SyncSettingsModal
+          isOpen={syncSettingsOpen}
+          initialConfig={syncSettings}
+          hasSavedPassphrase={Boolean(syncSettings.hasSavedPassphrase)}
+          onClose={() => setSyncSettingsOpen(false)}
+          onTestConnection={workspaceGateway.testSyncConnection}
+          onSave={async (cfg, creds) => {
+            const nextStatus = await workspaceGateway.saveSyncSettings!(cfg, creds);
+            setSyncSettings({ ...cfg, hasSavedPassphrase: cfg.e2eeEnabled });
+            setSyncStatus(mapBackendSyncStatus(nextStatus));
+            setSyncSettingsOpen(false);
+          }}
+        />
+      ) : null}
+      {workspaceGateway?.resolveSyncConflicts ? (
+        <ConflictResolutionModal
+          isOpen={conflictModalOpen}
+          conflicts={syncConflicts}
+          onClose={() => setConflictModalOpen(false)}
+          onResolve={async (resolutions) => {
+            const res = await workspaceGateway.resolveSyncConflicts!(resolutions);
+            const remaining = res.conflicts ?? [];
+            setSyncConflicts(remaining);
+            setSyncStatus(mapBackendSyncStatus(res.status));
+            await refreshWorkspaceFilesAndTodos();
+            if (remaining.length === 0) {
+              setConflictModalOpen(false);
+            }
           }}
         />
       ) : null}
