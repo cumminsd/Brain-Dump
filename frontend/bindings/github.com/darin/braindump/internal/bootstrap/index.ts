@@ -9,6 +9,8 @@ export {
 };
 
 export type {
+    AIProviderFactory,
+    AISettingsDTO,
     ExplorerFile,
     HealthReport,
     MigrationExecutionResult,
@@ -21,5 +23,6 @@ export type {
     SyncSettingsDTO,
     SyncStatusDTO,
     SyncTestResultDTO,
+    TranscriberFactory,
     WorkspaceState
 } from "./models.js";

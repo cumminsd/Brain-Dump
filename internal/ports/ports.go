@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net/netip"
 	"net/url"
 	"path"
 	"strings"
@@ -23,6 +24,8 @@ var (
 	ErrSecretNotFound = errors.New("required secret not found")
 	// ErrDisallowedURLScheme indicates an external URL did not use http or https.
 	ErrDisallowedURLScheme = errors.New("external URL must use http or https scheme")
+	// ErrDisallowedURLHost indicates an external URL targets a disallowed local/private host.
+	ErrDisallowedURLHost = errors.New("external URL host is not allowed")
 )
 
 // WriteScope identifies which subsystem is mutating a Mind path.
@@ -65,6 +68,18 @@ func NormalizeMindPath(rel string, scope WriteScope, isMutating bool) (string, e
 	return cleaned, nil
 }
 
+// NormalizeEventPath validates that rel is a Markdown file inside the guarded events/ directory.
+func NormalizeEventPath(rel string) (string, error) {
+	cleaned, err := NormalizeMindPath(rel, WriteScopeEventEngine, true)
+	if err != nil {
+		return "", err
+	}
+	if !strings.HasPrefix(cleaned, "events/") || !strings.HasSuffix(strings.ToLower(cleaned), ".md") {
+		return "", ErrProtectedEventsDir
+	}
+	return cleaned, nil
+}
+
 // ValidateExternalURL enforces the http/https scheme invariant for external links.
 func ValidateExternalURL(rawURL string) error {
 	parsed, err := url.Parse(strings.TrimSpace(rawURL))
@@ -89,6 +104,31 @@ func CanonicalExternalURL(rawURL string) (string, error) {
 		return "", ErrDisallowedURLScheme
 	}
 	return parsed.String(), nil
+}
+
+// ValidatePublicExternalURL validates an http/https URL and rejects loopback, private,
+// link-local, and multicast hosts to mitigate SSRF.
+func ValidatePublicExternalURL(rawURL string) (string, error) {
+	canonical, err := CanonicalExternalURL(rawURL)
+	if err != nil {
+		return "", err
+	}
+	parsed, err := url.Parse(canonical)
+	if err != nil {
+		return "", ErrDisallowedURLScheme
+	}
+	host := strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
+		strings.HasSuffix(host, ".local") || strings.HasSuffix(host, ".internal") {
+		return "", ErrDisallowedURLHost
+	}
+	if addr, err := netip.ParseAddr(host); err == nil {
+		if addr.IsLoopback() || addr.IsPrivate() || addr.IsLinkLocalUnicast() ||
+			addr.IsLinkLocalMulticast() || addr.IsMulticast() || addr.IsUnspecified() {
+			return "", ErrDisallowedURLHost
+		}
+	}
+	return canonical, nil
 }
 
 // Clock provides deterministic current time access.

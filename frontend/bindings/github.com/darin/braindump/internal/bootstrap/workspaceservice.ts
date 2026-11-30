@@ -12,14 +12,59 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as ai$0 from "../ai/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as events$0 from "../events/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as recorder$0 from "../recorder/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as todos$0 from "../todos/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as transcriber$0 from "../transcriber/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as $models from "./models.js";
+
+/**
+ * AIResearch synthesizes cited research into targetNotePath.
+ */
+export function AIResearch(prompt: string, targetNotePath: string, webURLs: string[] | null): $CancellablePromise<ai$0.ResearchResult> {
+    return $Call.ByID(3981831675, prompt, targetNotePath, webURLs);
+}
+
+/**
+ * AIRewrite returns a non-destructive rewrite + line diff preview.
+ */
+export function AIRewrite(text: string, instruction: string): $CancellablePromise<ai$0.RewriteResult> {
+    return $Call.ByID(1124266134, text, instruction);
+}
+
+/**
+ * AISummarize generates a bullet summary and optional suggested - [ ] todos.
+ */
+export function AISummarize(text: string, extractTodos: boolean): $CancellablePromise<ai$0.SummaryResult> {
+    return $Call.ByID(398562239, text, extractTodos);
+}
+
+/**
+ * ActiveRecordingPaths implements assets.ActiveRecordingProvider so the orphan pruner
+ * never deletes an in-progress audio recording.
+ */
+export function ActiveRecordingPaths(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(1353127587);
+}
+
+/**
+ * Close stops any active recording cleanly on application shutdown.
+ */
+export function Close(): $CancellablePromise<void> {
+    return $Call.ByID(1264157604);
+}
 
 /**
  * CreateEvent creates a structured Event at the requested timestamp (or now if empty).
@@ -57,10 +102,24 @@ export function ExecuteObsidianMigration(sourceDir: string, mindName: string, sc
 }
 
 /**
+ * GetAISettings returns non-secret AI/STT settings for the active Mind.
+ */
+export function GetAISettings(): $CancellablePromise<$models.AISettingsDTO> {
+    return $Call.ByID(3612837487);
+}
+
+/**
  * GetDailyNote compiles the chronological Daily Note for YYYY-MM-DD.
  */
 export function GetDailyNote(dateYYYYMMDD: string): $CancellablePromise<events$0.DailyNote> {
     return $Call.ByID(2762428189, dateYYYYMMDD);
+}
+
+/**
+ * GetRecordingStatus returns the current audio recorder status.
+ */
+export function GetRecordingStatus(): $CancellablePromise<recorder$0.RecordingStatus> {
+    return $Call.ByID(100202801);
 }
 
 /**
@@ -141,6 +200,13 @@ export function ResolveWikiLink(target: string): $CancellablePromise<string> {
 }
 
 /**
+ * SaveAISettings saves non-secret AI/STT config and stores any provided API key in SecretStore.
+ */
+export function SaveAISettings(cfg: $models.AISettingsDTO, apiKey: string): $CancellablePromise<void> {
+    return $Call.ByID(2390336346, cfg, apiKey);
+}
+
+/**
  * SaveNote writes Markdown content atomically to the active Mind.
  */
 export function SaveNote(relPath: string, content: string): $CancellablePromise<void> {
@@ -162,10 +228,45 @@ export function SearchNotes(query: string): $CancellablePromise<$models.SearchHi
 }
 
 /**
+ * SetAIProviderFactory overrides the AI provider factory (for DI tests).
+ */
+export function SetAIProviderFactory(f: $models.AIProviderFactory): $CancellablePromise<void> {
+    return $Call.ByID(1731967255, f);
+}
+
+/**
+ * SetCaptureDriver overrides the audio capture driver (for DI tests).
+ */
+export function SetCaptureDriver(d: recorder$0.AudioCaptureDriver): $CancellablePromise<void> {
+    return $Call.ByID(1465671052, d);
+}
+
+/**
  * SetRemoteStoreFactory overrides the remote store factory (intended for DI tests).
  */
 export function SetRemoteStoreFactory(f: $models.RemoteStoreFactory): $CancellablePromise<void> {
     return $Call.ByID(4076960371, f);
+}
+
+/**
+ * SetTranscriberFactory overrides the transcriber factory (for DI tests).
+ */
+export function SetTranscriberFactory(f: $models.TranscriberFactory): $CancellablePromise<void> {
+    return $Call.ByID(455529415, f);
+}
+
+/**
+ * StartRecording starts dual-channel Mic+Speaker capture into assets/audio/.
+ */
+export function StartRecording(eventRelPath: string): $CancellablePromise<recorder$0.RecordingStatus> {
+    return $Call.ByID(522012423, eventRelPath);
+}
+
+/**
+ * StopRecording stops the active recording and writes the WAV file into assets/audio/.
+ */
+export function StopRecording(): $CancellablePromise<recorder$0.RecordingResult> {
+    return $Call.ByID(18383987);
 }
 
 /**
@@ -187,6 +288,13 @@ export function TestSyncConnection(cfg: $models.SyncSettingsDTO, creds: $models.
  */
 export function ToggleTodo(relPath: string, lineNumber: number, lineFingerprint: string, checked: boolean): $CancellablePromise<todos$0.Todo> {
     return $Call.ByID(3483272628, relPath, lineNumber, lineFingerprint, checked);
+}
+
+/**
+ * TranscribeRecording transcribes audioRelPath and appends ## Transcript into eventRelPath.
+ */
+export function TranscribeRecording(audioRelPath: string, eventRelPath: string): $CancellablePromise<transcriber$0.TranscriptResult> {
+    return $Call.ByID(2191187606, audioRelPath, eventRelPath);
 }
 
 /**

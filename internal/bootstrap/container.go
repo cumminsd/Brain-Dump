@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"time"
 
 	"github.com/darin/braindump/internal/config"
@@ -12,9 +13,11 @@ import (
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/recorder"
 	"github.com/darin/braindump/internal/refactor"
 	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/templates"
+	"github.com/darin/braindump/internal/transcriber"
 	"github.com/darin/braindump/internal/weblinks"
 )
 
@@ -144,6 +147,11 @@ func (c *Container) Close(ctx context.Context) error {
 		c.Logger.Info("shutting down Brain Dump container")
 	}
 	var errs []error
+	if c.WorkspaceService != nil {
+		if err := c.WorkspaceService.Close(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("close WorkspaceService: %w", err))
+		}
+	}
 	if c.WindowCoordinator != nil {
 		c.WindowCoordinator.Close()
 	}
@@ -227,7 +235,24 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		return nil, fmt.Errorf("wire MigrateService: %w", err)
 	}
 
-	workspaceSvc, err := NewWorkspaceService(mindSvc, eventSvc, refactorSvc, migrateSvc, deps.SecretStore, DefaultRemoteStoreFactory, deps.Clock, deps.EventBus, cfg.DefaultMindsDir, logger)
+	workspaceSvc, err := NewWorkspaceServiceWithMedia(
+		mindSvc,
+		eventSvc,
+		refactorSvc,
+		migrateSvc,
+		deps.SecretStore,
+		DefaultRemoteStoreFactory,
+		deps.Clock,
+		deps.EventBus,
+		cfg.DefaultMindsDir,
+		logger,
+		MediaDeps{
+			CaptureDriver: recorder.NewOSCaptureDriver(),
+			CommandRunner: transcriber.ExecCommandRunner{},
+			HTTPClient:    &http.Client{Timeout: defaultMediaHTTPTimeout},
+			WebFetcher:    deps.WebPageFetcher,
+		},
+	)
 	if err != nil {
 		return nil, fmt.Errorf("wire WorkspaceService: %w", err)
 	}

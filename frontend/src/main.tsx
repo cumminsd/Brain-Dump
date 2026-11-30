@@ -62,6 +62,18 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
       }
     };
   },
+  startRecording: (eventRelPath) =>
+    Call.ByName(`${WORKSPACE_SVC}.StartRecording`, eventRelPath),
+  stopRecording: () => Call.ByName(`${WORKSPACE_SVC}.StopRecording`),
+  getRecordingStatus: () => Call.ByName(`${WORKSPACE_SVC}.GetRecordingStatus`),
+  transcribeRecording: (audioRelPath, eventRelPath) =>
+    Call.ByName(`${WORKSPACE_SVC}.TranscribeRecording`, audioRelPath, eventRelPath),
+  aiRewrite: (text, instruction) =>
+    Call.ByName(`${WORKSPACE_SVC}.AIRewrite`, text, instruction),
+  aiSummarize: (text, extractTodos) =>
+    Call.ByName(`${WORKSPACE_SVC}.AISummarize`, text, extractTodos),
+  aiResearch: (prompt, targetNotePath, webURLs) =>
+    Call.ByName(`${WORKSPACE_SVC}.AIResearch`, prompt, targetNotePath, webURLs),
 };
 
 const rootEl = document.getElementById("root");

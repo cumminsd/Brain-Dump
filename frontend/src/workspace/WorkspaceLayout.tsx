@@ -69,6 +69,8 @@ export interface WorkspaceLayoutProps {
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
+  renderRecorderPanel?: () => ReactNode;
+  renderAIPanel?: () => ReactNode;
   requestOpenUri?: { uri: string; title?: string; seq: number } | null;
   requestRenameTab?: { oldPath: string; newPath: string; seq: number } | null;
   onOpenTabsChange?: (uris: string[]) => void;
@@ -111,6 +113,8 @@ export function WorkspaceLayout({
   onToggleLineNumbers,
   onOpenMigrationWizard,
   onOpenSyncSettings,
+  renderRecorderPanel,
+  renderAIPanel,
   requestOpenUri,
   requestRenameTab,
   onOpenTabsChange,
@@ -395,6 +399,8 @@ export function WorkspaceLayout({
             onToggleLineNumbers={onToggleLineNumbers}
             onOpenMigrationWizard={onOpenMigrationWizard}
             onOpenSyncSettings={onOpenSyncSettings}
+            renderRecorderPanel={renderRecorderPanel}
+            renderAIPanel={renderAIPanel}
           />
         )}
 

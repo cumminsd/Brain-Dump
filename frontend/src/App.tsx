@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import { MarkdownLiveEditor } from "./editor";
 import {
+  AIAssistantPanel,
   ConflictResolutionModal,
   DailyNoteView,
   EventHeaderBar,
   MigrationWizardModal,
   QuickCaptureModal,
+  RecorderPanel,
   SyncSettingsModal,
   TodoBoardView,
   type ConflictResolutionChoice,
@@ -13,6 +15,13 @@ import {
   type MigrationExecutionResult,
   type MigrationPreviewReport,
   type QuickCapturePayload,
+  formatDuration,
+  type RecorderResult,
+  type RecorderStatus,
+  type RecorderTranscript,
+  type ResearchResult,
+  type RewriteResult,
+  type SummarizeResult,
   type SyncConflictItem,
   type SyncCredentialsInput,
   type SyncSettingsConfig,
@@ -143,6 +152,20 @@ export interface WorkspaceGateway {
   subscribeSyncStatus?: (
     handler: (ev: { state: string; label: string; pendingCount?: number; errorMessage?: string }) => void,
   ) => () => void;
+  startRecording?: (eventRelPath: string) => Promise<{ active: boolean; assetPath?: string; eventPath?: string }>;
+  stopRecording?: () => Promise<{ assetPath: string; eventPath?: string; duration?: number }>;
+  getRecordingStatus?: () => Promise<{ active: boolean; assetPath?: string; eventPath?: string; startedAt?: string }>;
+  transcribeRecording?: (
+    audioRelPath: string,
+    eventRelPath: string,
+  ) => Promise<{ text: string; provider: string }>;
+  aiRewrite?: (text: string, instruction: string) => Promise<RewriteResult>;
+  aiSummarize?: (text: string, extractTodos: boolean) => Promise<SummarizeResult>;
+  aiResearch?: (
+    prompt: string,
+    targetNotePath: string,
+    webURLs: string[],
+  ) => Promise<{ targetNotePath: string; content: string }>;
 }
 
 export interface AppProps {
@@ -226,9 +249,16 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
     errorMessage?: string;
   }>({ state: "disabled", label: "Local Only" });
   const [syncConflicts, setSyncConflicts] = useState<SyncConflictItem[]>([]);
+  const [recorderStatus, setRecorderStatus] = useState<RecorderStatus>({
+    recording: false,
+    elapsedSeconds: 0,
+  });
+  const [lastRecordingResult, setLastRecordingResult] = useState<RecorderResult | null>(null);
+  const [lastTranscript, setLastTranscript] = useState<RecorderTranscript | null>(null);
   const [requestOpenUri, setRequestOpenUri] = useState<{ uri: string; title?: string; seq: number } | null>(null);
   const [requestRenameTab, setRequestRenameTab] = useState<{ oldPath: string; newPath: string; seq: number } | null>(null);
   const [openTabUris, setOpenTabUris] = useState<string[]>([]);
+  const [activeNoteUri, setActiveNoteUri] = useState<string | undefined>(undefined);
   const [showLineNumbers, setShowLineNumbers] = useState<boolean>(() => {
     try {
       return globalThis.localStorage?.getItem("braindump.showLineNumbers") === "true";
@@ -255,6 +285,9 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
   const queueOpenUri = useCallback((uri: string, title?: string) => {
     openSeqRef.current += 1;
     setRequestOpenUri({ uri, title, seq: openSeqRef.current });
+    if (!uri.includes("://")) {
+      setActiveNoteUri(uri);
+    }
   }, []);
 
   const queueRenameTab = useCallback((oldPath: string, newPath: string) => {
@@ -368,6 +401,49 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
       active = false;
     };
   }, [workspace?.activeMind?.mindId, workspaceGateway]);
+
+  useEffect(() => {
+    if (!workspaceGateway?.getRecordingStatus) {
+      return;
+    }
+    let active = true;
+    void workspaceGateway
+      .getRecordingStatus()
+      .then((st) => {
+        if (!active) {
+          return;
+        }
+        const startedMs = st.startedAt ? Date.parse(st.startedAt) : NaN;
+        const elapsedSeconds =
+          st.active && !Number.isNaN(startedMs)
+            ? Math.max(0, Math.floor((Date.now() - startedMs) / 1000))
+            : 0;
+        setRecorderStatus({
+          recording: st.active,
+          elapsedSeconds,
+          audioPath: st.assetPath,
+          eventPath: st.eventPath,
+        });
+      })
+      .catch(() => {
+        // Ignore transient status hydration errors on startup.
+      });
+    return () => {
+      active = false;
+    };
+  }, [workspace?.activeMind?.mindId, workspaceGateway]);
+
+  useEffect(() => {
+    if (!recorderStatus.recording) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setRecorderStatus((prev) =>
+        prev.recording ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 } : prev,
+      );
+    }, 1000);
+    return () => clearInterval(timer);
+  }, [recorderStatus.recording]);
 
   useEffect(() => {
     const flushPendingSaves = () => {
@@ -943,10 +1019,97 @@ export function App({ gateway, workspaceGateway, initialPanes }: AppProps) {
               }
             : undefined
         }
+        renderRecorderPanel={
+          workspaceGateway?.startRecording && workspaceGateway?.stopRecording
+            ? () => (
+                <RecorderPanel
+                  status={recorderStatus}
+                  lastResult={lastRecordingResult}
+                  transcript={lastTranscript}
+                  onStart={async (eventPath) => {
+                    const st = await workspaceGateway.startRecording!(eventPath);
+                    setLastTranscript(null);
+                    setRecorderStatus({
+                      recording: st.active,
+                      elapsedSeconds: 0,
+                      audioPath: st.assetPath,
+                      eventPath: st.eventPath,
+                    });
+                  }}
+                  onStop={async () => {
+                    const res = await workspaceGateway.stopRecording!();
+                    const backendDurationSec =
+                      typeof res.duration === "number" && res.duration > 0
+                        ? res.duration >= 1_000_000
+                          ? Math.round(res.duration / 1_000_000_000)
+                          : Math.round(res.duration)
+                        : recorderStatus.elapsedSeconds;
+                    setRecorderStatus({ recording: false, elapsedSeconds: 0 });
+                    setLastRecordingResult({
+                      audioPath: res.assetPath,
+                      eventPath: res.eventPath ?? "",
+                      durationSeconds: backendDurationSec,
+                    });
+                    await refreshWorkspaceFilesAndTodos();
+                  }}
+                  onTranscribe={
+                    workspaceGateway.transcribeRecording
+                      ? async (audioPath, eventPath) => {
+                          const tr = await workspaceGateway.transcribeRecording!(
+                            audioPath,
+                            eventPath,
+                          );
+                          setLastTranscript({ text: tr.text, provider: tr.provider });
+                          await refreshWorkspaceFilesAndTodos();
+                        }
+                      : undefined
+                  }
+                />
+              )
+            : undefined
+        }
+        renderAIPanel={
+          workspaceGateway?.aiRewrite &&
+          workspaceGateway?.aiSummarize &&
+          workspaceGateway?.aiResearch
+            ? () => {
+                const activeUri =
+                  (activeNoteUri && openTabUris.includes(activeNoteUri) ? activeNoteUri : undefined) ??
+                  openTabUris.find((u) => !u.includes("://"));
+                const activeText = activeUri ? noteBuffers[activeUri] ?? "" : "";
+                return (
+                  <AIAssistantPanel
+                    selectedText={activeText}
+                    activeNotePath={activeUri}
+                    onRewrite={(text, instruction) =>
+                      workspaceGateway.aiRewrite!(text, instruction)
+                    }
+                    onApplyRewrite={
+                      activeUri
+                        ? (rewritten) => handleNoteChange(activeUri, rewritten)
+                        : undefined
+                    }
+                    onSummarize={(text, extractTodos) =>
+                      workspaceGateway.aiSummarize!(text, extractTodos)
+                    }
+                    onResearch={async (prompt, targetPath): Promise<ResearchResult> => {
+                      const res = await workspaceGateway.aiResearch!(prompt, targetPath, []);
+                      await refreshWorkspaceFilesAndTodos();
+                      return { notePath: res.targetNotePath, content: res.content };
+                    }}
+                    onOpenNote={(notePath) => queueOpenUri(notePath, notePath.split("/").pop())}
+                  />
+                );
+              }
+            : undefined
+        }
         renderTabContent={renderTabContent}
         statusBar={{
           saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,
           walActive: true,
+          recordingTimer: recorderStatus.recording
+            ? formatDuration(recorderStatus.elapsedSeconds)
+            : null,
           syncStatus,
           onOpenConflictModal:
             syncConflicts.length > 0 ? () => setConflictModalOpen(true) : undefined,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ThemeIcon, type AppIconName } from "../theme";
 
 export type ActivityToolId =
@@ -62,6 +62,8 @@ export interface LeftToolPanelProps {
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
+  renderRecorderPanel?: () => ReactNode;
+  renderAIPanel?: () => ReactNode;
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;
 }
@@ -175,6 +177,8 @@ export function LeftToolPanel({
   onToggleLineNumbers,
   onOpenMigrationWizard,
   onOpenSyncSettings,
+  renderRecorderPanel,
+  renderAIPanel,
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
@@ -684,11 +688,17 @@ export function LeftToolPanel({
             </div>
           )}
 
+          {state.activeTool === "recorder" && renderRecorderPanel ? renderRecorderPanel() : null}
+
+          {state.activeTool === "ai" && renderAIPanel ? renderAIPanel() : null}
+
           {state.activeTool !== "explorer" &&
             state.activeTool !== "calendar" &&
             state.activeTool !== "todos" &&
             state.activeTool !== "search" &&
-            state.activeTool !== "settings" && (
+            state.activeTool !== "settings" &&
+            !(state.activeTool === "recorder" && renderRecorderPanel) &&
+            !(state.activeTool === "ai" && renderAIPanel) && (
               <div style={{ color: "#9da5b4" }}>
                 Active tool: <strong>{state.activeTool}</strong>
               </div>

@@ -5,19 +5,25 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"sort"
 	"strings"
+	stdsync "sync"
 	"time"
 
+	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/events"
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/recorder"
 	"github.com/darin/braindump/internal/refactor"
 	"github.com/darin/braindump/internal/todos"
+	"github.com/darin/braindump/internal/transcriber"
+	"github.com/darin/braindump/internal/weblinks"
 )
 
 // ExplorerFile represents a file or directory entry returned to the frontend explorer.
@@ -58,21 +64,41 @@ type ObsidianMigrator interface {
 	Execute(ctx context.Context, sourceDir string, dstFS ports.MindFS, targetMindName string, opts migrate.ExecuteOptions) (migrate.ExecuteResult, error)
 }
 
-// WorkspaceService exposes Mind, Note, Event, Daily Note, Todo, and Search operations to Wails.
-type WorkspaceService struct {
-	mindSvc         *mind.Service
-	eventSvc        *events.Service
-	refactorSvc     *refactor.Service
-	migrateSvc      ObsidianMigrator
-	secrets         ports.SecretStore
-	remoteFactory   RemoteStoreFactory
-	clock           ports.Clock
-	bus             ports.WindowEventBus
-	defaultMindsDir string
-	logger          *slog.Logger
+// MediaDeps groups injectable dependencies for audio recording, transcription, and AI workflows.
+type MediaDeps struct {
+	CaptureDriver      recorder.AudioCaptureDriver
+	CommandRunner      transcriber.CommandRunner
+	HTTPClient         ai.HTTPDoer
+	WebFetcher         weblinks.PageFetcher
+	TranscriberFactory TranscriberFactory
+	AIProviderFactory  AIProviderFactory
 }
 
-// NewWorkspaceService constructs a WorkspaceService from wired domain services.
+// WorkspaceService exposes Mind, Note, Event, Daily Note, Todo, and Search operations to Wails.
+type WorkspaceService struct {
+	mindSvc             *mind.Service
+	eventSvc            *events.Service
+	refactorSvc         *refactor.Service
+	migrateSvc          ObsidianMigrator
+	secrets             ports.SecretStore
+	remoteFactory       RemoteStoreFactory
+	clock               ports.Clock
+	bus                 ports.WindowEventBus
+	defaultMindsDir     string
+	logger              *slog.Logger
+	mediaMu             stdsync.Mutex
+	activeRecorder      *recorder.Service
+	activeRecorderMind  string
+	captureDriver       recorder.AudioCaptureDriver
+	commandRunner       transcriber.CommandRunner
+	httpClient          ai.HTTPDoer
+	webFetcher          weblinks.PageFetcher
+	transcriberServices map[string]*transcriber.Service
+	transcriberFactory  TranscriberFactory
+	aiProviderFactory   AIProviderFactory
+}
+
+// NewWorkspaceService constructs a WorkspaceService from wired domain services with default media adapters.
 func NewWorkspaceService(
 	mindSvc *mind.Service,
 	eventSvc *events.Service,
@@ -84,6 +110,35 @@ func NewWorkspaceService(
 	bus ports.WindowEventBus,
 	defaultMindsDir string,
 	logger *slog.Logger,
+) (*WorkspaceService, error) {
+	return NewWorkspaceServiceWithMedia(
+		mindSvc,
+		eventSvc,
+		refactorSvc,
+		migrateSvc,
+		secrets,
+		remoteFactory,
+		clock,
+		bus,
+		defaultMindsDir,
+		logger,
+		MediaDeps{},
+	)
+}
+
+// NewWorkspaceServiceWithMedia constructs a WorkspaceService with explicit media/AI dependencies.
+func NewWorkspaceServiceWithMedia(
+	mindSvc *mind.Service,
+	eventSvc *events.Service,
+	refactorSvc *refactor.Service,
+	migrateSvc ObsidianMigrator,
+	secrets ports.SecretStore,
+	remoteFactory RemoteStoreFactory,
+	clock ports.Clock,
+	bus ports.WindowEventBus,
+	defaultMindsDir string,
+	logger *slog.Logger,
+	media MediaDeps,
 ) (*WorkspaceService, error) {
 	if mindSvc == nil {
 		return nil, errors.New("mindSvc dependency is required")
@@ -115,17 +170,33 @@ func NewWorkspaceService(
 	if logger == nil {
 		logger = slog.Default()
 	}
+	if media.CaptureDriver == nil {
+		media.CaptureDriver = recorder.NewOSCaptureDriver()
+	}
+	if media.CommandRunner == nil {
+		media.CommandRunner = transcriber.ExecCommandRunner{}
+	}
+	if media.HTTPClient == nil {
+		media.HTTPClient = &http.Client{Timeout: defaultMediaHTTPTimeout}
+	}
 	return &WorkspaceService{
-		mindSvc:         mindSvc,
-		eventSvc:        eventSvc,
-		refactorSvc:     refactorSvc,
-		migrateSvc:      migrateSvc,
-		secrets:         secrets,
-		remoteFactory:   remoteFactory,
-		clock:           clock,
-		bus:             bus,
-		defaultMindsDir: defaultMindsDir,
-		logger:          logger,
+		mindSvc:             mindSvc,
+		eventSvc:            eventSvc,
+		refactorSvc:         refactorSvc,
+		migrateSvc:          migrateSvc,
+		secrets:             secrets,
+		remoteFactory:       remoteFactory,
+		clock:               clock,
+		bus:                 bus,
+		defaultMindsDir:     defaultMindsDir,
+		logger:              logger,
+		captureDriver:       media.CaptureDriver,
+		commandRunner:       media.CommandRunner,
+		httpClient:          media.HTTPClient,
+		webFetcher:          media.WebFetcher,
+		transcriberServices: make(map[string]*transcriber.Service),
+		transcriberFactory:  media.TranscriberFactory,
+		aiProviderFactory:   media.AIProviderFactory,
 	}, nil
 }
 

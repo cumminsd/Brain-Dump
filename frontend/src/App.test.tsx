@@ -573,4 +573,101 @@ describe("Brain Dump Workspace Shell", () => {
     });
     expect(screen.queryByRole("dialog", { name: /Resolve Sync Conflicts/i })).not.toBeInTheDocument();
   });
+
+  it("integrates RecorderPanel, Status Bar timer, and AIAssistantPanel via WorkspaceGateway", async () => {
+    const startRecording = vi.fn().mockResolvedValue({
+      active: true,
+      assetPath: "assets/audio/2026-11-29T16-00-00.wav",
+      eventPath: "events/2026-11-29T16-00.md",
+    });
+    const stopRecording = vi.fn().mockResolvedValue({
+      assetPath: "assets/audio/2026-11-29T16-00-00.wav",
+      eventPath: "events/2026-11-29T16-00.md",
+      duration: 42_000_000_000,
+    });
+    const transcribeRecording = vi.fn().mockResolvedValue({
+      text: "Hello team",
+      provider: "whisper.cpp",
+    });
+    const aiRewrite = vi.fn().mockResolvedValue({
+      original: "# Inbox\n",
+      rewritten: "# Inbox (Polished)\n",
+      diffLines: [
+        { kind: "del", text: "# Inbox" },
+        { kind: "add", text: "# Inbox (Polished)" },
+      ],
+    });
+
+    const mediaGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0",
+        ready: true,
+        checkedAt: "2026-11-29T16:00:00Z",
+      }),
+    };
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [{ path: "inbox.md", name: "inbox.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "inbox.md", name: "inbox.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "inbox.md",
+        title: "inbox",
+        content: "# Inbox\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-11-29", date: "2026-11-29", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      startRecording,
+      stopRecording,
+      transcribeRecording,
+      aiRewrite,
+      aiSummarize: vi.fn().mockResolvedValue({ summary: "Summary", suggestedTodos: [] }),
+      aiResearch: vi.fn().mockResolvedValue({ targetNotePath: "research/out.md", content: "# Out" }),
+    };
+
+    render(<App gateway={mediaGateway} workspaceGateway={fakeWorkspace} />);
+    const inboxBtn = await screen.findByRole("button", { name: /inbox\.md/i });
+    fireEvent.click(inboxBtn);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Recorder$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Start Recording/i }));
+    await waitFor(() => {
+      expect(startRecording).toHaveBeenCalled();
+    });
+    expect(await screen.findByText("00:00")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Stop Recording/i }));
+    await waitFor(() => {
+      expect(stopRecording).toHaveBeenCalled();
+    });
+    expect(await screen.findByText(/00:42/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Transcribe Recording/i }));
+    await waitFor(() => {
+      expect(transcribeRecording).toHaveBeenCalledWith(
+        "assets/audio/2026-11-29T16-00-00.wav",
+        "events/2026-11-29T16-00.md",
+      );
+    });
+    expect(await screen.findByText(/Hello team/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /^AI$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /^Rewrite$/i }));
+    await waitFor(() => {
+      expect(aiRewrite).toHaveBeenCalled();
+    });
+    fireEvent.click(await screen.findByRole("button", { name: /^Accept$/i }));
+  });
 });

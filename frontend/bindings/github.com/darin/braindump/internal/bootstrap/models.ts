@@ -12,6 +12,24 @@ import * as mind$0 from "../mind/models.js";
 import * as sync$0 from "../sync/models.js";
 
 /**
+ * AIProviderFactory constructs an AIProvider from non-secret settings and SecretStore.
+ */
+export type AIProviderFactory = any;
+
+/**
+ * AISettingsDTO stores non-secret AI/STT configuration for a Mind.
+ */
+export interface AISettingsDTO {
+    "provider": string;
+    "endpoint": string;
+    "model": string;
+    "sttProvider": string;
+    "whisperBin": string;
+    "whisperModel": string;
+    "hasSavedApiKey": boolean;
+}
+
+/**
  * ExplorerFile represents a file or directory entry returned to the frontend explorer.
  */
 export interface ExplorerFile {
@@ -136,6 +154,11 @@ export interface SyncTestResultDTO {
     "ok": boolean;
     "message": string;
 }
+
+/**
+ * TranscriberFactory constructs a Transcriber for the active Mind.
+ */
+export type TranscriberFactory = any;
 
 /**
  * WorkspaceState summarizes the active Mind, available Minds, and top-level explorer items.

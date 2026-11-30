@@ -83,7 +83,8 @@ export function ConflictResolutionModal({
     setIsBusy(true);
     setError(null);
     try {
-      await onResolve(resolutions);
+      const merged = { ...buildInitialResolutions(conflicts), ...resolutions };
+      await onResolve(merged);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to apply conflict resolutions");

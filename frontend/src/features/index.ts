@@ -8,6 +8,24 @@ export { QuickCaptureModal } from "./QuickCaptureModal";
 export { MigrationWizardModal } from "./MigrationWizardModal";
 export { ConflictResolutionModal } from "./ConflictResolutionModal";
 export { SyncSettingsModal } from "./SyncSettingsModal";
+export { RecorderPanel, formatDuration } from "./RecorderPanel";
+export { AIAssistantPanel } from "./AIAssistantPanel";
+
+export type {
+  RecorderStatus,
+  RecorderResult,
+  RecorderTranscript,
+  RecorderPanelProps,
+} from "./RecorderPanel";
+
+export type {
+  AIAssistantMode,
+  DiffLine,
+  RewriteResult,
+  SummarizeResult,
+  ResearchResult,
+  AIAssistantPanelProps,
+} from "./AIAssistantPanel";
 
 export type {
   SyncConflictItem,

@@ -2,6 +2,9 @@ package bootstrap_test
 
 import (
 	"context"
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,13 +13,18 @@ import (
 
 	"gocloud.dev/blob/memblob"
 
+	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/recorder"
 	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/sync/remote"
 	"github.com/darin/braindump/internal/testkit"
+	"github.com/darin/braindump/internal/transcriber"
+	"github.com/darin/braindump/internal/weblinks"
 )
 
 func newTestWorkspaceContainer(t *testing.T) *bootstrap.Container {
@@ -422,5 +430,274 @@ func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 	offStatus, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{Provider: ""}, bootstrap.SyncCredentialsDTO{})
 	if err != nil || offStatus.State != "disabled" {
 		t.Fatalf("expected disabled status, got %+v err=%v", offStatus, err)
+	}
+}
+
+type fakeCaptureSession struct{}
+
+func (fakeCaptureSession) Stop() ([]int16, []int16, error) {
+	return []int16{100, -100, 50}, []int16{25, -25, 10}, nil
+}
+
+type fakeCaptureDriver struct{}
+
+func (fakeCaptureDriver) StartCapture(_ context.Context, _ int) (recorder.CaptureSession, error) {
+	return fakeCaptureSession{}, nil
+}
+
+type fakeTranscriber struct{}
+
+func (fakeTranscriber) Transcribe(_ context.Context, _ string, _ []byte) (transcriber.TranscriptResult, error) {
+	return transcriber.TranscriptResult{
+		Text:     "Hello team",
+		Provider: "whisper.cpp",
+		Model:    "base.en",
+		Segments: []transcriber.Segment{{StartSec: 0, EndSec: 2, Text: "Hello team"}},
+	}, nil
+}
+
+type fakeAIProvider struct{}
+
+func (fakeAIProvider) Complete(_ context.Context, req ai.CompletionRequest) (ai.CompletionResponse, error) {
+	if strings.Contains(strings.ToLower(req.SystemPrompt+req.UserPrompt), "summarize") {
+		return ai.CompletionResponse{Text: "- Point one\n- [ ] Follow up with Alice"}, nil
+	}
+	return ai.CompletionResponse{Text: "Improved text"}, nil
+}
+
+func TestWorkspaceService_RecorderTranscriberAndAI(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	ws.SetCaptureDriver(fakeCaptureDriver{})
+	ws.SetTranscriberFactory(func(_ context.Context, _ ports.SecretStore) (transcriber.Transcriber, error) {
+		return fakeTranscriber{}, nil
+	})
+	ws.SetAIProviderFactory(func(_ context.Context, _ bootstrap.AISettingsDTO, _ ports.SecretStore) (ai.AIProvider, error) {
+		return fakeAIProvider{}, nil
+	})
+
+	if _, err := ws.CreateMind(ctx, "MediaMind"); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := ws.QuickCapture(ctx, "Standup", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Recorder lifecycle + transcription
+	st, err := ws.StartRecording(ctx, ev.RelPath)
+	if err != nil || !st.Active {
+		t.Fatalf("StartRecording failed: st=%+v err=%v", st, err)
+	}
+	recRes, err := ws.StopRecording(ctx)
+	if err != nil || recRes.AssetPath == "" {
+		t.Fatalf("StopRecording failed: res=%+v err=%v", recRes, err)
+	}
+	trRes, err := ws.TranscribeRecording(ctx, recRes.AssetPath, ev.RelPath)
+	if err != nil || trRes.Text != "Hello team" {
+		t.Fatalf("TranscribeRecording failed: res=%+v err=%v", trRes, err)
+	}
+	noteDoc, err := ws.ReadNote(ctx, ev.RelPath)
+	if err != nil || !strings.Contains(noteDoc.Content, "Hello team") {
+		t.Fatalf("expected transcript appended to event, got:\n%s", noteDoc.Content)
+	}
+
+	// 2. AI Settings + Rewrite + Summarize + Research
+	if err := ws.SaveAISettings(ctx, bootstrap.AISettingsDTO{
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+	}, "sk-test-secret"); err != nil {
+		t.Fatal(err)
+	}
+	aiCfg, err := ws.GetAISettings(ctx)
+	if err != nil || !aiCfg.HasSavedAPIKey || aiCfg.Provider != "openai" {
+		t.Fatalf("unexpected GetAISettings: %+v err=%v", aiCfg, err)
+	}
+
+	rw, err := ws.AIRewrite(ctx, "old text", "make clear")
+	if err != nil || rw.Rewritten != "Improved text" {
+		t.Fatalf("AIRewrite failed: %+v err=%v", rw, err)
+	}
+	sum, err := ws.AISummarize(ctx, "long meeting notes", true)
+	if err != nil || len(sum.SuggestedTodos) != 1 {
+		t.Fatalf("AISummarize failed: %+v err=%v", sum, err)
+	}
+	res, err := ws.AIResearch(ctx, "summarize findings", "research/out.md", nil)
+	if err != nil || res.TargetNotePath != "research/out.md" {
+		t.Fatalf("AIResearch failed: %+v err=%v", res, err)
+	}
+}
+
+type fakeMediaHTTPDoer struct {
+	handler func(req *http.Request) (*http.Response, error)
+}
+
+func (f *fakeMediaHTTPDoer) Do(req *http.Request) (*http.Response, error) {
+	return f.handler(req)
+}
+
+type fakeWebPageFetcher struct{}
+
+func (fakeWebPageFetcher) Fetch(_ context.Context, rawURL string) (weblinks.Page, error) {
+	return weblinks.Page{FinalURL: rawURL, HTML: []byte("Fetched context for " + rawURL)}, nil
+}
+
+func TestWorkspaceService_MediaDefaultsValidationAndShutdown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	defer c.Close(ctx)
+
+	httpDoer := &fakeMediaHTTPDoer{
+		handler: func(req *http.Request) (*http.Response, error) {
+			if strings.Contains(req.URL.Host, "openai.com") && strings.Contains(req.URL.Path, "audio/transcriptions") {
+				return &http.Response{
+					StatusCode: http.StatusOK,
+					Body:       io.NopCloser(strings.NewReader(`{"text":"Cloud STT transcript"}`)),
+				}, nil
+			}
+			return &http.Response{
+				StatusCode: http.StatusOK,
+				Body: io.NopCloser(strings.NewReader(`{
+					"model": "gpt-4o-mini",
+					"choices": [{"message": {"content": "Synthesized with [[notes/indexed.md]]"}}],
+					"usage": {"prompt_tokens": 10, "completion_tokens": 5}
+				}`)),
+			}, nil
+		},
+	}
+
+	migrateSvc, err := migrate.NewService(c.EventService, c.Clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := bootstrap.NewWorkspaceServiceWithMedia(
+		c.MindService,
+		c.EventService,
+		c.RefactorService,
+		migrateSvc,
+		c.SecretStore,
+		bootstrap.DefaultRemoteStoreFactory,
+		c.Clock,
+		c.EventBus,
+		c.Config.DefaultMindsDir,
+		c.Logger,
+		bootstrap.MediaDeps{
+			CaptureDriver: fakeCaptureDriver{},
+			HTTPClient:    httpDoer,
+			WebFetcher:    fakeWebPageFetcher{},
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewWorkspaceServiceWithMedia() error = %v", err)
+	}
+
+	// StopRecording when idle must return recorder.ErrNotRecording.
+	if _, err := ws.StopRecording(ctx); !errors.Is(err, recorder.ErrNotRecording) {
+		t.Fatalf("StopRecording(idle) = %v, want recorder.ErrNotRecording", err)
+	}
+	if st := ws.GetRecordingStatus(ctx); st.Active {
+		t.Fatalf("expected GetRecordingStatus().Active == false")
+	}
+
+	if _, err := ws.CreateMind(ctx, "MediaMindOne"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/indexed.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/indexed.md", "# Indexed\n\nGo concurrency notes"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unconfigured Mind: GetAISettings returns defaults, but AIRewrite fails fast.
+	defCfg, err := ws.GetAISettings(ctx)
+	if err != nil || defCfg.Provider != ai.ProviderOllama {
+		t.Fatalf("expected default ollama UI config, got %+v err=%v", defCfg, err)
+	}
+	if _, err := ws.AIRewrite(ctx, "hello", "polish"); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected ErrFileNotFound when AI settings not configured, got %v", err)
+	}
+
+	// Reject arbitrary whisper binary path and insecure http:// cloud AI endpoint.
+	if err := ws.SaveAISettings(ctx, bootstrap.AISettingsDTO{
+		Provider:   "openai",
+		Model:      "gpt-4o-mini",
+		WhisperBin: "/bin/sh",
+	}, "sk-test"); err == nil {
+		t.Fatalf("expected SaveAISettings to reject /bin/sh")
+	}
+	if err := ws.SaveAISettings(ctx, bootstrap.AISettingsDTO{
+		Provider: "openai",
+		Endpoint: "http://api.openai.com/v1",
+		Model:    "gpt-4o-mini",
+	}, "sk-test"); err == nil {
+		t.Fatalf("expected SaveAISettings to reject http:// for openai")
+	}
+
+	// Valid cloud AI + Cloud STT settings -> exercise default HTTPProvider, WebFetcher, and CloudSTTAdapter!
+	if err := ws.SaveAISettings(ctx, bootstrap.AISettingsDTO{
+		Provider:    "openai",
+		Model:       "gpt-4o-mini",
+		STTProvider: "openai",
+	}, "sk-test-key"); err != nil {
+		t.Fatalf("SaveAISettings() error = %v", err)
+	}
+
+	ev, err := ws.QuickCapture(ctx, "Standup", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := ws.StartRecording(ctx, ev.RelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !ws.GetRecordingStatus(ctx).Active {
+		t.Fatalf("expected GetRecordingStatus().Active == true")
+	}
+
+	// Mind switch while recording is active must be rejected.
+	if _, err := ws.CreateMind(ctx, "MediaMindTwo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.StartRecording(ctx, ""); !errors.Is(err, recorder.ErrRecordingActive) {
+		t.Fatalf("expected ErrRecordingActive across Mind switch, got %v", err)
+	}
+
+	// Close stops active recording cleanly on shutdown.
+	if err := ws.Close(ctx); err != nil {
+		t.Fatalf("ws.Close() error = %v", err)
+	}
+	if ws.GetRecordingStatus(ctx).Active {
+		t.Fatalf("expected recording stopped after ws.Close()")
+	}
+
+	// Switch back to MediaMindOne and exercise default CloudSTT + default AIResearch with WebURLs!
+	state, err := ws.GetWorkspaceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, m := range state.Minds {
+		if m.Name == "MediaMindOne" {
+			if _, err := ws.SwitchMind(ctx, m.MindID); err != nil {
+				t.Fatal(err)
+			}
+			break
+		}
+	}
+
+	trRes, err := ws.TranscribeRecording(ctx, st.AssetPath, ev.RelPath)
+	if err != nil || trRes.Text != "Cloud STT transcript" {
+		t.Fatalf("TranscribeRecording(default cloud) failed: %+v err=%v", trRes, err)
+	}
+
+	res, err := ws.AIResearch(ctx, "concurrency", "research/concurrency.md", []string{"https://example.com/go"})
+	if err != nil {
+		t.Fatalf("AIResearch(default HTTPProvider + WebFetcher) failed: %v", err)
+	}
+	if len(res.WebSources) != 1 || res.InputTokens != 10 || res.OutputTokens != 5 {
+		t.Fatalf("unexpected AIResearch result: %+v", res)
 	}
 }
