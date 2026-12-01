@@ -9,10 +9,18 @@ export { MigrationWizardModal } from "./MigrationWizardModal";
 export { ConflictResolutionModal } from "./ConflictResolutionModal";
 export { SyncSettingsModal } from "./SyncSettingsModal";
 export {
+  DEFAULT_PREFERENCES,
+  LINK_COLOR_PRESETS,
   PreferencesModal,
+  applyPreferencesToDocument,
+  loadPreferences,
   roundDateToMinutes,
+  savePreferences,
   type EventTimeRoundingMinutes,
+  type FontSizePreferences,
   type PreferencesModalProps,
+  type ThemeMode,
+  type UserPreferences,
 } from "./PreferencesModal";
 export { RecorderPanel, formatDuration } from "./RecorderPanel";
 export { AIAssistantPanel } from "./AIAssistantPanel";

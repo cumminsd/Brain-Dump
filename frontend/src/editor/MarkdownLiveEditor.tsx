@@ -4,6 +4,7 @@ import { Annotation, Compartment, EditorState, StateField } from "@codemirror/st
 import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { getDefaultHighlighter } from "../blocks/highlighter";
 import {
   CodeBlockRegistry,
   createDefaultCodeBlockRegistry,
@@ -55,6 +56,7 @@ export interface MarkdownLiveEditorProps {
   onClipboardError?: (error: unknown) => void;
   showLineNumbers?: boolean;
   isEvent?: boolean;
+  themeMode?: "dark" | "light";
   availableWikiTargets?: Array<string | { path: string; aliases?: string[] }>;
   codeBlockRegistry?: CodeBlockRegistry;
   slashCommands?: Array<{
@@ -66,43 +68,50 @@ export interface MarkdownLiveEditorProps {
   }>;
 }
 
-const editorDarkTheme = EditorView.theme(
-  {
-    "&": {
-      color: "#dcdfe4",
-      backgroundColor: "transparent",
+function buildEditorTheme(isDark: boolean) {
+  return EditorView.theme(
+    {
+      "&": {
+        color: "var(--bd-text, #dcdfe4)",
+        backgroundColor: "transparent",
+      },
+      ".cm-content": {
+        caretColor: "var(--bd-link-color, #61afef)",
+        fontSize: "var(--bd-font-size-document, 15px)",
+      },
+      ".cm-cursor, .cm-dropCursor": {
+        borderLeftColor: "var(--bd-link-color, #61afef)",
+        borderLeftWidth: "2px",
+      },
+      ".cm-content ::selection": {
+        backgroundColor: "rgba(97, 175, 239, 0.35)",
+      },
+      ".cm-gutters": {
+        backgroundColor: "var(--bd-bg-app, #181a1f)",
+        color: "var(--bd-text-faint, #5c6370)",
+        borderRight: "1px solid var(--bd-border, #282c34)",
+      },
+      ".cm-activeLineGutter": {
+        backgroundColor: "var(--bd-bg-elevated, #21252b)",
+        color: "var(--bd-text-muted, #abb2bf)",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete": {
+        backgroundColor: "var(--bd-bg-elevated, #21252b)",
+        border: "1px solid var(--bd-border-strong, #3e4451)",
+        color: "var(--bd-text, #dcdfe4)",
+        fontSize: "var(--bd-font-size-system, 13px)",
+      },
+      ".cm-tooltip-autocomplete ul li[aria-selected]": {
+        backgroundColor: "rgba(97, 175, 239, 0.3)",
+        color: isDark ? "#ffffff" : "#111827",
+      },
     },
-    ".cm-content": {
-      caretColor: "#61afef",
-    },
-    ".cm-cursor, .cm-dropCursor": {
-      borderLeftColor: "#61afef",
-      borderLeftWidth: "2px",
-    },
-    ".cm-content ::selection": {
-      backgroundColor: "rgba(97, 175, 239, 0.35)",
-    },
-    ".cm-gutters": {
-      backgroundColor: "#181a1f",
-      color: "#5c6370",
-      borderRight: "1px solid #282c34",
-    },
-    ".cm-activeLineGutter": {
-      backgroundColor: "#21252b",
-      color: "#abb2bf",
-    },
-    ".cm-tooltip.cm-tooltip-autocomplete": {
-      backgroundColor: "#21252b",
-      border: "1px solid #3e4451",
-      color: "#dcdfe4",
-    },
-    ".cm-tooltip-autocomplete ul li[aria-selected]": {
-      backgroundColor: "rgba(97, 175, 239, 0.3)",
-      color: "#ffffff",
-    },
-  },
-  { dark: true },
-);
+    { dark: isDark },
+  );
+}
+
+const editorDarkTheme = buildEditorTheme(true);
+const editorLightTheme = buildEditorTheme(false);
 
 const externalValue = Annotation.define<boolean>();
 
@@ -241,6 +250,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const viewRef = useRef<EditorView | null>(null);
     const lineNumbersCompartmentRef = useRef(new Compartment());
     const frontmatterCompartmentRef = useRef(new Compartment());
+    const themeCompartmentRef = useRef(new Compartment());
+    const livePreviewCompartmentRef = useRef(new Compartment());
     const propsRef = useRef(props);
     // Last text the editor itself reported; lets the value effect skip re-serializing on echo.
     const lastEmittedRef = useRef<string | null>(null);
@@ -268,33 +279,40 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             history(),
             keymap.of([...defaultKeymap, ...historyKeymap]),
             EditorView.lineWrapping,
-            editorDarkTheme,
+            themeCompartmentRef.current.of(
+              initial.themeMode === "light" ? editorLightTheme : editorDarkTheme,
+            ),
             lineNumbersCompartmentRef.current.of(initial.showLineNumbers ? lineNumbers() : []),
             frontmatterCompartmentRef.current.of(hiddenFrontmatterField),
             highlightExtension(),
-            livePreviewExtension({
-              shouldRenderFencedBlock: (lang) =>
-                (latest().codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
-              renderFencedBlock: (lang, code, onEditSource) => {
-                const dom = document.createElement("div");
-                const root = createRoot(dom);
-                const reg = latest().codeBlockRegistry ?? fallbackCodeBlockRegistry;
-                const norm = normalizeLanguage(lang);
-                root.render(
-                  <FencedCodeBlock
-                    registry={reg}
-                    language={lang}
-                    code={code}
-                    hideHeader={norm === "mermaid"}
-                    onEditSource={onEditSource}
-                  />,
-                );
-                return {
-                  dom,
-                  destroy: () => queueMicrotask(() => root.unmount()),
-                };
-              },
-            }),
+            livePreviewCompartmentRef.current.of(
+              livePreviewExtension({
+                highlighter: getDefaultHighlighter(
+                  initial.themeMode === "light" ? "light-plus" : "dark-plus",
+                ),
+                shouldRenderFencedBlock: (lang) =>
+                  (latest().codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
+                renderFencedBlock: (lang, code, onEditSource) => {
+                  const dom = document.createElement("div");
+                  const root = createRoot(dom);
+                  const reg = latest().codeBlockRegistry ?? fallbackCodeBlockRegistry;
+                  const norm = normalizeLanguage(lang);
+                  root.render(
+                    <FencedCodeBlock
+                      registry={reg}
+                      language={lang}
+                      code={code}
+                      hideHeader={norm === "mermaid"}
+                      onEditSource={onEditSource}
+                    />,
+                  );
+                  return {
+                    dom,
+                    destroy: () => queueMicrotask(() => root.unmount()),
+                  };
+                },
+              }),
+            ),
             wikiLinkExtension({
               onOpenOrCreateWikiLink: (target, opts) => latest().onOpenOrCreateWikiLink?.(target, opts),
               onOpenExternalUrl: (url) => latest().onOpenExternalUrl?.(url),
@@ -434,6 +452,43 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         ),
       });
     }, [props.showLineNumbers]);
+
+    useEffect(() => {
+      const view = viewRef.current;
+      if (!view) return;
+      const isLight = props.themeMode === "light";
+      view.dispatch({
+        effects: [
+          themeCompartmentRef.current.reconfigure(isLight ? editorLightTheme : editorDarkTheme),
+          livePreviewCompartmentRef.current.reconfigure(
+            livePreviewExtension({
+              highlighter: getDefaultHighlighter(isLight ? "light-plus" : "dark-plus"),
+              shouldRenderFencedBlock: (lang) =>
+                (propsRef.current.codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
+              renderFencedBlock: (lang, code, onEditSource) => {
+                const dom = document.createElement("div");
+                const root = createRoot(dom);
+                const reg = propsRef.current.codeBlockRegistry ?? fallbackCodeBlockRegistry;
+                const norm = normalizeLanguage(lang);
+                root.render(
+                  <FencedCodeBlock
+                    registry={reg}
+                    language={lang}
+                    code={code}
+                    hideHeader={norm === "mermaid"}
+                    onEditSource={onEditSource}
+                  />,
+                );
+                return {
+                  dom,
+                  destroy: () => queueMicrotask(() => root.unmount()),
+                };
+              },
+            }),
+          ),
+        ],
+      });
+    }, [props.themeMode]);
 
     useEffect(() => {
       const view = viewRef.current;

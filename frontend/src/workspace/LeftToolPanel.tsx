@@ -199,6 +199,10 @@ export function LeftToolPanel({
   };
 
   const handleToolClick = (toolId: ActivityToolId) => {
+    if (toolId === "settings" && onOpenPreferences) {
+      onOpenPreferences();
+      return;
+    }
     if (state.activeTool === toolId) {
       onChange({
         ...state,
@@ -259,8 +263,8 @@ export function LeftToolPanel({
         aria-label="Activity Rail"
         style={{
           width: "44px",
-          background: "#111317",
-          borderRight: "1px solid #282c34",
+          background: "var(--bd-bg-rail, #111317)",
+          borderRight: "1px solid var(--bd-border, #282c34)",
           display: "flex",
           flexDirection: "column",
           alignItems: "center",
@@ -339,13 +343,14 @@ export function LeftToolPanel({
           aria-label={`${state.activeTool} panel`}
           style={{
             width: `${effectiveWidth}px`,
-            background: "#1e2127",
-            borderRight: "1px solid #282c34",
+            background: "var(--bd-bg-surface, #1e2127)",
+            borderRight: "1px solid var(--bd-border, #282c34)",
+            color: "var(--bd-text, #dcdfe4)",
             display: "flex",
             position: "relative",
             flexDirection: "column",
             padding: "10px",
-            fontSize: "12px",
+            fontSize: "var(--bd-font-size-system, 12px)",
             overflowY: "auto",
           }}
         >

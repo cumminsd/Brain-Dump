@@ -1,6 +1,11 @@
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
-import { PreferencesModal, roundDateToMinutes } from "./PreferencesModal";
+import {
+  DEFAULT_PREFERENCES,
+  PreferencesModal,
+  applyPreferencesToDocument,
+  roundDateToMinutes,
+} from "./PreferencesModal";
 
 describe("PreferencesModal & roundDateToMinutes", () => {
   it("rounds dates to the nearest configured minute interval", () => {
@@ -12,36 +17,118 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     expect(roundDateToMinutes(d, 60).toISOString()).toBe("2026-12-01T12:00:00.000Z");
   });
 
-  it("renders event time rounding and markdown line numbers preferences and invokes callbacks", () => {
-    const onChangeRounding = vi.fn();
-    const onToggleLineNumbers = vi.fn();
+  it("renders theme, link color, font sizes, event rounding, line numbers, and tools", () => {
+    const onChangePreferences = vi.fn();
     const onClose = vi.fn();
+    const onOpenMigrationWizard = vi.fn();
+    const onOpenSyncSettings = vi.fn();
 
     render(
       <PreferencesModal
         isOpen={true}
-        eventTimeRounding={15}
-        showLineNumbers={false}
-        onChangeEventTimeRounding={onChangeRounding}
-        onToggleLineNumbers={onToggleLineNumbers}
+        preferences={{ ...DEFAULT_PREFERENCES, eventTimeRounding: 15, showLineNumbers: false }}
+        onChangePreferences={onChangePreferences}
+        onOpenMigrationWizard={onOpenMigrationWizard}
+        onOpenSyncSettings={onOpenSyncSettings}
         onClose={onClose}
       />,
     );
 
-    const dialog = screen.getByRole("dialog", { name: /Preferences/i });
-    expect(dialog).toBeInTheDocument();
+    expect(screen.getByRole("dialog", { name: /Preferences/i })).toBeInTheDocument();
 
-    const select = screen.getByLabelText(/Event start time rounding/i) as HTMLSelectElement;
-    expect(select.value).toBe("15");
-    fireEvent.change(select, { target: { value: "30" } });
-    expect(onChangeRounding).toHaveBeenCalledWith(30);
+    // Theme mode -> light
+    fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ themeMode: "light" }),
+    );
 
-    const checkbox = screen.getByLabelText(/Show editor line numbers/i) as HTMLInputElement;
-    expect(checkbox.checked).toBe(false);
-    fireEvent.click(checkbox);
-    expect(onToggleLineNumbers).toHaveBeenCalledWith(true);
+    // Link color preset
+    fireEvent.click(screen.getByRole("button", { name: /Link color Purple/i }));
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ linkColor: "#a882ff" }),
+    );
+
+    // Font sizes
+    fireEvent.change(screen.getByLabelText(/Tabs font size/i), { target: { value: "14" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        fontSizes: expect.objectContaining({ tabs: 14 }),
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText(/Document font size/i), { target: { value: "17" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        fontSizes: expect.objectContaining({ document: 17 }),
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText(/Code block font size/i), { target: { value: "14" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        fontSizes: expect.objectContaining({ codeBlock: 14 }),
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText(/System font size/i), { target: { value: "15" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        fontSizes: expect.objectContaining({ system: 15 }),
+      }),
+    );
+
+    fireEvent.change(screen.getByLabelText(/Status bar font size/i), { target: { value: "12" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        fontSizes: expect.objectContaining({ statusBar: 12 }),
+      }),
+    );
+
+    // Event rounding
+    fireEvent.change(screen.getByLabelText(/Event start time rounding/i), {
+      target: { value: "30" },
+    });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ eventTimeRounding: 30 }),
+    );
+
+    // Line numbers
+    fireEvent.click(screen.getByLabelText(/Show editor line numbers/i));
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ showLineNumbers: true }),
+    );
+
+    // Integrations & Done
+    fireEvent.click(screen.getByRole("button", { name: /Import Obsidian Vault/i }));
+    expect(onOpenMigrationWizard).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Cloud Sync & E2EE/i }));
+    expect(onOpenSyncSettings).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Reset to Defaults/i }));
+    expect(onChangePreferences).toHaveBeenLastCalledWith(DEFAULT_PREFERENCES);
 
     fireEvent.click(screen.getByRole("button", { name: /Done/i }));
     expect(onClose).toHaveBeenCalled();
+  });
+
+  it("applies CSS custom properties and data-theme to documentElement", () => {
+    applyPreferencesToDocument({
+      ...DEFAULT_PREFERENCES,
+      themeMode: "light",
+      linkColor: "#e06c75",
+      fontSizes: { tabs: 14, document: 18, codeBlock: 15, system: 16, statusBar: 12 },
+    });
+
+    const root = document.documentElement;
+    expect(root.dataset.theme).toBe("light");
+    expect(root.style.getPropertyValue("--bd-link-color")).toBe("#e06c75");
+    expect(root.style.getPropertyValue("--bd-font-size-tabs")).toBe("14px");
+    expect(root.style.getPropertyValue("--bd-font-size-document")).toBe("18px");
+    expect(root.style.getPropertyValue("--bd-font-size-code")).toBe("15px");
+    expect(root.style.getPropertyValue("--bd-font-size-system")).toBe("16px");
+    expect(root.style.getPropertyValue("--bd-font-size-status")).toBe("12px");
+
+    applyPreferencesToDocument(DEFAULT_PREFERENCES);
   });
 });

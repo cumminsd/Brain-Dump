@@ -61,14 +61,14 @@ export function RichStatusBar({
     <footer
       aria-label="Workspace Status Bar"
       style={{
-        background: "#111317",
-        borderTop: "1px solid #282c34",
+        background: "var(--bd-bg-rail, #111317)",
+        borderTop: "1px solid var(--bd-border, #282c34)",
         padding: "4px 12px",
         display: "flex",
         justifyContent: "space-between",
         alignItems: "center",
-        fontSize: "11px",
-        color: "#9da5b4",
+        fontSize: "var(--bd-font-size-status, 11px)",
+        color: "var(--bd-text-muted, #9da5b4)",
         flexShrink: 0,
       }}
     >
@@ -101,7 +101,7 @@ export function RichStatusBar({
               border: "1px solid #e5c07b",
               borderRadius: "3px",
               padding: "1px 6px",
-              fontSize: "11px",
+              fontSize: "inherit",
               cursor: "pointer",
               display: "inline-flex",
               alignItems: "center",
@@ -141,7 +141,7 @@ export function RichStatusBar({
               background: "transparent",
               border: "none",
               color: "#9da5b4",
-              fontSize: "11px",
+              fontSize: "inherit",
               cursor: syncStatus.state === "syncing" ? "default" : "pointer",
               padding: 0,
               display: "inline-flex",
@@ -170,7 +170,7 @@ export function RichStatusBar({
             background: "transparent",
             border: "none",
             color: "#9da5b4",
-            fontSize: "11px",
+            fontSize: "inherit",
             cursor: "pointer",
             display: "inline-flex",
             alignItems: "center",
@@ -207,7 +207,7 @@ export function RichStatusBar({
               border: "1px solid #e5c07b",
               borderRadius: "3px",
               padding: "1px 8px",
-              fontSize: "11px",
+              fontSize: "inherit",
               cursor: "pointer",
             }}
           >
@@ -232,7 +232,7 @@ export function RichStatusBar({
               color: "#9da5b4",
               border: "none",
               padding: "0 4px",
-              fontSize: "11px",
+              fontSize: "inherit",
               cursor: item.onClick ? "pointer" : "default",
             }}
           >

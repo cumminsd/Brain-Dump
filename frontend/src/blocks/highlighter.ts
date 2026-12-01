@@ -87,10 +87,14 @@ export function createShikiHighlighterAdapter(
   };
 }
 
-let sharedHighlighter: SyntaxHighlighterPort | undefined;
+const sharedHighlighters = new Map<BundledTheme, SyntaxHighlighterPort>();
 
-/** Lazily created process-wide default so every block shares one Shiki instance. */
-export function getDefaultHighlighter(): SyntaxHighlighterPort {
-  sharedHighlighter ??= createShikiHighlighterAdapter();
-  return sharedHighlighter;
+/** Lazily created process-wide default so every block shares one Shiki instance per theme. */
+export function getDefaultHighlighter(theme: BundledTheme = SHIKI_THEME): SyntaxHighlighterPort {
+  let cached = sharedHighlighters.get(theme);
+  if (!cached) {
+    cached = createShikiHighlighterAdapter(theme);
+    sharedHighlighters.set(theme, cached);
+  }
+  return cached;
 }

@@ -10,11 +10,14 @@ import {
   RecorderPanel,
   SyncSettingsModal,
   TodoBoardView,
+  applyPreferencesToDocument,
+  loadPreferences,
   roundDateToMinutes,
+  savePreferences,
   type ConflictResolutionChoice,
   type DailyEventEntry,
-  type EventTimeRoundingMinutes,
   type MigrationExecutionResult,
+  type UserPreferences,
   type MigrationPreviewReport,
   formatDuration,
   type RecorderResult,
@@ -300,40 +303,27 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [requestRenameTab, setRequestRenameTab] = useState<{ oldPath: string; newPath: string; seq: number } | null>(null);
   const [openTabUris, setOpenTabUris] = useState<string[]>([]);
   const [activeNoteUri, setActiveNoteUri] = useState<string | undefined>(undefined);
-  const [showLineNumbers, setShowLineNumbers] = useState<boolean>(() => {
-    try {
-      return globalThis.localStorage?.getItem("braindump.showLineNumbers") === "true";
-    } catch {
-      return false;
-    }
-  });
-  const [eventTimeRounding, setEventTimeRounding] = useState<EventTimeRoundingMinutes>(() => {
-    try {
-      const raw = Number(globalThis.localStorage?.getItem("braindump.eventTimeRounding") ?? "0");
-      return ([0, 5, 10, 15, 30, 60].includes(raw) ? raw : 0) as EventTimeRoundingMinutes;
-    } catch {
-      return 0;
-    }
-  });
+  const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
   const [preferencesOpen, setPreferencesOpen] = useState(false);
 
-  const handleToggleLineNumbers = useCallback((show: boolean) => {
-    setShowLineNumbers(show);
-    try {
-      globalThis.localStorage?.setItem("braindump.showLineNumbers", String(show));
-    } catch {
-      // ignore storage failures in restricted contexts
-    }
+  useEffect(() => {
+    applyPreferencesToDocument(preferences);
+  }, [preferences]);
+
+  const handleChangePreferences = useCallback((next: UserPreferences) => {
+    setPreferences(next);
+    savePreferences(next);
   }, []);
 
-  const handleChangeEventTimeRounding = useCallback((minutes: EventTimeRoundingMinutes) => {
-    setEventTimeRounding(minutes);
-    try {
-      globalThis.localStorage?.setItem("braindump.eventTimeRounding", String(minutes));
-    } catch {
-      // ignore storage failures in restricted contexts
-    }
-  }, []);
+  const showLineNumbers = preferences.showLineNumbers;
+  const eventTimeRounding = preferences.eventTimeRounding;
+
+  const handleToggleLineNumbers = useCallback(
+    (show: boolean) => {
+      handleChangePreferences({ ...preferences, showLineNumbers: show });
+    },
+    [handleChangePreferences, preferences],
+  );
 
   const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const pendingSavesRef = useRef<Record<string, string>>({});
@@ -384,7 +374,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           setError(err instanceof Error ? err.message : "Backend unavailable");
         }
       });
-    return () => {
+  return () => {
       active = false;
     };
   }, [gateway]);
@@ -415,7 +405,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           setWorkspaceLoaded(true);
         }
       });
-    return () => {
+  return () => {
       active = false;
     };
   }, [workspaceGateway]);
@@ -456,7 +446,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           errorMessage: err instanceof Error ? err.message : "Failed to load sync config",
         });
       });
-    return () => {
+  return () => {
       active = false;
     };
   }, [workspace?.activeMind?.mindId, workspaceGateway]);
@@ -503,7 +493,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       .catch(() => {
         // Ignore transient status hydration errors on startup.
       });
-    return () => {
+  return () => {
       active = false;
     };
   }, [workspace?.activeMind?.mindId, workspaceGateway]);
@@ -517,7 +507,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         prev.recording ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 } : prev,
       );
     }, 1000);
-    return () => clearInterval(timer);
+  return () => clearInterval(timer);
   }, [recorderStatus.recording]);
 
   useEffect(() => {
@@ -540,7 +530,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       }
     };
     window.addEventListener("beforeunload", flushPendingSaves);
-    return () => {
+  return () => {
       window.removeEventListener("beforeunload", flushPendingSaves);
       flushPendingSaves();
     };
@@ -864,7 +854,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
           ? rawDate
           : new Date().toISOString().slice(0, 10);
-        return (
+  return (
           <DailyNoteView
             date={date}
             events={dailyNotesByDate[date] ?? []}
@@ -876,7 +866,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       }
       if (tab.uri === "todos://board" || tab.uri === "todos://") {
         const mindLabel = workspace?.activeMind?.name ?? "Work Mind";
-        return (
+  return (
           <TodoBoardView
             title={`${mindLabel} Todos`}
             todos={todos.map(mapBackendTodoToItem)}
@@ -888,7 +878,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       }
       const kind = detectDocumentKind(tab.uri);
       if (kind !== "unsupported") {
-        return (
+  return (
           <DocumentViewport
             relPath={tab.uri}
             mode="tab"
@@ -908,7 +898,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
               .slice("events/".length)
               .replace(/\.md$/i, "")
               .replace(/T(\d{2})-(\d{2})(?:-(\d{2}))?.*$/, "T$1:$2");
-        return (
+  return (
           <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
             <EventHeaderBar
               eventPath={tab.uri}
@@ -937,6 +927,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
               value={value}
               showLineNumbers={showLineNumbers}
               isEvent={true}
+              themeMode={preferences.themeMode}
               availableWikiTargets={availableWikiTargets}
             codeBlockRegistry={codeBlockRegistry}
             slashCommands={pluginSlashCommands}
@@ -947,10 +938,11 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           </div>
         );
       }
-      return (
+  return (
         <MarkdownLiveEditor
           value={value}
           showLineNumbers={showLineNumbers}
+          themeMode={preferences.themeMode}
           availableWikiTargets={availableWikiTargets}
           renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
           onChange={(next) => handleNoteChange(tab.uri, next)}
@@ -966,6 +958,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       handleOpenWikiLink,
       handleToggleTodo,
       noteBuffers,
+      preferences.themeMode,
       pluginRegistry,
       pluginSlashCommands,
       queueOpenUri,
@@ -982,7 +975,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   );
 
   if (workspaceGateway && workspaceLoaded && !workspace?.activeMind) {
-    return (
+  return (
       <div
         style={{
           display: "flex",
@@ -1058,6 +1051,29 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const activeMindName = workspace?.activeMind?.name ?? "Work Mind";
   const activeMindPath = workspace?.activeMind?.rootDir ?? "~/BrainDumpMinds/Work";
   const openTodoCount = todos.filter((t) => !t.completed).length;
+
+  const renderPluginsSection =
+    workspaceGateway?.listPlugins &&
+    workspaceGateway?.setPluginEnabled &&
+    workspaceGateway?.grantPluginCapabilities &&
+    workspaceGateway?.invokePlugin
+      ? () => (
+          <PluginsPanel
+            plugins={mindPlugins}
+            onToggleEnabled={async (pluginId, enabled) => {
+              await workspaceGateway.setPluginEnabled!(pluginId, enabled);
+              await refreshMindPlugins();
+            }}
+            onGrantCapabilities={async (pluginId, capabilities) => {
+              await workspaceGateway.grantPluginCapabilities!(pluginId, capabilities);
+              await refreshMindPlugins();
+            }}
+            onInvokePlugin={(pluginId, fnName, payload) =>
+              workspaceGateway.invokePlugin!(pluginId, fnName, payload)
+            }
+          />
+        )
+      : undefined;
 
   return (
     <>
@@ -1167,7 +1183,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
                   (activeNoteUri && openTabUris.includes(activeNoteUri) ? activeNoteUri : undefined) ??
                   openTabUris.find((u) => !u.includes("://"));
                 const activeText = activeUri ? noteBuffers[activeUri] ?? "" : "";
-                return (
+  return (
                   <AIAssistantPanel
                     selectedText={activeText}
                     activeNotePath={activeUri}
@@ -1193,29 +1209,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
               }
             : undefined
         }
-        renderPluginsPanel={
-          workspaceGateway?.listPlugins &&
-          workspaceGateway?.setPluginEnabled &&
-          workspaceGateway?.grantPluginCapabilities &&
-          workspaceGateway?.invokePlugin
-            ? () => (
-                <PluginsPanel
-                  plugins={mindPlugins}
-                  onToggleEnabled={async (pluginId, enabled) => {
-                    await workspaceGateway.setPluginEnabled!(pluginId, enabled);
-                    await refreshMindPlugins();
-                  }}
-                  onGrantCapabilities={async (pluginId, capabilities) => {
-                    await workspaceGateway.grantPluginCapabilities!(pluginId, capabilities);
-                    await refreshMindPlugins();
-                  }}
-                  onInvokePlugin={(pluginId, fnName, payload) =>
-                    workspaceGateway.invokePlugin!(pluginId, fnName, payload)
-                  }
-                />
-              )
-            : undefined
-        }
+        renderPluginsPanel={renderPluginsSection}
         pluginRailPanels={pluginRailPanels}
         renderTabContent={renderTabContent}
         statusBar={{
@@ -1260,10 +1254,19 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       />
       <PreferencesModal
         isOpen={preferencesOpen}
-        eventTimeRounding={eventTimeRounding}
-        showLineNumbers={showLineNumbers}
-        onChangeEventTimeRounding={handleChangeEventTimeRounding}
-        onToggleLineNumbers={handleToggleLineNumbers}
+        preferences={preferences}
+        onChangePreferences={handleChangePreferences}
+        onOpenMigrationWizard={
+          workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
+            ? () => setMigrationOpen(true)
+            : undefined
+        }
+        onOpenSyncSettings={
+          workspaceGateway?.getSyncSettings && workspaceGateway?.saveSyncSettings
+            ? () => setSyncSettingsOpen(true)
+            : undefined
+        }
+        renderPluginsPanel={renderPluginsSection}
         onClose={() => setPreferencesOpen(false)}
       />
       {workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration ? (

@@ -740,6 +740,7 @@ describe("Brain Dump Workspace Shell", () => {
   });
 
   it("keeps New Note / New Event always visible and applies Preferences rounding and line numbers", async () => {
+    globalThis.localStorage?.removeItem("braindump.preferences");
     globalThis.localStorage?.removeItem("braindump.eventTimeRounding");
     globalThis.localStorage?.removeItem("braindump.showLineNumbers");
 
@@ -783,16 +784,22 @@ describe("Brain Dump Workspace Shell", () => {
 
     expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
 
-    // Switch sidebar to Settings — New Note and New Event must remain visible in the top bar
-    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    // Switch sidebar to Calendar — New Note and New Event must remain visible in the top bar
+    fireEvent.click(screen.getByRole("button", { name: /^Calendar$/i }));
     expect(screen.getByRole("button", { name: /New Note/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /New Event/i })).toBeInTheDocument();
 
-    // Open Preferences modal, set 15-minute rounding, and close
-    fireEvent.click(screen.getByRole("button", { name: /Preferences/i }));
+    // Clicking Settings opens Preferences popup directly (no sidebar settings panel)
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    expect(screen.queryByRole("complementary", { name: /settings panel/i })).not.toBeInTheDocument();
     const select = await screen.findByLabelText(/Event start time rounding/i);
     fireEvent.change(select, { target: { value: "15" } });
+    fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
+    fireEvent.click(screen.getByRole("button", { name: /Link color Purple/i }));
     fireEvent.click(screen.getByRole("button", { name: /Done/i }));
+
+    expect(document.documentElement.dataset.theme).toBe("light");
+    expect(document.documentElement.style.getPropertyValue("--bd-link-color")).toBe("#a882ff");
 
     // Click New Event -> createEvent called with 15-minute-rounded timestamp
     fireEvent.click(screen.getByRole("button", { name: /New Event/i }));
@@ -805,8 +812,10 @@ describe("Brain Dump Workspace Shell", () => {
       );
     });
 
+    globalThis.localStorage?.removeItem("braindump.preferences");
     globalThis.localStorage?.removeItem("braindump.eventTimeRounding");
     globalThis.localStorage?.removeItem("braindump.showLineNumbers");
+    document.documentElement.dataset.theme = "dark";
   });
 
   it("refreshes an open event buffer when its todo is toggled from TodoBoardView", async () => {

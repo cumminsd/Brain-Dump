@@ -456,11 +456,11 @@ export function WorkspaceLayout({
             setDropPreview(null);
           }}
           style={{
-            background: "#14161a",
+            background: "var(--bd-bg-surface, #14161a)",
             display: "flex",
             alignItems: "center",
-            borderBottom: "1px solid #282c34",
-            fontSize: "12px",
+            borderBottom: "1px solid var(--bd-border, #282c34)",
+            fontSize: "var(--bd-font-size-tabs, 12px)",
             overflowX: "auto",
           }}
         >
@@ -517,10 +517,16 @@ export function WorkspaceLayout({
                 alignItems: "center",
                 gap: "6px",
                 padding: "6px 10px",
-                background: tab.isActive ? "#181a1f" : "#14161a",
-                color: tab.isActive ? "#ffffff" : "#9da5b4",
-                borderTop: tab.isActive ? "2px solid #61afef" : "2px solid transparent",
-                borderRight: "1px solid #282c34",
+                background: tab.isActive
+                  ? "var(--bd-bg-app, #181a1f)"
+                  : "var(--bd-bg-surface, #14161a)",
+                color: tab.isActive
+                  ? "var(--bd-text, #ffffff)"
+                  : "var(--bd-text-muted, #9da5b4)",
+                borderTop: tab.isActive
+                  ? "2px solid var(--bd-link-color, #61afef)"
+                  : "2px solid transparent",
+                borderRight: "1px solid var(--bd-border, #282c34)",
                 cursor: "grab",
               }}
             >
@@ -535,7 +541,7 @@ export function WorkspaceLayout({
                   border: "none",
                   color: "inherit",
                   cursor: "pointer",
-                  fontSize: "12px",
+                  fontSize: "var(--bd-font-size-tabs, 12px)",
                 }}
               >
                 {tab.title}
@@ -861,8 +867,8 @@ export function WorkspaceLayout({
         flexDirection: "column",
         height: "100vh",
         width: "100vw",
-        background: "#181a1f",
-        color: "#dcdfe4",
+        background: "var(--bd-bg-app, #181a1f)",
+        color: "var(--bd-text, #dcdfe4)",
         overflow: "hidden",
       }}
     >
@@ -971,8 +977,8 @@ export function WorkspaceLayout({
                 alignItems: "center",
                 gap: "8px",
                 padding: "4px 10px",
-                background: "#181a1f",
-                borderBottom: "1px solid #282c34",
+                background: "var(--bd-bg-app, #181a1f)",
+                borderBottom: "1px solid var(--bd-border, #282c34)",
                 flexWrap: "wrap",
               }}
             >
@@ -981,13 +987,13 @@ export function WorkspaceLayout({
                   type="button"
                   onClick={() => setCreatingNote((prev) => !prev)}
                   style={{
-                    background: "#2c313c",
-                    color: "#dcdfe4",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     padding: "3px 9px",
                     borderRadius: "4px",
                     cursor: "pointer",
-                    fontSize: "11px",
+                    fontSize: "var(--bd-font-size-system, 12px)",
                     display: "inline-flex",
                     alignItems: "center",
                     gap: "4px",
@@ -1001,13 +1007,13 @@ export function WorkspaceLayout({
                   type="button"
                   onClick={onOpenQuickCapture}
                   style={{
-                    background: "#2c313c",
-                    color: "#dcdfe4",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     padding: "3px 9px",
                     borderRadius: "4px",
                     cursor: "pointer",
-                    fontSize: "11px",
+                    fontSize: "var(--bd-font-size-system, 12px)",
                     display: "inline-flex",
                     alignItems: "center",
                     gap: "5px",
