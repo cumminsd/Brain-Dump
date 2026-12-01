@@ -111,4 +111,80 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     const titles = state.panes[state.activePaneId].tabs.map((t) => t.title);
     expect(titles).toEqual(["idea", "2026-12-01T12-50", "diagram", "2026-12-01", "Todos"]);
   });
+
+  it("reorders tabs within a pane while keeping pinned tabs to the left", () => {
+    let state = createInitialTabModelState();
+    const paneId = state.activePaneId;
+    state = openOrFocusTab(state, { uri: "a.md" });
+    state = openOrFocusTab(state, { uri: "b.md" });
+    state = openOrFocusTab(state, { uri: "c.md" });
+    state = tabReducer(state, { type: "PIN_TAB", paneId, tabId: state.panes[paneId].tabs[0].tabId });
+
+    // Attempt to move unpinned "c.md" (index 2) to index 0 (before pinned "a.md") -> pinned "a.md" stays first
+    const cId = state.panes[paneId].tabs[2].tabId;
+    state = tabReducer(state, { type: "REORDER_TAB", paneId, tabId: cId, targetIndex: 0 });
+    expect(state.panes[paneId].tabs.map((t) => t.title)).toEqual(["a", "c", "b"]);
+  });
+
+  it("moves tabs between panes, splits vertically/horizontally on drop, resizes splits, and closes empty panes", () => {
+    let state = createInitialTabModelState();
+    const mainPane = state.activePaneId;
+    state = openOrFocusTab(state, { uri: "one.md" });
+    state = openOrFocusTab(state, { uri: "two.md" });
+    state = openOrFocusTab(state, { uri: "three.md" });
+
+    // Split vertically ("bottom") with "three.md"
+    const threeId = state.panes[mainPane].tabs[2].tabId;
+    state = tabReducer(state, {
+      type: "SPLIT_AND_MOVE_TAB",
+      sourcePaneId: mainPane,
+      tabId: threeId,
+      targetPaneId: mainPane,
+      newPaneId: "pane-bottom",
+      zone: "bottom",
+    });
+
+    expect(state.layoutTree.type).toBe("split");
+    if (state.layoutTree.type === "split") {
+      expect(state.layoutTree.direction).toBe("vertical");
+      expect(state.layoutTree.ratio).toBe(0.5);
+      // Resize split via mouse
+      state = tabReducer(state, {
+        type: "RESIZE_SPLIT",
+        splitId: state.layoutTree.splitId,
+        ratio: 0.7,
+      });
+    }
+    expect(state.layoutTree.type === "split" && state.layoutTree.ratio).toBe(0.7);
+    expect(state.panes["pane-bottom"].tabs.map((t) => t.title)).toEqual(["three"]);
+    expect(state.panes[mainPane].tabs.map((t) => t.title)).toEqual(["one", "two"]);
+
+    // Closing the last tab in pane-bottom closes pane-bottom and collapses layoutTree back to mainPane
+    state = tabReducer(state, { type: "CLOSE_TAB", paneId: "pane-bottom", tabId: threeId });
+    expect(state.panes["pane-bottom"]).toBeUndefined();
+    expect(state.paneOrder).toEqual([mainPane]);
+    expect(state.layoutTree).toEqual({ type: "pane", paneId: mainPane });
+
+    // Split horizontally ("right") with "two.md", then move "two.md" back -> closes "pane-right"
+    const twoId = state.panes[mainPane].tabs[1].tabId;
+    state = tabReducer(state, {
+      type: "SPLIT_AND_MOVE_TAB",
+      sourcePaneId: mainPane,
+      tabId: twoId,
+      targetPaneId: mainPane,
+      newPaneId: "pane-right",
+      zone: "right",
+    });
+    expect(state.layoutTree.type === "split" && state.layoutTree.direction).toBe("horizontal");
+
+    state = tabReducer(state, {
+      type: "MOVE_TAB",
+      sourcePaneId: "pane-right",
+      tabId: twoId,
+      targetPaneId: mainPane,
+    });
+    expect(state.panes["pane-right"]).toBeUndefined();
+    expect(state.paneOrder).toEqual([mainPane]);
+    expect(state.panes[mainPane].tabs.map((t) => t.title)).toEqual(["one", "two"]);
+  });
 });

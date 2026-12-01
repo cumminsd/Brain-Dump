@@ -167,4 +167,121 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       expect(await screen.findByRole("alert", {}, { timeout: 2000 })).toHaveTextContent(/save.*disk full/i);
     });
   });
+
+  it("supports drag-and-drop tab reordering, vertical/horizontal splitting, mouse resizing, empty pane closing, and layout persistence", async () => {
+    globalThis.localStorage?.clear();
+    const statusBar = {
+      saveState: "saved" as const,
+      syncStatus: { state: "disabled" as const, label: "Local Only" },
+      openTodoCount: 0,
+      assetTrashSummary: "Assets: Clean",
+      formatStatus: { ok: true, message: "Format OK" },
+    };
+
+    const { unmount } = render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Test Mind"
+        mindPath="/minds/persist-test"
+        files={[
+          { path: "a.md", name: "a.md", isDir: false },
+          { path: "b.md", name: "b.md", isDir: false },
+          { path: "c.md", name: "c.md", isDir: false },
+        ]}
+        statusBar={statusBar}
+      />,
+    );
+
+    fireEvent.click(screen.getByText("a.md"));
+    fireEvent.click(screen.getByText("b.md"));
+    fireEvent.click(screen.getByText("c.md"));
+
+    // Drag c.md onto a.md tab to reorder
+    const tabC = screen.getByTestId("workspace-tab-c.md");
+    const tabA = screen.getByTestId("workspace-tab-a.md");
+    fireEvent.dragStart(tabC, { dataTransfer: { effectAllowed: "move", setData: vi.fn() } });
+    fireEvent.dragOver(tabA, { preventDefault: vi.fn() });
+    fireEvent.drop(tabA);
+    fireEvent.dragEnd(tabC);
+
+    const tabsBeforeSplit = screen.getAllByRole("tab").map((el) => el.getAttribute("data-testid"));
+    expect(tabsBeforeSplit).toEqual([
+      "workspace-tab-c.md",
+      "workspace-tab-a.md",
+      "workspace-tab-b.md",
+    ]);
+
+    // Drag b.md to the bottom edge of the pane content to split vertically
+    const contentArea = screen.getByTestId("pane-drop-target-pane-main");
+    vi.spyOn(contentArea, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 400,
+      right: 400,
+      bottom: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const fireDragAt = (el: Element, type: string, clientX: number, clientY: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "clientX", { value: clientX });
+      Object.defineProperty(ev, "clientY", { value: clientY });
+      fireEvent(el, ev);
+    };
+
+    const tabB = screen.getByTestId("workspace-tab-b.md");
+    fireEvent.dragStart(tabB, { dataTransfer: { effectAllowed: "move", setData: vi.fn() } });
+    fireDragAt(contentArea, "dragover", 200, 380);
+    expect(screen.getByTestId("pane-drop-overlay")).toHaveAttribute("data-drop-zone", "bottom");
+    fireDragAt(contentArea, "drop", 200, 380);
+    fireEvent.dragEnd(tabB);
+
+    // Split separator exists (horizontal separator for vertical split) and resizes via mouse
+    const splitSep = screen.getByRole("separator", { name: /Resize split/i });
+    expect(splitSep).toHaveAttribute("aria-orientation", "horizontal");
+    const splitContainer = splitSep.parentElement!;
+    vi.spyOn(splitContainer, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      width: 400,
+      height: 400,
+      right: 400,
+      bottom: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    fireEvent.mouseDown(splitSep, { clientX: 200, clientY: 200 });
+    fireEvent.mouseMove(window, { clientX: 200, clientY: 280 });
+    fireEvent.mouseUp(window);
+
+    expect(splitContainer.firstElementChild).toHaveStyle({ flex: "0.7 1 0%" });
+
+    // Unmount and remount -> persisted tabs, split pane, and 0.7 ratio restore!
+    unmount();
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Test Mind"
+        mindPath="/minds/persist-test"
+        files={[
+          { path: "a.md", name: "a.md", isDir: false },
+          { path: "b.md", name: "b.md", isDir: false },
+          { path: "c.md", name: "c.md", isDir: false },
+        ]}
+        statusBar={statusBar}
+      />,
+    );
+
+    const restoredSep = await screen.findByRole("separator", { name: /Resize split/i });
+    expect(restoredSep.parentElement!.firstElementChild).toHaveStyle({ flex: "0.7 1 0%" });
+    expect(screen.getByTestId("workspace-tab-b.md")).toBeInTheDocument();
+
+    // Close the only tab in the split pane -> closes the split pane automatically
+    fireEvent.click(screen.getByRole("button", { name: /^Close b$/i }));
+    expect(screen.queryByRole("separator", { name: /Resize split/i })).not.toBeInTheDocument();
+    globalThis.localStorage?.clear();
+  });
 });

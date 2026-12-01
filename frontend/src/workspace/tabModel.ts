@@ -31,7 +31,22 @@ export interface PaneTabState {
   tabs: WorkspaceTab[];
 }
 
+export type SplitDirection = "horizontal" | "vertical";
+export type DropZone = "left" | "right" | "top" | "bottom" | "center";
+
+export type SplitNode =
+  | { type: "pane"; paneId: string }
+  | {
+      type: "split";
+      splitId: string;
+      direction: SplitDirection;
+      ratio: number;
+      first: SplitNode;
+      second: SplitNode;
+    };
+
 export interface WorkspaceTabModelState {
+  layoutTree: SplitNode;
   paneOrder: string[];
   panes: Record<string, PaneTabState>;
   activePaneId: string;
@@ -64,9 +79,28 @@ export type TabModelAction =
       type: "SPLIT_PANE";
       sourcePaneId: string;
       newPaneId: string;
+      direction?: SplitDirection;
       initialUri?: string;
       initialTitle?: string;
     }
+  | { type: "REORDER_TAB"; paneId: string; tabId: string; targetIndex: number }
+  | {
+      type: "MOVE_TAB";
+      sourcePaneId: string;
+      tabId: string;
+      targetPaneId: string;
+      targetIndex?: number;
+    }
+  | {
+      type: "SPLIT_AND_MOVE_TAB";
+      sourcePaneId: string;
+      tabId: string;
+      targetPaneId: string;
+      newPaneId: string;
+      zone: Exclude<DropZone, "center">;
+    }
+  | { type: "RESIZE_SPLIT"; splitId: string; ratio: number }
+  | { type: "RESTORE_STATE"; state: WorkspaceTabModelState }
   | { type: "SET_ACTIVE_PANE"; paneId: string };
 
 const DEFAULT_PANE_ID = "pane-main";
@@ -150,9 +184,132 @@ function ensureSingleActiveTab(tabs: WorkspaceTab[], preferredTabId?: string): W
   }));
 }
 
+function collectPaneOrder(node: SplitNode): string[] {
+  if (node.type === "pane") {
+    return [node.paneId];
+  }
+  return [...collectPaneOrder(node.first), ...collectPaneOrder(node.second)];
+}
+
+function buildInitialSplitTree(paneIds: string[]): SplitNode {
+  if (paneIds.length === 0) {
+    return { type: "pane", paneId: DEFAULT_PANE_ID };
+  }
+  let tree: SplitNode = { type: "pane", paneId: paneIds[0] };
+  for (let i = 1; i < paneIds.length; i += 1) {
+    tree = {
+      type: "split",
+      splitId: `split-${paneIds[i]}`,
+      direction: "horizontal",
+      ratio: 0.5,
+      first: tree,
+      second: { type: "pane", paneId: paneIds[i] },
+    };
+  }
+  return tree;
+}
+
+function splitNodeAtPane(
+  node: SplitNode,
+  targetPaneId: string,
+  newPaneId: string,
+  zone: Exclude<DropZone, "center">,
+): SplitNode {
+  if (node.type === "pane") {
+    if (node.paneId !== targetPaneId) {
+      return node;
+    }
+    const direction: SplitDirection =
+      zone === "left" || zone === "right" ? "horizontal" : "vertical";
+    const newLeaf: SplitNode = { type: "pane", paneId: newPaneId };
+    const placeFirst = zone === "left" || zone === "top";
+    return {
+      type: "split",
+      splitId: `split-${newPaneId}`,
+      direction,
+      ratio: 0.5,
+      first: placeFirst ? newLeaf : node,
+      second: placeFirst ? node : newLeaf,
+    };
+  }
+  return {
+    ...node,
+    first: splitNodeAtPane(node.first, targetPaneId, newPaneId, zone),
+    second: splitNodeAtPane(node.second, targetPaneId, newPaneId, zone),
+  };
+}
+
+function removePaneFromTree(node: SplitNode, paneId: string): SplitNode | null {
+  if (node.type === "pane") {
+    return node.paneId === paneId ? null : node;
+  }
+  const nextFirst = removePaneFromTree(node.first, paneId);
+  const nextSecond = removePaneFromTree(node.second, paneId);
+  if (!nextFirst) return nextSecond;
+  if (!nextSecond) return nextFirst;
+  return { ...node, first: nextFirst, second: nextSecond };
+}
+
+function clampSplitRatio(ratio: number): number {
+  if (!Number.isFinite(ratio)) return 0.5;
+  return Math.min(0.85, Math.max(0.15, ratio));
+}
+
+function resizeSplitInTree(node: SplitNode, splitId: string, ratio: number): SplitNode {
+  if (node.type === "pane") {
+    return node;
+  }
+  if (node.splitId === splitId) {
+    return { ...node, ratio: clampSplitRatio(ratio) };
+  }
+  return {
+    ...node,
+    first: resizeSplitInTree(node.first, splitId, ratio),
+    second: resizeSplitInTree(node.second, splitId, ratio),
+  };
+}
+
+function collapsePaneIfEmpty(
+  state: WorkspaceTabModelState,
+  paneId: string,
+): WorkspaceTabModelState {
+  const pane = state.panes[paneId];
+  if (!pane || pane.tabs.length > 0 || state.paneOrder.length <= 1) {
+    return state;
+  }
+  const nextTree = removePaneFromTree(state.layoutTree, paneId);
+  if (!nextTree) {
+    return state;
+  }
+  const nextPanes = { ...state.panes };
+  delete nextPanes[paneId];
+  const nextOrder = collectPaneOrder(nextTree);
+  const nextActive = state.activePaneId === paneId ? nextOrder[0] : state.activePaneId;
+  return {
+    layoutTree: nextTree,
+    paneOrder: nextOrder,
+    panes: nextPanes,
+    activePaneId: nextActive,
+  };
+}
+
+export function isValidWorkspaceTabModelState(raw: unknown): raw is WorkspaceTabModelState {
+  if (!raw || typeof raw !== "object") return false;
+  const candidate = raw as Partial<WorkspaceTabModelState>;
+  if (!candidate.layoutTree || !candidate.panes || !Array.isArray(candidate.paneOrder)) {
+    return false;
+  }
+  if (candidate.paneOrder.length === 0 || !candidate.activePaneId) {
+    return false;
+  }
+  const leaves = collectPaneOrder(candidate.layoutTree);
+  return leaves.length > 0 && leaves.every((id) => Boolean(candidate.panes?.[id]));
+}
+
 export function createInitialTabModelState(initialPanes?: PaneTabState[]): WorkspaceTabModelState {
   if (!initialPanes || initialPanes.length === 0) {
     return {
+      layoutTree: { type: "pane", paneId: DEFAULT_PANE_ID },
       paneOrder: [DEFAULT_PANE_ID],
       panes: {
         [DEFAULT_PANE_ID]: { paneId: DEFAULT_PANE_ID, tabs: [] },
@@ -170,6 +327,7 @@ export function createInitialTabModelState(initialPanes?: PaneTabState[]): Works
     };
   }
   return {
+    layoutTree: buildInitialSplitTree(paneOrder),
     paneOrder,
     panes,
     activePaneId: paneOrder[0],
@@ -361,16 +519,19 @@ export function closeTab(
     nextTabs = ensureSingleActiveTab(remaining, remaining[neighborIdx].tabId);
   }
 
-  return {
-    ...state,
-    panes: {
-      ...state.panes,
-      [paneId]: {
-        ...pane,
-        tabs: nextTabs,
+  return collapsePaneIfEmpty(
+    {
+      ...state,
+      panes: {
+        ...state.panes,
+        [paneId]: {
+          ...pane,
+          tabs: nextTabs,
+        },
       },
     },
-  };
+    paneId,
+  );
 }
 
 export function closeAllUnpinnedTabs(
@@ -391,16 +552,19 @@ export function closeAllUnpinnedTabs(
         )
       : [];
 
-  return {
-    ...state,
-    panes: {
-      ...state.panes,
-      [paneId]: {
-        ...pane,
-        tabs: nextTabs,
+  return collapsePaneIfEmpty(
+    {
+      ...state,
+      panes: {
+        ...state.panes,
+        [paneId]: {
+          ...pane,
+          tabs: nextTabs,
+        },
       },
     },
-  };
+    paneId,
+  );
 }
 
 export function updateTabViewport(
@@ -513,15 +677,17 @@ export function splitPane(
   newPaneId: string,
   initialUri?: string,
   initialTitle?: string,
+  direction: SplitDirection = "horizontal",
 ): WorkspaceTabModelState {
   if (!state.panes[sourcePaneId] || state.panes[newPaneId]) {
     return state;
   }
-  const srcIndex = state.paneOrder.indexOf(sourcePaneId);
-  const nextOrder = [...state.paneOrder];
-  nextOrder.splice(srcIndex + 1, 0, newPaneId);
+  const zone: Exclude<DropZone, "center"> = direction === "vertical" ? "bottom" : "right";
+  const nextTree = splitNodeAtPane(state.layoutTree, sourcePaneId, newPaneId, zone);
+  const nextOrder = collectPaneOrder(nextTree);
 
   const nextState: WorkspaceTabModelState = {
+    layoutTree: nextTree,
     paneOrder: nextOrder,
     panes: {
       ...state.panes,
@@ -538,6 +704,141 @@ export function splitPane(
     });
   }
   return nextState;
+}
+
+export function reorderTab(
+  state: WorkspaceTabModelState,
+  paneId: string,
+  tabId: string,
+  targetIndex: number,
+): WorkspaceTabModelState {
+  const pane = state.panes[paneId];
+  if (!pane) return state;
+  const fromIdx = pane.tabs.findIndex((t) => t.tabId === tabId);
+  if (fromIdx < 0) return state;
+  const clampedTarget = Math.max(0, Math.min(pane.tabs.length - 1, targetIndex));
+  if (fromIdx === clampedTarget) return state;
+
+  const copy = [...pane.tabs];
+  const [moved] = copy.splice(fromIdx, 1);
+  copy.splice(clampedTarget, 0, moved);
+  return {
+    ...state,
+    panes: {
+      ...state.panes,
+      [paneId]: {
+        ...pane,
+        tabs: orderTabsPinnedFirst(copy),
+      },
+    },
+  };
+}
+
+export function moveTab(
+  state: WorkspaceTabModelState,
+  sourcePaneId: string,
+  tabId: string,
+  targetPaneId: string,
+  targetIndex?: number,
+): WorkspaceTabModelState {
+  if (sourcePaneId === targetPaneId) {
+    return targetIndex !== undefined ? reorderTab(state, sourcePaneId, tabId, targetIndex) : state;
+  }
+  const sourcePane = state.panes[sourcePaneId];
+  const targetPane = state.panes[targetPaneId];
+  if (!sourcePane || !targetPane) return state;
+  const idx = sourcePane.tabs.findIndex((t) => t.tabId === tabId);
+  if (idx < 0) return state;
+
+  const movingTab = sourcePane.tabs[idx];
+  const remainingSource = sourcePane.tabs.filter((t) => t.tabId !== tabId);
+  const nextSourceTabs =
+    remainingSource.length > 0 && movingTab.isActive
+      ? ensureSingleActiveTab(remainingSource, remainingSource[Math.min(idx, remainingSource.length - 1)].tabId)
+      : remainingSource;
+
+  const existingInTarget = targetPane.tabs.find((t) => t.uri === movingTab.uri);
+  let nextTargetTabs: WorkspaceTab[];
+  if (existingInTarget) {
+    nextTargetTabs = ensureSingleActiveTab(
+      orderTabsPinnedFirst(
+        targetPane.tabs.map((t) =>
+          t.tabId === existingInTarget.tabId ? { ...t, pinned: t.pinned || movingTab.pinned } : t,
+        ),
+      ),
+      existingInTarget.tabId,
+    );
+  } else {
+    const inserted = [...targetPane.tabs];
+    const insertAt =
+      targetIndex !== undefined ? Math.max(0, Math.min(inserted.length, targetIndex)) : inserted.length;
+    inserted.splice(insertAt, 0, { ...movingTab, isActive: true });
+    nextTargetTabs = ensureSingleActiveTab(orderTabsPinnedFirst(inserted), movingTab.tabId);
+  }
+
+  return collapsePaneIfEmpty(
+    {
+      ...state,
+      activePaneId: targetPaneId,
+      panes: {
+        ...state.panes,
+        [sourcePaneId]: { ...sourcePane, tabs: nextSourceTabs },
+        [targetPaneId]: { ...targetPane, tabs: nextTargetTabs },
+      },
+    },
+    sourcePaneId,
+  );
+}
+
+export function splitAndMoveTab(
+  state: WorkspaceTabModelState,
+  sourcePaneId: string,
+  tabId: string,
+  targetPaneId: string,
+  newPaneId: string,
+  zone: Exclude<DropZone, "center">,
+): WorkspaceTabModelState {
+  const sourcePane = state.panes[sourcePaneId];
+  const targetPane = state.panes[targetPaneId];
+  if (!sourcePane || !targetPane || state.panes[newPaneId]) return state;
+  if (sourcePaneId === targetPaneId && sourcePane.tabs.length <= 1) {
+    return state;
+  }
+  const idx = sourcePane.tabs.findIndex((t) => t.tabId === tabId);
+  if (idx < 0) return state;
+
+  const movingTab = sourcePane.tabs[idx];
+  const remainingSource = sourcePane.tabs.filter((t) => t.tabId !== tabId);
+  const nextSourceTabs =
+    remainingSource.length > 0 && movingTab.isActive
+      ? ensureSingleActiveTab(remainingSource, remainingSource[Math.min(idx, remainingSource.length - 1)].tabId)
+      : remainingSource;
+
+  const nextTree = splitNodeAtPane(state.layoutTree, targetPaneId, newPaneId, zone);
+  const nextOrder = collectPaneOrder(nextTree);
+
+  return collapsePaneIfEmpty(
+    {
+      layoutTree: nextTree,
+      paneOrder: nextOrder,
+      activePaneId: newPaneId,
+      panes: {
+        ...state.panes,
+        [sourcePaneId]: { ...sourcePane, tabs: nextSourceTabs },
+        [newPaneId]: { paneId: newPaneId, tabs: [{ ...movingTab, isActive: true }] },
+      },
+    },
+    sourcePaneId,
+  );
+}
+
+export function resizeSplit(
+  state: WorkspaceTabModelState,
+  splitId: string,
+  ratio: number,
+): WorkspaceTabModelState {
+  const nextTree = resizeSplitInTree(state.layoutTree, splitId, ratio);
+  return nextTree === state.layoutTree ? state : { ...state, layoutTree: nextTree };
 }
 
 export function extractPaneForUndock(
@@ -562,18 +863,20 @@ export function extractPaneForUndock(
     };
   }
 
-  const nextOrder = state.paneOrder.filter((id) => id !== paneId);
-  const nextPanes = { ...state.panes };
-  delete nextPanes[paneId];
-  const nextActive = state.activePaneId === paneId ? nextOrder[0] : state.activePaneId;
+  const collapsed = collapsePaneIfEmpty(
+    {
+      ...state,
+      panes: {
+        ...state.panes,
+        [paneId]: { ...pane, tabs: [] },
+      },
+    },
+    paneId,
+  );
 
   return {
     extractedTabs,
-    nextState: {
-      paneOrder: nextOrder,
-      panes: nextPanes,
-      activePaneId: nextActive,
-    },
+    nextState: collapsed,
   };
 }
 
@@ -656,7 +959,31 @@ export function tabReducer(
         action.newPaneId,
         action.initialUri,
         action.initialTitle,
+        action.direction,
       );
+    case "REORDER_TAB":
+      return reorderTab(state, action.paneId, action.tabId, action.targetIndex);
+    case "MOVE_TAB":
+      return moveTab(
+        state,
+        action.sourcePaneId,
+        action.tabId,
+        action.targetPaneId,
+        action.targetIndex,
+      );
+    case "SPLIT_AND_MOVE_TAB":
+      return splitAndMoveTab(
+        state,
+        action.sourcePaneId,
+        action.tabId,
+        action.targetPaneId,
+        action.newPaneId,
+        action.zone,
+      );
+    case "RESIZE_SPLIT":
+      return resizeSplit(state, action.splitId, action.ratio);
+    case "RESTORE_STATE":
+      return isValidWorkspaceTabModelState(action.state) ? action.state : state;
     case "SET_ACTIVE_PANE":
       return state.panes[action.paneId] ? { ...state, activePaneId: action.paneId } : state;
   }

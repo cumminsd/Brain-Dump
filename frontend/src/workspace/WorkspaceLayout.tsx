@@ -5,9 +5,13 @@ import "dockview/dist/styles/dockview.css";
 import {
   createInitialTabModelState,
   extractPaneForUndock,
+  isValidWorkspaceTabModelState,
   tabReducer,
+  type DropZone,
   type PaneTabState,
+  type SplitNode,
   type WorkspaceTab,
+  type WorkspaceTabModelState,
 } from "./tabModel";
 import {
   DEFAULT_DRAWER_WIDTH,
@@ -96,6 +100,42 @@ function buildInitialToolPanel(partial?: Partial<LeftToolPanelState>): LeftToolP
   };
 }
 
+function computeDropZone(rect: DOMRect, clientX: number, clientY: number): DropZone {
+  if (rect.width <= 0 || rect.height <= 0) return "center";
+  const relX = (clientX - rect.left) / rect.width;
+  const relY = (clientY - rect.top) / rect.height;
+  if (relX < 0.25) return "left";
+  if (relX > 0.75) return "right";
+  if (relY < 0.25) return "top";
+  if (relY > 0.75) return "bottom";
+  return "center";
+}
+
+function getLayoutStorageKey(windowId: string, mindPath: string): string {
+  return `braindump.workspaceLayout.${windowId}.${mindPath || "default"}`;
+}
+
+function loadSavedWorkspaceTabState(
+  windowId: string,
+  mindPath: string,
+  initialPanes?: PaneTabState[],
+): WorkspaceTabModelState {
+  if (!initialPanes) {
+    try {
+      const raw = globalThis.localStorage?.getItem(getLayoutStorageKey(windowId, mindPath));
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (isValidWorkspaceTabModelState(parsed)) {
+          return parsed;
+        }
+      }
+    } catch {
+      // ignore corrupted or unavailable localStorage
+    }
+  }
+  return createInitialTabModelState(initialPanes);
+}
+
 export function WorkspaceLayout({
   windowId = "main",
   isDetachedWindow = false,
@@ -127,10 +167,8 @@ export function WorkspaceLayout({
   onOpenTabsChange,
   renderTabContent,
 }: WorkspaceLayoutProps) {
-  const [tabState, dispatch] = useReducer(
-    tabReducer,
-    initialPanes,
-    createInitialTabModelState,
+  const [tabState, dispatch] = useReducer(tabReducer, undefined, () =>
+    loadSavedWorkspaceTabState(windowId, mindPath, initialPanes),
   );
   const [toolPanel, setToolPanel] = useState<LeftToolPanelState>(() =>
     buildInitialToolPanel(initialToolPanel),
@@ -139,6 +177,8 @@ export function WorkspaceLayout({
   const [operationError, setOperationError] = useState<string | null>(null);
   const [creatingNote, setCreatingNote] = useState(false);
   const [newNotePath, setNewNotePath] = useState("");
+  const draggedTabRef = useRef<{ paneId: string; tabId: string } | null>(null);
+  const [dropPreview, setDropPreview] = useState<{ paneId: string; zone: DropZone } | null>(null);
   const reportFailure = (action: string, err: unknown) => {
     setOperationError(`Could not ${action}: ${err instanceof Error ? err.message : String(err)}`);
   };
@@ -266,6 +306,19 @@ export function WorkspaceLayout({
     });
   }, [gateway]);
 
+  // Persist open tabs, panes, split tree, and ratios to localStorage whenever tabState changes.
+  useEffect(() => {
+    if (initialPanes) return;
+    try {
+      globalThis.localStorage?.setItem(
+        getLayoutStorageKey(windowId, mindPath),
+        JSON.stringify(tabState),
+      );
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }, [initialPanes, mindPath, tabState, windowId]);
+
   // Debounced (300ms) session persistence whenever tabs or tool panel state changes.
   useEffect(() => {
     const saveFn = gateway?.saveWorkspaceSession;
@@ -334,6 +387,469 @@ export function WorkspaceLayout({
       initialUri: activeTab?.uri,
       initialTitle: activeTab?.title,
     });
+  };
+
+  const startSplitResize = (
+    splitId: string,
+    direction: "horizontal" | "vertical",
+    containerEl: HTMLElement | null,
+  ) => {
+    if (!containerEl) return;
+    const onMouseMove = (ev: MouseEvent) => {
+      const rect = containerEl.getBoundingClientRect();
+      const rawRatio =
+        direction === "horizontal"
+          ? (ev.clientX - rect.left) / rect.width
+          : (ev.clientY - rect.top) / rect.height;
+      dispatch({ type: "RESIZE_SPLIT", splitId, ratio: rawRatio });
+    };
+    const onMouseUp = () => {
+      window.removeEventListener("mousemove", onMouseMove);
+      window.removeEventListener("mouseup", onMouseUp);
+    };
+    window.addEventListener("mousemove", onMouseMove);
+    window.addEventListener("mouseup", onMouseUp);
+  };
+
+  const renderPane = (paneId: string) => {
+    const pane = tabState.panes[paneId];
+    if (!pane) {
+      return null;
+    }
+    const paneActiveTab = pane.tabs.find((t) => t.isActive) ?? null;
+    const activeDrop = dropPreview?.paneId === paneId ? dropPreview.zone : null;
+
+    return (
+      <section
+        key={paneId}
+        data-testid={`workspace-pane-${paneId}`}
+        aria-label={`Pane ${paneId}`}
+        onClick={() => dispatch({ type: "SET_ACTIVE_PANE", paneId })}
+        style={{
+          flex: 1,
+          display: "flex",
+          flexDirection: "column",
+          borderRight: "1px solid #282c34",
+          minWidth: 0,
+          minHeight: 0,
+        }}
+      >
+        <div
+          role="tablist"
+          aria-label={`Tabs in ${paneId}`}
+          onDragOver={(ev) => {
+            if (draggedTabRef.current) {
+              ev.preventDefault();
+            }
+          }}
+          onDrop={(ev) => {
+            ev.preventDefault();
+            const dragged = draggedTabRef.current;
+            if (!dragged) return;
+            dispatch({
+              type: "MOVE_TAB",
+              sourcePaneId: dragged.paneId,
+              tabId: dragged.tabId,
+              targetPaneId: paneId,
+            });
+            draggedTabRef.current = null;
+            setDropPreview(null);
+          }}
+          style={{
+            background: "#14161a",
+            display: "flex",
+            alignItems: "center",
+            borderBottom: "1px solid #282c34",
+            fontSize: "12px",
+            overflowX: "auto",
+          }}
+        >
+          {pane.tabs.map((tab, tabIdx) => (
+            <div
+              key={tab.tabId}
+              role="tab"
+              aria-selected={tab.isActive}
+              data-testid={`workspace-tab-${tab.uri}`}
+              draggable={true}
+              onDragStart={(ev) => {
+                draggedTabRef.current = { paneId, tabId: tab.tabId };
+                if (ev.dataTransfer) {
+                  ev.dataTransfer.effectAllowed = "move";
+                  ev.dataTransfer.setData("text/plain", tab.tabId);
+                }
+              }}
+              onDragEnd={() => {
+                draggedTabRef.current = null;
+                setDropPreview(null);
+              }}
+              onDragOver={(ev) => {
+                if (draggedTabRef.current) {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                }
+              }}
+              onDrop={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                const dragged = draggedTabRef.current;
+                if (!dragged) return;
+                if (dragged.paneId === paneId) {
+                  dispatch({
+                    type: "REORDER_TAB",
+                    paneId,
+                    tabId: dragged.tabId,
+                    targetIndex: tabIdx,
+                  });
+                } else {
+                  dispatch({
+                    type: "MOVE_TAB",
+                    sourcePaneId: dragged.paneId,
+                    tabId: dragged.tabId,
+                    targetPaneId: paneId,
+                    targetIndex: tabIdx,
+                  });
+                }
+                draggedTabRef.current = null;
+                setDropPreview(null);
+              }}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "6px",
+                padding: "6px 10px",
+                background: tab.isActive ? "#181a1f" : "#14161a",
+                color: tab.isActive ? "#ffffff" : "#9da5b4",
+                borderTop: tab.isActive ? "2px solid #61afef" : "2px solid transparent",
+                borderRight: "1px solid #282c34",
+                cursor: "grab",
+              }}
+            >
+              <button
+                type="button"
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  dispatch({ type: "ACTIVATE_TAB", paneId, tabId: tab.tabId });
+                }}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "inherit",
+                  cursor: "pointer",
+                  fontSize: "12px",
+                }}
+              >
+                {tab.title}
+              </button>
+
+              <button
+                type="button"
+                aria-label={tab.pinned ? `Unpin ${tab.title}` : `Pin ${tab.title}`}
+                title={tab.pinned ? `Unpin ${tab.title}` : `Pin ${tab.title}`}
+                onClick={(ev) => {
+                  ev.stopPropagation();
+                  dispatch({
+                    type: tab.pinned ? "UNPIN_TAB" : "PIN_TAB",
+                    paneId,
+                    tabId: tab.tabId,
+                  });
+                }}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: tab.pinned ? "#e5c07b" : "#5c6370",
+                  cursor: "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  padding: "2px",
+                }}
+              >
+                <ThemeIcon name="pin" size={12} />
+              </button>
+
+              {!tab.pinned && (
+                <button
+                  type="button"
+                  aria-label={`Close ${tab.title}`}
+                  title={`Close ${tab.title}`}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    dispatch({ type: "CLOSE_TAB", paneId, tabId: tab.tabId });
+                  }}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    color: "#7f848e",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    padding: "2px",
+                  }}
+                >
+                  <ThemeIcon name="close" size={12} />
+                </button>
+              )}
+            </div>
+          ))}
+
+          <div
+            style={{
+              marginLeft: "auto",
+              display: "flex",
+              alignItems: "center",
+              gap: "4px",
+              padding: "0 6px",
+            }}
+          >
+            <button
+              type="button"
+              aria-label={`Split Pane ${paneId}`}
+              title="Split Pane Right"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                handleSplitPane(paneId);
+              }}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "#9da5b4",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+              }}
+            >
+              <ThemeIcon name="splitPane" size={13} />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Close Unpinned Tabs"
+              title="Close Unpinned Tabs"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                dispatch({ type: "CLOSE_ALL_UNPINNED", paneId });
+              }}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "#9da5b4",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+              }}
+            >
+              <ThemeIcon name="closeUnpinned" size={13} />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Toggle Backlinks Drawer"
+              title="Toggle Note-to-Note Backlinks"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setToolPanel((prev) => ({
+                  ...prev,
+                  backlinksDrawerOpen: !prev.backlinksDrawerOpen,
+                }));
+              }}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: toolPanel.backlinksDrawerOpen ? "#61afef" : "#9da5b4",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+              }}
+            >
+              <ThemeIcon name="link" size={13} />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Toggle History Drawer"
+              title="Toggle 30-Day File History"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                setToolPanel((prev) => ({
+                  ...prev,
+                  historyDrawerOpen: !prev.historyDrawerOpen,
+                }));
+              }}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: toolPanel.historyDrawerOpen ? "#e5c07b" : "#9da5b4",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+              }}
+            >
+              <ThemeIcon name="history" size={13} />
+            </button>
+
+            <button
+              type="button"
+              aria-label="Undock to New Window"
+              title="Undock to New Window"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                void handleUndockPane(paneId);
+              }}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "#9da5b4",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+              }}
+            >
+              <ThemeIcon name="undock" size={13} />
+            </button>
+          </div>
+        </div>
+
+        <div
+          data-testid={`pane-drop-target-${paneId}`}
+          onDragOver={(ev) => {
+            if (!draggedTabRef.current) return;
+            ev.preventDefault();
+            const zone = computeDropZone(ev.currentTarget.getBoundingClientRect(), ev.clientX, ev.clientY);
+            setDropPreview((prev) =>
+              prev?.paneId === paneId && prev.zone === zone ? prev : { paneId, zone },
+            );
+          }}
+          onDragLeave={(ev) => {
+            if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
+              setDropPreview((prev) => (prev?.paneId === paneId ? null : prev));
+            }
+          }}
+          onDrop={(ev) => {
+            ev.preventDefault();
+            const dragged = draggedTabRef.current;
+            if (!dragged) return;
+            const zone = computeDropZone(ev.currentTarget.getBoundingClientRect(), ev.clientX, ev.clientY);
+            if (zone === "center") {
+              dispatch({
+                type: "MOVE_TAB",
+                sourcePaneId: dragged.paneId,
+                tabId: dragged.tabId,
+                targetPaneId: paneId,
+              });
+            } else {
+              const nextSplitId = `pane-split-${splitCounter}`;
+              setSplitCounter((c) => c + 1);
+              dispatch({
+                type: "SPLIT_AND_MOVE_TAB",
+                sourcePaneId: dragged.paneId,
+                tabId: dragged.tabId,
+                targetPaneId: paneId,
+                newPaneId: nextSplitId,
+                zone,
+              });
+            }
+            draggedTabRef.current = null;
+            setDropPreview(null);
+          }}
+          style={{ flex: 1, padding: "16px", overflowY: "auto", position: "relative", minHeight: 0 }}
+        >
+          {activeDrop && (
+            <div
+              data-testid="pane-drop-overlay"
+              data-drop-zone={activeDrop}
+              style={{
+                position: "absolute",
+                pointerEvents: "none",
+                background: "rgba(97, 175, 239, 0.22)",
+                border: "2px dashed #61afef",
+                zIndex: 20,
+                top: activeDrop === "bottom" ? "50%" : 0,
+                bottom: activeDrop === "top" ? "50%" : 0,
+                left: activeDrop === "right" ? "50%" : 0,
+                right: activeDrop === "left" ? "50%" : 0,
+              }}
+            />
+          )}
+          {paneActiveTab ? (
+            renderTabContent ? (
+              renderTabContent(paneActiveTab, {
+                openUri: (uri, title) =>
+                  dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } }),
+              })
+            ) : (
+              <div data-testid={`active-editor-${paneActiveTab.uri}`}>
+                <h2 style={{ fontSize: "16px", color: "#e5c07b", marginBottom: "6px" }}>
+                  {paneActiveTab.title}
+                </h2>
+                <div style={{ fontSize: "12px", color: "#9da5b4" }}>
+                  URI: {paneActiveTab.uri} • Ln {paneActiveTab.cursor.line}, Col{" "}
+                  {paneActiveTab.cursor.column}
+                </div>
+              </div>
+            )
+          ) : (
+            <div style={{ color: "#5c6370", fontSize: "13px" }}>
+              Select a Note, Event, or Daily Note to open a tab.
+            </div>
+          )}
+        </div>
+      </section>
+    );
+  };
+
+  const renderSplitTree = (node: SplitNode): ReactNode => {
+    if (node.type === "pane") {
+      return renderPane(node.paneId);
+    }
+    const isHorizontal = node.direction === "horizontal";
+    return (
+      <div
+        key={node.splitId}
+        style={{
+          display: "flex",
+          flexDirection: isHorizontal ? "row" : "column",
+          flex: 1,
+          minWidth: 0,
+          minHeight: 0,
+        }}
+      >
+        <div
+          style={{
+            flex: `${node.ratio} 1 0%`,
+            display: "flex",
+            minWidth: 0,
+            minHeight: 0,
+          }}
+        >
+          {renderSplitTree(node.first)}
+        </div>
+        <div
+          role="separator"
+          aria-orientation={isHorizontal ? "vertical" : "horizontal"}
+          aria-label={`Resize split ${node.splitId}`}
+          onMouseDown={(ev) => {
+            ev.preventDefault();
+            startSplitResize(node.splitId, node.direction, ev.currentTarget.parentElement);
+          }}
+          style={{
+            width: isHorizontal ? "5px" : "100%",
+            height: isHorizontal ? "100%" : "5px",
+            background: "#282c34",
+            cursor: isHorizontal ? "col-resize" : "row-resize",
+            flexShrink: 0,
+          }}
+        />
+        <div
+          style={{
+            flex: `${1 - node.ratio} 1 0%`,
+            display: "flex",
+            minWidth: 0,
+            minHeight: 0,
+          }}
+        >
+          {renderSplitTree(node.second)}
+        </div>
+      </div>
+    );
   };
 
   return (
@@ -540,269 +1056,7 @@ export function WorkspaceLayout({
             </div>
           )}
           <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
-            {tabState.paneOrder.map((paneId) => {
-              const pane = tabState.panes[paneId];
-              if (!pane) {
-                return null;
-              }
-              const paneActiveTab = pane.tabs.find((t) => t.isActive) ?? null;
-
-              return (
-                <section
-                  key={paneId}
-                  data-testid={`workspace-pane-${paneId}`}
-                  aria-label={`Pane ${paneId}`}
-                  onClick={() => dispatch({ type: "SET_ACTIVE_PANE", paneId })}
-                  style={{
-                    flex: 1,
-                    display: "flex",
-                    flexDirection: "column",
-                    borderRight: "1px solid #282c34",
-                    minWidth: 0,
-                  }}
-                >
-                  <div
-                    role="tablist"
-                    aria-label={`Tabs in ${paneId}`}
-                    style={{
-                      background: "#14161a",
-                      display: "flex",
-                      alignItems: "center",
-                      borderBottom: "1px solid #282c34",
-                      fontSize: "12px",
-                      overflowX: "auto",
-                    }}
-                  >
-                    {pane.tabs.map((tab) => (
-                      <div
-                        key={tab.tabId}
-                        role="tab"
-                        aria-selected={tab.isActive}
-                        data-testid={`workspace-tab-${tab.uri}`}
-                        style={{
-                          display: "flex",
-                          alignItems: "center",
-                          gap: "6px",
-                          padding: "6px 10px",
-                          background: tab.isActive ? "#181a1f" : "#14161a",
-                          color: tab.isActive ? "#ffffff" : "#9da5b4",
-                          borderTop: tab.isActive
-                            ? "2px solid #61afef"
-                            : "2px solid transparent",
-                          borderRight: "1px solid #282c34",
-                        }}
-                      >
-                        <button
-                          type="button"
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            dispatch({ type: "ACTIVATE_TAB", paneId, tabId: tab.tabId });
-                          }}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: "inherit",
-                            cursor: "pointer",
-                            fontSize: "12px",
-                          }}
-                        >
-                          {tab.title}
-                        </button>
-
-                        <button
-                          type="button"
-                          aria-label={tab.pinned ? `Unpin ${tab.title}` : `Pin ${tab.title}`}
-                          title={tab.pinned ? `Unpin ${tab.title}` : `Pin ${tab.title}`}
-                          onClick={(ev) => {
-                            ev.stopPropagation();
-                            dispatch({
-                              type: tab.pinned ? "UNPIN_TAB" : "PIN_TAB",
-                              paneId,
-                              tabId: tab.tabId,
-                            });
-                          }}
-                          style={{
-                            background: "transparent",
-                            border: "none",
-                            color: tab.pinned ? "#e5c07b" : "#5c6370",
-                            cursor: "pointer",
-                            display: "inline-flex",
-                            alignItems: "center",
-                            padding: "2px",
-                          }}
-                        >
-                          <ThemeIcon name="pin" size={12} />
-                        </button>
-
-                        {!tab.pinned && (
-                          <button
-                            type="button"
-                            aria-label={`Close ${tab.title}`}
-                            title={`Close ${tab.title}`}
-                            onClick={(ev) => {
-                              ev.stopPropagation();
-                              dispatch({ type: "CLOSE_TAB", paneId, tabId: tab.tabId });
-                            }}
-                            style={{
-                              background: "transparent",
-                              border: "none",
-                              color: "#7f848e",
-                              cursor: "pointer",
-                              display: "inline-flex",
-                              alignItems: "center",
-                              padding: "2px",
-                            }}
-                          >
-                            <ThemeIcon name="close" size={12} />
-                          </button>
-                        )}
-                      </div>
-                    ))}
-
-                    <div
-                      style={{
-                        marginLeft: "auto",
-                        display: "flex",
-                        alignItems: "center",
-                        gap: "4px",
-                        padding: "0 6px",
-                      }}
-                    >
-                      <button
-                        type="button"
-                        aria-label={`Split Pane ${paneId}`}
-                        title="Split Pane Right"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          handleSplitPane(paneId);
-                        }}
-                        style={{
-                          background: "transparent",
-                          border: "none",
-                          color: "#9da5b4",
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                        }}
-                      >
-                        <ThemeIcon name="splitPane" size={13} />
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-label="Close Unpinned Tabs"
-                        title="Close Unpinned Tabs"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          dispatch({ type: "CLOSE_ALL_UNPINNED", paneId });
-                        }}
-                        style={{
-                          background: "transparent",
-                          border: "none",
-                          color: "#9da5b4",
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                        }}
-                      >
-                        <ThemeIcon name="closeUnpinned" size={13} />
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-label="Toggle Backlinks Drawer"
-                        title="Toggle Note-to-Note Backlinks"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          setToolPanel((prev) => ({
-                            ...prev,
-                            backlinksDrawerOpen: !prev.backlinksDrawerOpen,
-                          }));
-                        }}
-                        style={{
-                          background: "transparent",
-                          border: "none",
-                          color: toolPanel.backlinksDrawerOpen ? "#61afef" : "#9da5b4",
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                        }}
-                      >
-                        <ThemeIcon name="link" size={13} />
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-label="Toggle History Drawer"
-                        title="Toggle 30-Day File History"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          setToolPanel((prev) => ({
-                            ...prev,
-                            historyDrawerOpen: !prev.historyDrawerOpen,
-                          }));
-                        }}
-                        style={{
-                          background: "transparent",
-                          border: "none",
-                          color: toolPanel.historyDrawerOpen ? "#e5c07b" : "#9da5b4",
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                        }}
-                      >
-                        <ThemeIcon name="history" size={13} />
-                      </button>
-
-                      <button
-                        type="button"
-                        aria-label="Undock to New Window"
-                        title="Undock to New Window"
-                        onClick={(ev) => {
-                          ev.stopPropagation();
-                          void handleUndockPane(paneId);
-                        }}
-                        style={{
-                          background: "transparent",
-                          border: "none",
-                          color: "#9da5b4",
-                          cursor: "pointer",
-                          display: "inline-flex",
-                          alignItems: "center",
-                        }}
-                      >
-                        <ThemeIcon name="undock" size={13} />
-                      </button>
-                    </div>
-                  </div>
-
-                  <div style={{ flex: 1, padding: "16px", overflowY: "auto" }}>
-                    {paneActiveTab ? (
-                      renderTabContent ? (
-                        renderTabContent(paneActiveTab, {
-                          openUri: (uri, title) =>
-                            dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } }),
-                        })
-                      ) : (
-                        <div data-testid={`active-editor-${paneActiveTab.uri}`}>
-                          <h2 style={{ fontSize: "16px", color: "#e5c07b", marginBottom: "6px" }}>
-                            {paneActiveTab.title}
-                          </h2>
-                          <div style={{ fontSize: "12px", color: "#9da5b4" }}>
-                            URI: {paneActiveTab.uri} • Ln {paneActiveTab.cursor.line}, Col{" "}
-                            {paneActiveTab.cursor.column}
-                          </div>
-                        </div>
-                      )
-                    ) : (
-                      <div style={{ color: "#5c6370", fontSize: "13px" }}>
-                        Select a Note, Event, or Daily Note to open a tab.
-                      </div>
-                    )}
-                  </div>
-                </section>
-              );
-            })}
+            {renderSplitTree(tabState.layoutTree)}
           </div>
 
           <div
