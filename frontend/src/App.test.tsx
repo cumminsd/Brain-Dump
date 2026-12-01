@@ -230,15 +230,13 @@ describe("Brain Dump Workspace Shell", () => {
 
     expect(fakeWorkspace.createNote).toHaveBeenCalledWith("notes/idea.md");
 
-    // Open Quick Capture modal and submit an event
+    // Clicking "New Event" creates an event directly with title "New Event" and no dialog
     fireEvent.click(screen.getByRole("button", { name: /New Event/i }));
-    const subjectInput = await screen.findByLabelText(/Event subject/i);
-    fireEvent.change(subjectInput, { target: { value: "Standup" } });
-    fireEvent.click(screen.getByRole("button", { name: /Create Event/i }));
 
     await waitFor(() => {
-      expect(fakeWorkspace.quickCapture).toHaveBeenCalledWith("Standup", []);
+      expect(fakeWorkspace.quickCapture).toHaveBeenCalledWith("New Event", []);
     });
+    expect(screen.queryByRole("dialog", { name: /New Event/i })).not.toBeInTheDocument();
   });
 
   it("flushes pending note edits on unmount instead of dropping them", async () => {

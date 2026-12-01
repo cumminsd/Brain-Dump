@@ -573,3 +573,61 @@ func TestRescheduleEvent_RejectsTimestampConflict(t *testing.T) {
 		t.Fatalf("expected ErrEventTimestampConflict, got %v", err)
 	}
 }
+
+func TestReconcileEventEdits_UpdatesTitleAndLinksInNoteFooters(t *testing.T) {
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	svc, err := events.NewService(testkit.NewFixedClock(now), bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fs.WriteFileAtomic(ctx, "notes/alpha.md", []byte("# Alpha\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "notes/beta.md", []byte("# Beta\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	ev, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title: "New Event",
+		Links: []string{"notes/alpha"},
+		Body:  "Initial notes [[notes/alpha]]",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	updatedRaw := strings.Replace(ev.RawMarkdown, "# New Event", "# Architecture Sync", 1)
+	updatedRaw = strings.Replace(updatedRaw, "[[notes/alpha]]", "[[notes/beta]] and [[notes/unresolved]]", 1)
+	if err := fs.WriteFileAtomic(ctx, ev.RelPath, []byte(updatedRaw), ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := svc.ReconcileEventEdits(ctx, fs, ev.RelPath, ev.RawMarkdown, updatedRaw, nil); err != nil {
+		t.Fatalf("ReconcileEventEdits failed: %v", err)
+	}
+
+	evLink := strings.TrimSuffix(ev.RelPath, ".md")
+	alphaBytes, err := fs.ReadFile(ctx, "notes/alpha.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(alphaBytes), evLink) {
+		t.Fatalf("expected event removed from notes/alpha.md footer, got:\n%s", string(alphaBytes))
+	}
+
+	betaBytes, err := fs.ReadFile(ctx, "notes/beta.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(betaBytes), "Architecture Sync") || !strings.Contains(string(betaBytes), evLink) {
+		t.Fatalf("expected updated event title in notes/beta.md footer, got:\n%s", string(betaBytes))
+	}
+
+	if _, err := fs.ReadFile(ctx, "notes/unresolved.md"); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected unresolved wikilink not to auto-create note, got err=%v", err)
+	}
+}

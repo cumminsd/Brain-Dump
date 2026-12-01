@@ -793,3 +793,55 @@ func TestWorkspaceService_PluginSandboxLifecycle(t *testing.T) {
 		t.Fatalf("expected isolated empty plugin list on second Mind, got %+v err=%v", list2, err)
 	}
 }
+
+func TestSaveNote_EventReconcilesTitleAndWikiLinks(t *testing.T) {
+	c := newTestWorkspaceContainer(t)
+	ws := c.WorkspaceService
+	ctx := context.Background()
+	if _, err := ws.CreateMind(ctx, "TestMind"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+	if _, err := ws.CreateNote(ctx, "projects/alpha.md"); err != nil {
+		t.Fatalf("CreateNote alpha: %v", err)
+	}
+
+	ev, err := ws.CreateEvent(ctx, "New Event", "2026-12-01T12:00:00Z", nil, "")
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+
+	updated := strings.Replace(ev.RawMarkdown, "# New Event", "# Architecture Sync", 1) + "\nLinked to [[alpha]]\n"
+	if err := ws.SaveNote(ctx, ev.RelPath, updated); err != nil {
+		t.Fatalf("SaveNote event: %v", err)
+	}
+
+	evLink := strings.TrimSuffix(ev.RelPath, ".md")
+	alphaDoc, err := ws.ReadNote(ctx, "projects/alpha.md")
+	if err != nil {
+		t.Fatalf("ReadNote alpha: %v", err)
+	}
+	if !strings.Contains(alphaDoc.Content, "Architecture Sync") || !strings.Contains(alphaDoc.Content, evLink) {
+		t.Fatalf("expected projects/alpha.md footer to contain updated event, got:\n%s", alphaDoc.Content)
+	}
+
+	daily, err := ws.GetDailyNote(ctx, "2026-12-01")
+	if err != nil {
+		t.Fatalf("GetDailyNote: %v", err)
+	}
+	if len(daily.Cards) != 1 || daily.Cards[0].Title != "Architecture Sync" {
+		t.Fatalf("expected DailyNote card title 'Architecture Sync', got %+v", daily.Cards)
+	}
+
+	removedLink := strings.Replace(updated, "[[alpha]]", "", 1)
+	if err := ws.SaveNote(ctx, ev.RelPath, removedLink); err != nil {
+		t.Fatalf("SaveNote remove link: %v", err)
+	}
+
+	alphaAfter, err := ws.ReadNote(ctx, "projects/alpha.md")
+	if err != nil {
+		t.Fatalf("ReadNote alpha after remove: %v", err)
+	}
+	if strings.Contains(alphaAfter.Content, evLink) {
+		t.Fatalf("expected event removed from projects/alpha.md footer, got:\n%s", alphaAfter.Content)
+	}
+}

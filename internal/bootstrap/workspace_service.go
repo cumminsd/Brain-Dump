@@ -438,14 +438,30 @@ func (s *WorkspaceService) SaveNote(ctx context.Context, relPath string, content
 		return err
 	}
 	scope := ports.WriteScopeUser
-	if strings.HasPrefix(clean, "events/") {
+	var oldEventBytes []byte
+	isEvent := strings.HasPrefix(clean, "events/")
+	if isEvent {
 		// Allow editing an existing event's content while keeping creation/renaming guarded.
-		if _, statErr := active.FS.ReadFile(ctx, clean); statErr != nil {
+		var statErr error
+		oldEventBytes, statErr = active.FS.ReadFile(ctx, clean)
+		if statErr != nil {
 			return errors.New("events must be created via QuickCapture or CreateEvent")
 		}
 		scope = ports.WriteScopeEventEngine
 	}
-	return active.FS.WriteFileAtomic(ctx, clean, []byte(content), scope)
+	if err := active.FS.WriteFileAtomic(ctx, clean, []byte(content), scope); err != nil {
+		return err
+	}
+	if isEvent {
+		return s.eventSvc.ReconcileEventEdits(ctx, active.FS, clean, string(oldEventBytes), content, func(raw string) string {
+			stem := strings.TrimSuffix(raw, ".md")
+			if target, rErr := s.ResolveWikiLink(ctx, stem); rErr == nil && target != "" {
+				return target
+			}
+			return raw
+		})
+	}
+	return nil
 }
 
 // RenameNote renames or moves a note while rewriting incoming WikiLinks.

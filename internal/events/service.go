@@ -117,25 +117,115 @@ func (s *Service) CreateEvent(ctx context.Context, mindFS ports.MindFS, req Crea
 		Title:      rec.Title,
 	}
 	for _, notePath := range targetNotes {
-		noteBytes, err := mindFS.ReadFile(ctx, notePath)
-		if err != nil {
-			if errors.Is(err, ports.ErrFileNotFound) {
-				continue // Unresolved [[WikiLinks]] are never auto-created!
-			}
-			return EventRecord{}, fmt.Errorf("events: read linked note %s: %w", notePath, err)
-		}
-		existingRefs := extractFooterRefs(string(noteBytes))
-		existingRefs = append(existingRefs, ref)
-		updated := s.ReconcileNoteFooter(string(noteBytes), existingRefs)
-		if updated != string(noteBytes) {
-			if err := mindFS.WriteFileAtomic(ctx, notePath, []byte(updated), ports.WriteScopeSystem); err != nil {
-				return EventRecord{}, err
-			}
+		if err := s.reconcileSingleNoteFooter(ctx, mindFS, notePath, rec.RelPath, &ref); err != nil {
+			return EventRecord{}, err
 		}
 	}
 
 	s.bus.Emit(TopicEventCreated, rec)
 	return rec, nil
+}
+
+func (s *Service) reconcileSingleNoteFooter(
+	ctx context.Context,
+	mindFS ports.MindFS,
+	notePath string,
+	eventPath string,
+	upsertRef *LinkedEventRef,
+) error {
+	noteBytes, err := mindFS.ReadFile(ctx, notePath)
+	if err != nil {
+		if errors.Is(err, ports.ErrFileNotFound) {
+			return nil // Unresolved [[WikiLinks]] are never auto-created!
+		}
+		return fmt.Errorf("events: read linked note %s: %w", notePath, err)
+	}
+	existingRefs := extractFooterRefs(string(noteBytes))
+	filtered := make([]LinkedEventRef, 0, len(existingRefs)+1)
+	for _, r := range existingRefs {
+		if r.RelPath != eventPath {
+			filtered = append(filtered, r)
+		}
+	}
+	if upsertRef != nil {
+		filtered = append(filtered, *upsertRef)
+	}
+	updated := s.ReconcileNoteFooter(string(noteBytes), filtered)
+	if updated != string(noteBytes) {
+		return mindFS.WriteFileAtomic(ctx, notePath, []byte(updated), ports.WriteScopeSystem)
+	}
+	return nil
+}
+
+func resolveUniqueNoteTargets(eventPath, raw string, resolveTarget func(string) string) map[string]struct{} {
+	targets := extractNoteWikiLinks(eventPath, raw)
+	out := make(map[string]struct{}, len(targets))
+	for _, t := range targets {
+		resolved := t
+		if resolveTarget != nil {
+			if candidate := resolveTarget(t); candidate != "" {
+				resolved = candidate
+			}
+		}
+		if norm, ok := normalizeNoteTarget(resolved); ok {
+			out[norm] = struct{}{}
+		}
+	}
+	return out
+}
+
+// ReconcileEventEdits updates Note ## Events footers on disk after an existing Event's
+// title or WikiLinks are edited, adding/updating the event in currently linked Notes and
+// removing it from Notes whose links were removed.
+func (s *Service) ReconcileEventEdits(
+	ctx context.Context,
+	mindFS ports.MindFS,
+	eventPath string,
+	oldMarkdown string,
+	newMarkdown string,
+	resolveTarget func(raw string) string,
+) error {
+	if mindFS == nil {
+		return ErrNilMindFS
+	}
+	cleanPath, err := ports.NormalizeMindPath(eventPath, ports.WriteScopeEventEngine, false)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(cleanPath, "events/") || !strings.HasSuffix(strings.ToLower(cleanPath), ".md") {
+		return ErrInvalidEventPath
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	parsed := parseEventMarkdown(cleanPath, newMarkdown)
+	occurredAt := parsed.CreatedAt
+	if !parsed.HasCreatedAt {
+		occurredAt = s.clock.Now()
+	}
+	ref := LinkedEventRef{
+		RelPath:    cleanPath,
+		OccurredAt: occurredAt,
+		Title:      parsed.Title,
+	}
+
+	oldTargets := resolveUniqueNoteTargets(cleanPath, oldMarkdown, resolveTarget)
+	newTargets := resolveUniqueNoteTargets(cleanPath, newMarkdown, resolveTarget)
+
+	for notePath := range newTargets {
+		if err := s.reconcileSingleNoteFooter(ctx, mindFS, notePath, cleanPath, &ref); err != nil {
+			return err
+		}
+	}
+	for notePath := range oldTargets {
+		if _, stillLinked := newTargets[notePath]; !stillLinked {
+			if err := s.reconcileSingleNoteFooter(ctx, mindFS, notePath, cleanPath, nil); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 // QuickCaptureEvent creates an Event from a Global Quick-Capture input string and optional linked Notes.

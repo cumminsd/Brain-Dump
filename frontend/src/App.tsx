@@ -6,7 +6,6 @@ import {
   DailyNoteView,
   EventHeaderBar,
   MigrationWizardModal,
-  QuickCaptureModal,
   RecorderPanel,
   SyncSettingsModal,
   TodoBoardView,
@@ -14,7 +13,6 @@ import {
   type DailyEventEntry,
   type MigrationExecutionResult,
   type MigrationPreviewReport,
-  type QuickCapturePayload,
   formatDuration,
   type RecorderResult,
   type RecorderStatus,
@@ -242,7 +240,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
 
   const [dailyNotesByDate, setDailyNotesByDate] = useState<Record<string, DailyEventEntry[]>>({});
   const [todos, setTodos] = useState<BackendTodo[]>([]);
-  const [quickCaptureOpen, setQuickCaptureOpen] = useState(false);
+  const loadedNotesRef = useRef<Record<string, boolean>>({});
+  loadedNotesRef.current = loadedNotes;
   const [migrationOpen, setMigrationOpen] = useState(false);
   const [syncSettingsOpen, setSyncSettingsOpen] = useState(false);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
@@ -653,10 +652,25 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         setSaveState("saving");
         workspaceGateway
           .saveNote(relPath, next)
-          .then(() => {
+          .then(async () => {
             setSaveState("saved");
             if (relPath.startsWith("events/")) {
               setDailyNotesByDate({});
+              const openNotes = Object.keys(loadedNotesRef.current).filter(
+                (p) => !p.startsWith("events/") && pendingSavesRef.current[p] === undefined,
+              );
+              await Promise.all(
+                openNotes.map(async (notePath) => {
+                  try {
+                    const updatedDoc = await workspaceGateway.readNote(notePath);
+                    if (pendingSavesRef.current[notePath] === undefined) {
+                      setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
+                    }
+                  } catch {
+                    // Ignore transient read errors for closed/deleted notes.
+                  }
+                }),
+              );
             }
             return refreshWorkspaceFilesAndTodos();
           })
@@ -693,55 +707,24 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     [refreshWorkspaceFilesAndTodos, todos, workspaceGateway],
   );
 
-  const handleQuickCaptureSubmit = useCallback(
-    async (payload: QuickCapturePayload) => {
-      if (!workspaceGateway) {
-        return;
-      }
-      if (payload.mode === "event") {
-        const ev = await workspaceGateway.quickCapture(payload.text, payload.linkedNotes);
-        const dateKey = ev.occurredAt.slice(0, 10);
-        setDailyNotesByDate((prev) => {
-          const copy = { ...prev };
-          delete copy[dateKey];
-          return copy;
-        });
-        // Re-fetch any open/cached linked notes so their updated ## Events footer appears immediately.
-        for (const rawTarget of payload.linkedNotes) {
-          const notePath = workspaceGateway.resolveWikiLink
-            ? await workspaceGateway.resolveWikiLink(rawTarget)
-            : rawTarget.endsWith(".md")
-              ? rawTarget
-              : `${rawTarget}.md`;
-          try {
-            const updatedDoc = await workspaceGateway.readNote(notePath);
-            setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
-            setLoadedNotes((prev) => ({ ...prev, [notePath]: true }));
-          } catch {
-            // Note may not exist yet (unresolved [[WikiLink]]).
-          }
-        }
-        await refreshWorkspaceFilesAndTodos();
-        queueOpenUri(ev.relPath, ev.relPath.split("/").pop());
-        return;
-      }
-      const props = [
-        payload.category ? `[category:: ${payload.category}]` : "",
-        payload.due ? `[due:: ${payload.due}]` : "",
-      ]
-        .filter(Boolean)
-        .join(" ");
-      const line = `- [ ] ${payload.text}${props ? ` ${props}` : ""}\n`;
-      const doc = await workspaceGateway.createNote("inbox.md");
-      const nextContent = doc.content.endsWith("\n") ? `${doc.content}${line}` : `${doc.content}\n${line}`;
-      await workspaceGateway.saveNote("inbox.md", nextContent);
-      setLoadedNotes((prev) => ({ ...prev, "inbox.md": true }));
-      setNoteBuffers((prev) => ({ ...prev, "inbox.md": nextContent }));
+  const handleCreateNewEvent = useCallback(async () => {
+    if (!workspaceGateway) {
+      return;
+    }
+    try {
+      const ev = await workspaceGateway.quickCapture("New Event", []);
+      const dateKey = ev.occurredAt.slice(0, 10);
+      setDailyNotesByDate((prev) => {
+        const copy = { ...prev };
+        delete copy[dateKey];
+        return copy;
+      });
       await refreshWorkspaceFilesAndTodos();
-      queueOpenUri("inbox.md", "inbox");
-    },
-    [queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway],
-  );
+      queueOpenUri(ev.relPath, ev.relPath.split("/").pop());
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Failed to create event");
+    }
+  }, [queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway]);
 
   const handleOpenWikiLink = useCallback(
     async (target: string) => {
@@ -1038,7 +1021,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         requestRenameTab={requestRenameTab}
         onOpenTabsChange={setOpenTabUris}
         onCreateNote={workspaceGateway ? handleCreateNote : undefined}
-        onOpenQuickCapture={workspaceGateway ? () => setQuickCaptureOpen(true) : undefined}
+        onOpenQuickCapture={workspaceGateway ? handleCreateNewEvent : undefined}
         onSearch={
           workspaceGateway
             ? async (q) => {
@@ -1221,12 +1204,6 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
             message: error ? `Error: ${error}` : "Format Verified",
           },
         }}
-      />
-      <QuickCaptureModal
-        isOpen={quickCaptureOpen}
-        onClose={() => setQuickCaptureOpen(false)}
-        onSubmit={handleQuickCaptureSubmit}
-        availableNotes={availableWikiTargets}
       />
       {workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration ? (
         <MigrationWizardModal
