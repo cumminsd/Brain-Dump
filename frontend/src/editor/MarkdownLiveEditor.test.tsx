@@ -302,4 +302,41 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
 
     expect(screen.queryByRole("toolbar", { name: /Highlight Color/i })).not.toBeInTheDocument();
   });
+
+  it("prevents manual edits to the ## Events footer in notes while allowing external updates and body edits", () => {
+    const initial =
+      "# Alpha\n\nBody text\n\n---\n\n## Events\n\n- [[events/2026-12-01T14-30|2026-12-01 14:30 — Sync]]\n";
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    const onChange = vi.fn();
+    const { rerender } = render(
+      <MarkdownLiveEditor ref={editorRef} value={initial} onChange={onChange} />,
+    );
+    const view = editorRef.current!.getView()!;
+
+    // Attempt to delete the event link in ## Events -> blocked
+    const linkStart = initial.indexOf("- [[events/");
+    act(() => {
+      view.dispatch({ changes: { from: linkStart, to: initial.length, insert: "" } });
+    });
+    expect(view.state.doc.toString()).toBe(initial);
+
+    // Attempt to type inside ## Events -> blocked
+    const headingPos = initial.indexOf("## Events") + 3;
+    act(() => {
+      view.dispatch({ changes: { from: headingPos, to: headingPos, insert: "X" } });
+    });
+    expect(view.state.doc.toString()).toBe(initial);
+
+    // Editing body text above the footer -> allowed
+    const bodyEnd = initial.indexOf("Body text") + "Body text".length;
+    act(() => {
+      view.dispatch({ changes: { from: bodyEnd, to: bodyEnd, insert: " updated" } });
+    });
+    expect(view.state.doc.toString()).toContain("Body text updated");
+
+    // External value update from backend -> allowed
+    const synced = initial.replace("Sync", "Renamed Sync");
+    rerender(<MarkdownLiveEditor ref={editorRef} value={synced} onChange={onChange} />);
+    expect(view.state.doc.toString()).toBe(synced);
+  });
 });

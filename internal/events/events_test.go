@@ -95,7 +95,7 @@ func TestCreateEvent_GuardedNamingAndCollision(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteStr := string(noteBytes)
-	if !strings.Contains(noteStr, "---\n\n## Events") || !strings.Contains(noteStr, "[[events/2026-11-28T14-30|Q4 Architecture Sync — 2026-11-28 14:30]]") {
+	if !strings.Contains(noteStr, "---\n\n## Events") || !strings.Contains(noteStr, "[[events/2026-11-28T14-30|2026-11-28 14:30 — Q4 Architecture Sync]]") {
 		t.Fatalf("expected Project-Alpha.md footer to contain --- separator and new event link, got:\n%s", noteStr)
 	}
 }
@@ -189,9 +189,9 @@ func TestReconcileNoteFooter_SortingCodeFenceSafetyAndVerifyOnOpen(t *testing.T)
 	if strings.Contains(afterFence, events.FooterStartMarker) || strings.Contains(afterFence, events.FooterEndMarker) {
 		t.Fatalf("expected no XML footer markers, got:\n%s", reconciled)
 	}
-	idx3 := strings.Index(reconciled, "Retro — 2026-11-29 09:15")
-	idx2 := strings.Index(reconciled, "Arch Sync — 2026-11-28 14:30")
-	idx1 := strings.Index(reconciled, "Kickoff — 2026-11-25 10:00")
+	idx3 := strings.Index(reconciled, "2026-11-29 09:15 — Retro")
+	idx2 := strings.Index(reconciled, "2026-11-28 14:30 — Arch Sync")
+	idx1 := strings.Index(reconciled, "2026-11-25 10:00 — Kickoff")
 	if !(idx3 > 0 && idx3 < idx2 && idx2 < idx1) {
 		t.Fatalf("expected newest-first order (t3 < t2 < t1), got:\n%s", reconciled)
 	}
@@ -267,7 +267,7 @@ Working on [[Projects/Project-Alpha|Alpha]] and ` + "`[[Ignored/InlineCode]]`" +
 	if previews[0].TargetNote != "People/Sarah-Chen.md" || previews[1].TargetNote != "Projects/Project-Alpha.md" {
 		t.Fatalf("unexpected targets: %+v", previews)
 	}
-	if !strings.Contains(previews[0].FormattedLine, "Live Sync — 2026-11-28 14:30") {
+	if !strings.Contains(previews[0].FormattedLine, "2026-11-28 14:30 — Live Sync") {
 		t.Fatalf("unexpected formatted line: %q", previews[0].FormattedLine)
 	}
 }
@@ -309,8 +309,8 @@ See [[events/2026-11-28T14-30-00|Q4 Architecture Sync]].
 
 ## Events
 
-- [[events/2026-11-28T16-00-00|Follow-up — 2026-11-28 16:00]]
-- [[events/2026-11-28T14-30-00|Q4 Architecture Sync — 2026-11-28 14:30]]
+- [[events/2026-11-28T16-00-00|2026-11-28 16:00 — Follow-up]]
+- [[events/2026-11-28T14-30-00|2026-11-28 14:30 — Q4 Architecture Sync]]
 `
 	if err := fs.WriteFileAtomic(ctx, oldEventPath, []byte(eventMD), ports.WriteScopeEventEngine); err != nil {
 		t.Fatal(err)
@@ -384,8 +384,8 @@ See [[events/2026-11-28T14-30-00|Q4 Architecture Sync]].
 		t.Fatal(err)
 	}
 	noteStr := string(noteBytes)
-	idxNew := strings.Index(noteStr, "Q4 Architecture Sync — 2026-11-29 09:00")
-	idxOld := strings.Index(noteStr, "Follow-up — 2026-11-28 16:00")
+	idxNew := strings.Index(noteStr, "2026-11-29 09:00 — Q4 Architecture Sync")
+	idxOld := strings.Index(noteStr, "2026-11-28 16:00 — Follow-up")
 	if !(idxNew > 0 && idxNew < idxOld) {
 		t.Fatalf("expected rescheduled event to sort to top of Note footer, got:\n%s", noteStr)
 	}

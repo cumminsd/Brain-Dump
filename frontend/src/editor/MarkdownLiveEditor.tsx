@@ -54,6 +54,7 @@ export interface MarkdownLiveEditorProps {
   resolveUrlTitle?: (url: string) => Promise<string | null | undefined>;
   onClipboardError?: (error: unknown) => void;
   showLineNumbers?: boolean;
+  isEvent?: boolean;
   availableWikiTargets?: Array<string | { path: string; aliases?: string[] }>;
   codeBlockRegistry?: CodeBlockRegistry;
   slashCommands?: Array<{
@@ -104,6 +105,86 @@ const editorDarkTheme = EditorView.theme(
 );
 
 const externalValue = Annotation.define<boolean>();
+
+function findProtectedEventsFooterSpan(doc: EditorState["doc"]): { from: number; to: number } | null {
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let markerStartLine = -1;
+  let headingStartLine = -1;
+
+  for (let n = 1; n <= doc.lines; n += 1) {
+    const text = doc.line(n).text;
+    const fenceOpen = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+    if (fenceOpen) {
+      const ch = fenceOpen[1][0];
+      const len = fenceOpen[1].length;
+      if (!inFence && !(ch === "`" && fenceOpen[2].includes("`"))) {
+        inFence = true;
+        fenceChar = ch;
+        fenceLen = len;
+        continue;
+      }
+      if (inFence && ch === fenceChar && len >= fenceLen && text.trim().split("").every((c) => c === fenceChar)) {
+        inFence = false;
+        continue;
+      }
+    }
+    if (inFence) continue;
+    const trimmed = text.trim();
+    if (markerStartLine < 0 && trimmed === "<!-- braindump:events:start -->") {
+      markerStartLine = n;
+    } else if (markerStartLine >= 0 && trimmed === "<!-- braindump:events:end -->") {
+      return { from: doc.line(markerStartLine).from, to: doc.line(n).to };
+    } else if (markerStartLine < 0 && headingStartLine < 0 && trimmed === "## Events") {
+      headingStartLine = n;
+    }
+  }
+
+  if (headingStartLine < 0) {
+    return null;
+  }
+
+  let startLine = headingStartLine;
+  for (let j = headingStartLine - 1; j >= 1; j -= 1) {
+    const t = doc.line(j).text.trim();
+    if (t === "") continue;
+    if (t === "---") {
+      startLine = j;
+    }
+    break;
+  }
+
+  let endLine = doc.lines;
+  let inTailFence = false;
+  let tailChar = "";
+  let tailLen = 0;
+  for (let j = headingStartLine + 1; j <= doc.lines; j += 1) {
+    const text = doc.line(j).text;
+    const fenceOpen = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+    if (fenceOpen) {
+      const ch = fenceOpen[1][0];
+      const len = fenceOpen[1].length;
+      if (!inTailFence && !(ch === "`" && fenceOpen[2].includes("`"))) {
+        inTailFence = true;
+        tailChar = ch;
+        tailLen = len;
+        continue;
+      }
+      if (inTailFence && ch === tailChar && len >= tailLen && text.trim().split("").every((c) => c === tailChar)) {
+        inTailFence = false;
+        continue;
+      }
+    }
+    if (inTailFence) continue;
+    if (/^\s*#{1,6}[ \t]/.test(text)) {
+      endLine = j - 1;
+      break;
+    }
+  }
+
+  return { from: doc.line(startLine).from, to: doc.line(endLine).to };
+}
 
 function findFrontmatterEndOffset(state: EditorState): number {
   if (state.doc.length < 7) return 0;
@@ -224,6 +305,26 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             todoPillExtension({
               onToggleTodo: (e) => latest().onToggleTodo?.(e),
               onTodoPropertyClick: (e) => latest().onTodoPropertyClick?.(e),
+            }),
+            EditorState.changeFilter.of((tr) => {
+              if (latest().isEvent || tr.annotation(externalValue)) {
+                return true;
+              }
+              const span = findProtectedEventsFooterSpan(tr.startState.doc);
+              if (!span) {
+                return true;
+              }
+              let touchesFooter = false;
+              tr.changes.iterChangedRanges((fromA, toA) => {
+                if (fromA === toA) {
+                  if (fromA >= span.from && fromA <= span.to) {
+                    touchesFooter = true;
+                  }
+                } else if (fromA <= span.to && toA >= span.from) {
+                  touchesFooter = true;
+                }
+              });
+              return !touchesFooter;
             }),
             emojiCompletionExtension([
               (context: CompletionContext): CompletionResult | null => {

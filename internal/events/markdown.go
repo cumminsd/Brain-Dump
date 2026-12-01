@@ -463,7 +463,7 @@ func formatFooterLine(ref LinkedEventRef) string {
 	safeTitle := sanitizeYAMLSingleLine(ref.Title)
 	safeTitle = strings.ReplaceAll(safeTitle, "]]", "] ]")
 	if safeTitle != "" {
-		label = safeTitle + " — " + ts
+		label = ts + " — " + safeTitle
 	}
 	return fmt.Sprintf("- [[%s|%s]]", target, label)
 }
@@ -835,21 +835,21 @@ func rewriteSingleEventWikiInner(inner, oldStem, newStem string, newTime time.Ti
 	}
 
 	newTS := newTime.Format("2006-01-02 15:04")
-	// Handle "<Title> — YYYY-MM-DD HH:mm" (canonical) and legacy "YYYY-MM-DD HH:mm — <Title>".
+	// Handle "YYYY-MM-DD HH:mm — <Title>" (canonical) and "<Title> — YYYY-MM-DD HH:mm".
 	if dashIdx := strings.LastIndex(aliasPart, " — "); dashIdx >= 0 {
 		right := strings.TrimSpace(aliasPart[dashIdx+len(" — "):])
 		if _, err := time.Parse("2006-01-02 15:04", right); err == nil {
-			return newTarget + "|" + aliasPart[:dashIdx] + " — " + newTS, true
+			return newTarget + "|" + newTS + " — " + strings.TrimSpace(aliasPart[:dashIdx]), true
 		}
 	}
 	if len(aliasPart) >= 16 {
 		if _, err := time.Parse("2006-01-02 15:04", aliasPart[:16]); err == nil {
 			if strings.HasPrefix(aliasPart[16:], " — ") {
-				return newTarget + "|" + strings.TrimSpace(aliasPart[16+len(" — "):]) + " — " + newTS, true
+				return newTarget + "|" + newTS + " — " + strings.TrimSpace(aliasPart[16+len(" — "):]), true
 			}
 			if len(aliasPart) == 16 {
 				if title != "" {
-					return newTarget + "|" + title + " — " + newTS, true
+					return newTarget + "|" + newTS + " — " + title, true
 				}
 				return newTarget + "|" + newTS, true
 			}

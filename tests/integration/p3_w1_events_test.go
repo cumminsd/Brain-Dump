@@ -99,8 +99,8 @@ func TestPhase3W1_Integration_EventsLifecycleOnSandboxedMindFS(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteStr := string(noteRaw)
-	idxEv1 := strings.Index(noteStr, "Morning Standup — 2026-11-28 10:00")
-	idxEv2 := strings.Index(noteStr, "Design Deep Dive — 2026-11-27 09:00")
+	idxEv1 := strings.Index(noteStr, "2026-11-28 10:00 — Morning Standup")
+	idxEv2 := strings.Index(noteStr, "2026-11-27 09:00 — Design Deep Dive")
 	if !(idxEv1 > 0 && idxEv1 < idxEv2) {
 		t.Fatalf("expected 2026-11-28 above 2026-11-27 in Note footer, got:\n%s", noteStr)
 	}

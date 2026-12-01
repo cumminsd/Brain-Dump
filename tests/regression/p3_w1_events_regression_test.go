@@ -95,7 +95,7 @@ func TestPhase3W1_Regression_CodeFencesInlineCodeAndEmptyFooterRemoval(t *testin
 		t.Fatalf("fenced code link was mutated:\n%s", refStr)
 	}
 	newStem := strings.TrimSuffix(strings.TrimPrefix(res.NewPath, "events/"), ".md")
-	if !strings.Contains(refStr, "Real: [[events/"+newStem+"|First — 2026-11-29 09:00]]") {
+	if !strings.Contains(refStr, "Real: [[events/"+newStem+"|2026-11-29 09:00 — First]]") {
 		t.Fatalf("real link was not rewritten:\n%s", refStr)
 	}
 

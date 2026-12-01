@@ -936,6 +936,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
             <MarkdownLiveEditor
               value={value}
               showLineNumbers={showLineNumbers}
+              isEvent={true}
               availableWikiTargets={availableWikiTargets}
             codeBlockRegistry={codeBlockRegistry}
             slashCommands={pluginSlashCommands}
