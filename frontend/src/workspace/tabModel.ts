@@ -75,9 +75,28 @@ function basenameOfPath(uri: string): string {
   if (uri.startsWith("daily://")) {
     return uri.slice("daily://".length);
   }
+  if (uri === "todos://board") {
+    return "Todos";
+  }
   const normalized = uri.replace(/\\/g, "/").replace(/\/+$/, "");
   const idx = normalized.lastIndexOf("/");
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
+}
+
+/**
+ * Formats a tab title from a file URI or filename by stripping directory paths
+ * and the trailing file extension (while preserving virtual URIs like daily://).
+ */
+export function formatTabTitle(uriOrTitle: string): string {
+  if (uriOrTitle.startsWith("daily://")) {
+    return uriOrTitle.slice("daily://".length);
+  }
+  if (uriOrTitle === "todos://board") {
+    return "Todos";
+  }
+  const base = basenameOfPath(uriOrTitle);
+  const dot = base.lastIndexOf(".");
+  return dot > 0 ? base.slice(0, dot) : base;
 }
 
 function normalizeRelPath(raw: string): string {
@@ -199,7 +218,7 @@ export function openOrFocusTab(
   const created: WorkspaceTab = {
     tabId: nextId,
     uri: payload.uri,
-    title: payload.title ?? basenameOfPath(payload.uri),
+    title: formatTabTitle(payload.title ?? payload.uri),
     pinned: false,
     isActive: true,
     cursor: payload.cursor ?? { line: 1, column: 1 },
@@ -436,14 +455,19 @@ function rewriteMovedTabUri(
 
   if (cleanUri === cleanOld) {
     const oldBase = basenameOfPath(cleanOld);
-    const nextTitle = !title || title === oldBase || title === cleanOld ? basenameOfPath(cleanNew) : title;
+    const oldStem = formatTabTitle(cleanOld);
+    const nextTitle =
+      !title || title === oldBase || title === oldStem || title === cleanOld
+        ? formatTabTitle(cleanNew)
+        : formatTabTitle(title);
     return { uri: cleanNew, title: nextTitle, changed: true };
   }
 
   if (cleanUri.startsWith(`${cleanOld}/`)) {
     const suffix = cleanUri.slice(cleanOld.length);
     const rewritten = `${cleanNew}${suffix}`;
-    const nextTitle = !title || title === cleanUri ? basenameOfPath(rewritten) : title;
+    const nextTitle =
+      !title || title === cleanUri ? formatTabTitle(rewritten) : formatTabTitle(title);
     return { uri: rewritten, title: nextTitle, changed: true };
   }
 

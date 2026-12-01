@@ -6,11 +6,14 @@ import {
   DailyNoteView,
   EventHeaderBar,
   MigrationWizardModal,
+  PreferencesModal,
   RecorderPanel,
   SyncSettingsModal,
   TodoBoardView,
+  roundDateToMinutes,
   type ConflictResolutionChoice,
   type DailyEventEntry,
+  type EventTimeRoundingMinutes,
   type MigrationExecutionResult,
   type MigrationPreviewReport,
   formatDuration,
@@ -42,6 +45,7 @@ import {
   type PaneTabState,
   type WorkspaceTab,
 } from "./workspace";
+import { formatTabTitle } from "./workspace/tabModel";
 
 export interface HealthReport {
   appName: string;
@@ -115,6 +119,12 @@ export interface WorkspaceGateway {
   quickCapture(
     text: string,
     linkedNotes: string[],
+  ): Promise<{ id: string; relPath: string; title: string; occurredAt: string; body: string; rawMarkdown: string }>;
+  createEvent?(
+    title: string,
+    occurredAtISO: string,
+    linkedNotes: string[],
+    body: string,
   ): Promise<{ id: string; relPath: string; title: string; occurredAt: string; body: string; rawMarkdown: string }>;
   getDailyNote(dateYYYYMMDD: string): Promise<DailyNoteData>;
   listTodos(filterMode: string): Promise<BackendTodo[]>;
@@ -297,11 +307,29 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       return false;
     }
   });
+  const [eventTimeRounding, setEventTimeRounding] = useState<EventTimeRoundingMinutes>(() => {
+    try {
+      const raw = Number(globalThis.localStorage?.getItem("braindump.eventTimeRounding") ?? "0");
+      return ([0, 5, 10, 15, 30, 60].includes(raw) ? raw : 0) as EventTimeRoundingMinutes;
+    } catch {
+      return 0;
+    }
+  });
+  const [preferencesOpen, setPreferencesOpen] = useState(false);
 
   const handleToggleLineNumbers = useCallback((show: boolean) => {
     setShowLineNumbers(show);
     try {
       globalThis.localStorage?.setItem("braindump.showLineNumbers", String(show));
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }, []);
+
+  const handleChangeEventTimeRounding = useCallback((minutes: EventTimeRoundingMinutes) => {
+    setEventTimeRounding(minutes);
+    try {
+      globalThis.localStorage?.setItem("braindump.eventTimeRounding", String(minutes));
     } catch {
       // ignore storage failures in restricted contexts
     }
@@ -712,7 +740,15 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       return;
     }
     try {
-      const ev = await workspaceGateway.quickCapture("New Event", []);
+      const ev =
+        eventTimeRounding > 0 && workspaceGateway.createEvent
+          ? await workspaceGateway.createEvent(
+              "New Event",
+              roundDateToMinutes(new Date(), eventTimeRounding).toISOString(),
+              [],
+              "",
+            )
+          : await workspaceGateway.quickCapture("New Event", []);
       const dateKey = ev.occurredAt.slice(0, 10);
       setDailyNotesByDate((prev) => {
         const copy = { ...prev };
@@ -720,11 +756,11 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         return copy;
       });
       await refreshWorkspaceFilesAndTodos();
-      queueOpenUri(ev.relPath, ev.relPath.split("/").pop());
+      queueOpenUri(ev.relPath, formatTabTitle(ev.relPath));
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to create event");
     }
-  }, [queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway]);
+  }, [eventTimeRounding, queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway]);
 
   const handleOpenWikiLink = useCallback(
     async (target: string) => {
@@ -742,7 +778,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         await handleCreateNote(resolvedPath);
         return;
       }
-      queueOpenUri(resolvedPath, resolvedPath.split("/").pop());
+      queueOpenUri(resolvedPath, formatTabTitle(resolvedPath));
     },
     [handleCreateNote, queueOpenUri, workspace?.files, workspaceGateway],
   );
@@ -1036,6 +1072,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         }
         showLineNumbers={showLineNumbers}
         onToggleLineNumbers={handleToggleLineNumbers}
+        onOpenPreferences={() => setPreferencesOpen(true)}
         onOpenMigrationWizard={
           workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
             ? () => setMigrationOpen(true)
@@ -1134,7 +1171,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
                       await refreshWorkspaceFilesAndTodos();
                       return { notePath: res.targetNotePath, content: res.content };
                     }}
-                    onOpenNote={(notePath) => queueOpenUri(notePath, notePath.split("/").pop())}
+                    onOpenNote={(notePath) => queueOpenUri(notePath, formatTabTitle(notePath))}
                   />
                 );
               }
@@ -1204,6 +1241,14 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
             message: error ? `Error: ${error}` : "Format Verified",
           },
         }}
+      />
+      <PreferencesModal
+        isOpen={preferencesOpen}
+        eventTimeRounding={eventTimeRounding}
+        showLineNumbers={showLineNumbers}
+        onChangeEventTimeRounding={handleChangeEventTimeRounding}
+        onToggleLineNumbers={handleToggleLineNumbers}
+        onClose={() => setPreferencesOpen(false)}
       />
       {workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration ? (
         <MigrationWizardModal

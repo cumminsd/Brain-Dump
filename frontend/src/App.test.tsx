@@ -737,4 +737,74 @@ describe("Brain Dump Workspace Shell", () => {
     });
     expect(await screen.findByText(/hello-from-wasm \(3ms\)/i)).toBeInTheDocument();
   });
+
+  it("keeps New Note / New Event always visible and applies Preferences rounding and line numbers", async () => {
+    globalThis.localStorage?.removeItem("braindump.eventTimeRounding");
+    globalThis.localStorage?.removeItem("braindump.showLineNumbers");
+
+    const createEvent = vi.fn().mockResolvedValue({
+      relPath: "events/2026-12-01T12-15.md",
+      occurredAt: "2026-12-01T12:15:00Z",
+      title: "New Event",
+    });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Minds/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Minds/Personal", active: true }],
+        files: [{ path: "inbox.md", name: "inbox.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "inbox.md", name: "inbox.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({ relPath: "inbox.md", title: "inbox", content: "# Inbox", isEvent: false }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      createEvent,
+      getDailyNote: vi.fn().mockResolvedValue({ date: "2026-12-01", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            version: "0.1.0-dev",
+            ready: true,
+            checkedAt: "2026-12-01T12:00:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
+
+    // Switch sidebar to Settings — New Note and New Event must remain visible in the top bar
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    expect(screen.getByRole("button", { name: /New Note/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /New Event/i })).toBeInTheDocument();
+
+    // Open Preferences modal, set 15-minute rounding, and close
+    fireEvent.click(screen.getByRole("button", { name: /Preferences/i }));
+    const select = await screen.findByLabelText(/Event start time rounding/i);
+    fireEvent.change(select, { target: { value: "15" } });
+    fireEvent.click(screen.getByRole("button", { name: /Done/i }));
+
+    // Click New Event -> createEvent called with 15-minute-rounded timestamp
+    fireEvent.click(screen.getByRole("button", { name: /New Event/i }));
+    await waitFor(() => {
+      expect(createEvent).toHaveBeenCalledWith(
+        "New Event",
+        expect.stringMatching(/^\d{4}-\d{2}-\d{2}T\d{2}:(00|15|30|45):00\.000Z$/),
+        [],
+        "",
+      );
+    });
+
+    globalThis.localStorage?.removeItem("braindump.eventTimeRounding");
+    globalThis.localStorage?.removeItem("braindump.showLineNumbers");
+  });
 });

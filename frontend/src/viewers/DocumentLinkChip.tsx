@@ -1,14 +1,15 @@
+import { ThemeIcon, type AppIconName } from "../theme";
 import { detectDocumentKind, fileNameOf } from "./documentTarget";
 import type { DocumentKind } from "./types";
 import "./viewers.css";
 
-const ICONS: Record<DocumentKind, string> = {
-  image: "🖼️",
-  pdf: "📕",
-  docx: "📄",
-  sheet: "📊",
-  pptx: "📽️",
-  unsupported: "📎",
+const ICONS: Record<DocumentKind, AppIconName> = {
+  image: "fileImage",
+  pdf: "filePdf",
+  docx: "fileDoc",
+  sheet: "fileSheet",
+  pptx: "filePresentation",
+  unsupported: "paperclip",
 };
 
 export interface DocumentLinkChipProps {
@@ -30,7 +31,7 @@ export function DocumentLinkChip({ relPath, onOpenInNewTab, onOpenInExternalApp 
         onClick={() => onOpenInNewTab(relPath)}
       >
         <span data-testid="document-chip-icon" data-kind={kind} aria-hidden="true">
-          {ICONS[kind]}
+          <ThemeIcon name={ICONS[kind]} size={13} />
         </span>
         <span className="bd-chip-name">{name}</span>
       </button>
@@ -41,7 +42,7 @@ export function DocumentLinkChip({ relPath, onOpenInNewTab, onOpenInExternalApp 
         title="Open in external app"
         onClick={() => onOpenInExternalApp(relPath)}
       >
-        ⎋
+        <ThemeIcon name="undock" size={11} />
       </button>
     </span>
   );

@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState, type ReactNode } from "react";
+import { useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
 import { createDockview, themeAbyss, type DockviewApi } from "dockview";
 import "dockview/dist/styles/dockview.css";
@@ -68,6 +68,7 @@ export interface WorkspaceLayoutProps {
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
+  onOpenPreferences?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
   renderRecorderPanel?: () => ReactNode;
@@ -114,6 +115,7 @@ export function WorkspaceLayout({
   onSearch,
   showLineNumbers,
   onToggleLineNumbers,
+  onOpenPreferences,
   onOpenMigrationWizard,
   onOpenSyncSettings,
   renderRecorderPanel,
@@ -135,8 +137,30 @@ export function WorkspaceLayout({
   );
   const [splitCounter, setSplitCounter] = useState(1);
   const [operationError, setOperationError] = useState<string | null>(null);
+  const [creatingNote, setCreatingNote] = useState(false);
+  const [newNotePath, setNewNotePath] = useState("");
   const reportFailure = (action: string, err: unknown) => {
     setOperationError(`Could not ${action}: ${err instanceof Error ? err.message : String(err)}`);
+  };
+
+  const handleCreateNoteSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newNotePath.trim();
+    if (!trimmed || !onCreateNote) {
+      return;
+    }
+    const clean = trimmed.replace(/\\/g, "/").replace(/^\/+/, "");
+    const parts = clean.split("/");
+    if (parts.length > 1) {
+      const nextExpanded = new Set(toolPanel.expandedFolders);
+      for (let i = 1; i < parts.length; i += 1) {
+        nextExpanded.add(parts.slice(0, i).join("/"));
+      }
+      setToolPanel((prev) => ({ ...prev, expandedFolders: Array.from(nextExpanded) }));
+    }
+    await onCreateNote(trimmed);
+    setNewNotePath("");
+    setCreatingNote(false);
   };
 
   const dockviewHostRef = useRef<HTMLDivElement | null>(null);
@@ -347,7 +371,7 @@ export function WorkspaceLayout({
             onClick={() => setOperationError(null)}
             style={{ background: "transparent", border: "none", color: "inherit", cursor: "pointer" }}
           >
-            ✕
+            <ThemeIcon name="close" size={14} />
           </button>
         </div>
       )}
@@ -366,7 +390,9 @@ export function WorkspaceLayout({
             fontSize: "12px",
           }}
         >
-          <span>🪟 Detached Workspace Window ({windowId})</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
+            <ThemeIcon name="appWindow" size={13} /> Detached Workspace Window ({windowId})
+          </span>
           <button
             type="button"
             onClick={() => void handleRedock()}
@@ -397,11 +423,10 @@ export function WorkspaceLayout({
             onOpenUri={(uri, title) =>
               dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } })
             }
-            onCreateNote={onCreateNote}
-            onOpenQuickCapture={onOpenQuickCapture}
             onSearch={onSearch}
             showLineNumbers={showLineNumbers}
             onToggleLineNumbers={onToggleLineNumbers}
+            onOpenPreferences={onOpenPreferences}
             onOpenMigrationWizard={onOpenMigrationWizard}
             onOpenSyncSettings={onOpenSyncSettings}
             renderRecorderPanel={renderRecorderPanel}
@@ -421,6 +446,99 @@ export function WorkspaceLayout({
             position: "relative",
           }}
         >
+          {(onCreateNote || onOpenQuickCapture) && (
+            <div
+              role="toolbar"
+              aria-label="Quick Actions"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: "8px",
+                padding: "4px 10px",
+                background: "#181a1f",
+                borderBottom: "1px solid #282c34",
+                flexWrap: "wrap",
+              }}
+            >
+              {onCreateNote && (
+                <button
+                  type="button"
+                  onClick={() => setCreatingNote((prev) => !prev)}
+                  style={{
+                    background: "#2c313c",
+                    color: "#dcdfe4",
+                    border: "1px solid #3e4451",
+                    padding: "3px 9px",
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    fontSize: "11px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }}
+                >
+                  <ThemeIcon name="plus" size={12} /> + New Note
+                </button>
+              )}
+              {onOpenQuickCapture && (
+                <button
+                  type="button"
+                  onClick={onOpenQuickCapture}
+                  style={{
+                    background: "#2c313c",
+                    color: "#dcdfe4",
+                    border: "1px solid #3e4451",
+                    padding: "3px 9px",
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    fontSize: "11px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "5px",
+                  }}
+                >
+                  <ThemeIcon name="calendar" size={12} /> New Event
+                </button>
+              )}
+              {creatingNote && (
+                <form
+                  onSubmit={handleCreateNoteSubmit}
+                  style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+                >
+                  <input
+                    aria-label="Note path"
+                    type="text"
+                    placeholder="notes/idea.md"
+                    value={newNotePath}
+                    onChange={(e) => setNewNotePath(e.target.value)}
+                    style={{
+                      width: "180px",
+                      background: "#111317",
+                      color: "#dcdfe4",
+                      border: "1px solid #3e4451",
+                      borderRadius: "4px",
+                      padding: "3px 6px",
+                      fontSize: "12px",
+                    }}
+                  />
+                  <button
+                    type="submit"
+                    style={{
+                      background: "#2c313c",
+                      color: "#dcdfe4",
+                      border: "1px solid #3e4451",
+                      borderRadius: "4px",
+                      padding: "3px 8px",
+                      cursor: "pointer",
+                      fontSize: "11px",
+                    }}
+                  >
+                    Create
+                  </button>
+                </form>
+              )}
+            </div>
+          )}
           <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
             {tabState.paneOrder.map((paneId) => {
               const pane = tabState.panes[paneId];
@@ -508,10 +626,12 @@ export function WorkspaceLayout({
                             border: "none",
                             color: tab.pinned ? "#e5c07b" : "#5c6370",
                             cursor: "pointer",
-                            fontSize: "11px",
+                            display: "inline-flex",
+                            alignItems: "center",
+                            padding: "2px",
                           }}
                         >
-                          📌
+                          <ThemeIcon name="pin" size={12} />
                         </button>
 
                         {!tab.pinned && (
@@ -528,10 +648,12 @@ export function WorkspaceLayout({
                               border: "none",
                               color: "#7f848e",
                               cursor: "pointer",
-                              fontSize: "12px",
+                              display: "inline-flex",
+                              alignItems: "center",
+                              padding: "2px",
                             }}
                           >
-                            ×
+                            <ThemeIcon name="close" size={12} />
                           </button>
                         )}
                       </div>
@@ -559,9 +681,11 @@ export function WorkspaceLayout({
                           border: "none",
                           color: "#9da5b4",
                           cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
                         }}
                       >
-                        ⫿
+                        <ThemeIcon name="splitPane" size={13} />
                       </button>
 
                       <button
@@ -577,9 +701,11 @@ export function WorkspaceLayout({
                           border: "none",
                           color: "#9da5b4",
                           cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
                         }}
                       >
-                        🧹
+                        <ThemeIcon name="closeUnpinned" size={13} />
                       </button>
 
                       <button
@@ -598,9 +724,11 @@ export function WorkspaceLayout({
                           border: "none",
                           color: toolPanel.backlinksDrawerOpen ? "#61afef" : "#9da5b4",
                           cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
                         }}
                       >
-                        🔗
+                        <ThemeIcon name="link" size={13} />
                       </button>
 
                       <button
@@ -619,6 +747,8 @@ export function WorkspaceLayout({
                           border: "none",
                           color: toolPanel.historyDrawerOpen ? "#e5c07b" : "#9da5b4",
                           cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
                         }}
                       >
                         <ThemeIcon name="history" size={13} />
@@ -637,9 +767,11 @@ export function WorkspaceLayout({
                           border: "none",
                           color: "#9da5b4",
                           cursor: "pointer",
+                          display: "inline-flex",
+                          alignItems: "center",
                         }}
                       >
-                        ⧉
+                        <ThemeIcon name="undock" size={13} />
                       </button>
                     </div>
                   </div>

@@ -27,6 +27,8 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   saveNote: (relPath, content) => Call.ByName(`${WORKSPACE_SVC}.SaveNote`, relPath, content),
   quickCapture: (text, linkedNotes) =>
     Call.ByName(`${WORKSPACE_SVC}.QuickCapture`, text, linkedNotes),
+  createEvent: (title, occurredAtISO, linkedNotes, body) =>
+    Call.ByName(`${WORKSPACE_SVC}.CreateEvent`, title, occurredAtISO, linkedNotes, body),
   getDailyNote: (dateYYYYMMDD) => Call.ByName(`${WORKSPACE_SVC}.GetDailyNote`, dateYYYYMMDD),
   listTodos: (filterMode) => Call.ByName(`${WORKSPACE_SVC}.ListTodos`, filterMode),
   toggleTodo: (relPath, lineNumber, lineFingerprint, checked) =>

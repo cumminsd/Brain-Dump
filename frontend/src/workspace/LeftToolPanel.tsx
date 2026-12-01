@@ -57,11 +57,10 @@ export interface LeftToolPanelProps {
   isRecording?: boolean;
   onChange: (next: LeftToolPanelState) => void;
   onOpenUri?: (uri: string, title?: string) => void;
-  onCreateNote?: (relPath: string) => void | Promise<void>;
-  onOpenQuickCapture?: () => void;
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
+  onOpenPreferences?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
   renderRecorderPanel?: () => ReactNode;
@@ -174,11 +173,10 @@ export function LeftToolPanel({
   isRecording = false,
   onChange,
   onOpenUri,
-  onCreateNote,
-  onOpenQuickCapture,
   onSearch,
   showLineNumbers = false,
   onToggleLineNumbers,
+  onOpenPreferences,
   onOpenMigrationWizard,
   onOpenSyncSettings,
   renderRecorderPanel,
@@ -188,30 +186,8 @@ export function LeftToolPanel({
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
-  const [creatingNote, setCreatingNote] = useState(false);
-  const [newNotePath, setNewNotePath] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<LeftPanelSearchHit[]>([]);
-
-  const handleCreateNoteSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    const trimmed = newNotePath.trim();
-    if (!trimmed || !onCreateNote) {
-      return;
-    }
-    const clean = trimmed.replace(/\\/g, "/").replace(/^\/+/, "");
-    const parts = clean.split("/");
-    if (parts.length > 1) {
-      const nextExpanded = new Set(state.expandedFolders);
-      for (let i = 1; i < parts.length; i += 1) {
-        nextExpanded.add(parts.slice(0, i).join("/"));
-      }
-      onChange({ ...state, expandedFolders: Array.from(nextExpanded) });
-    }
-    await onCreateNote(trimmed);
-    setNewNotePath("");
-    setCreatingNote(false);
-  };
 
   const handleSearchSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -392,85 +368,6 @@ export function LeftToolPanel({
 
           {state.activeTool === "explorer" && (
             <div>
-              {(onCreateNote || onOpenQuickCapture) && (
-                <div style={{ display: "flex", gap: "6px", marginBottom: "8px", flexWrap: "wrap" }}>
-                  {onCreateNote && (
-                    <button
-                      type="button"
-                      onClick={() => setCreatingNote((prev) => !prev)}
-                      style={{
-                        background: "#2c313c",
-                        color: "#dcdfe4",
-                        border: "1px solid #3e4451",
-                        padding: "4px 8px",
-                        borderRadius: "4px",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                      }}
-                    >
-                      + New Note
-                    </button>
-                  )}
-                  {onOpenQuickCapture && (
-                    <button
-                      type="button"
-                      onClick={onOpenQuickCapture}
-                      style={{
-                        background: "#2c313c",
-                        color: "#61afef",
-                        border: "1px solid #3e4451",
-                        padding: "4px 8px",
-                        borderRadius: "4px",
-                        cursor: "pointer",
-                        fontSize: "11px",
-                      }}
-                    >
-                      <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
-                        <ThemeIcon name="calendar" size={12} /> New Event
-                      </span>
-                    </button>
-                  )}
-                </div>
-              )}
-              {creatingNote && (
-                <form
-                  onSubmit={handleCreateNoteSubmit}
-                  style={{ display: "flex", gap: "4px", marginBottom: "8px" }}
-                >
-                  <input
-                    aria-label="Note path"
-                    type="text"
-                    placeholder="notes/idea.md"
-                    value={newNotePath}
-                    onChange={(e) => setNewNotePath(e.target.value)}
-                    style={{
-                      flex: 1,
-                      minWidth: 0,
-                      background: "#181a1f",
-                      color: "#dcdfe4",
-                      border: "1px solid #3e4451",
-                      borderRadius: "4px",
-                      padding: "4px 6px",
-                      fontSize: "12px",
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    style={{
-                      background: "#61afef",
-                      color: "#181a1f",
-                      border: "none",
-                      borderRadius: "4px",
-                      padding: "4px 8px",
-                      fontWeight: 600,
-                      cursor: "pointer",
-                      fontSize: "11px",
-                    }}
-                  >
-                    Create
-                  </button>
-                </form>
-              )}
               <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
               {buildVisibleExplorerTree(files, state.expandedFolders).map(({ item, depth }) => {
                 const indentPx = 6 + depth * 14;
@@ -667,6 +564,28 @@ export function LeftToolPanel({
 
           {state.activeTool === "settings" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px", color: "#dcdfe4" }}>
+              {onOpenPreferences && (
+                <button
+                  type="button"
+                  onClick={onOpenPreferences}
+                  style={{
+                    background: "#2c313c",
+                    color: "#dcdfe4",
+                    border: "1px solid #3e4451",
+                    padding: "6px 10px",
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    fontSize: "12px",
+                    textAlign: "left",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "6px",
+                  }}
+                >
+                  <ThemeIcon name="settings" size={13} />
+                  Preferences...
+                </button>
+              )}
               <label
                 style={{
                   display: "flex",

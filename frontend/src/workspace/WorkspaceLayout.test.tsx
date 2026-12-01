@@ -50,17 +50,17 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(screen.getByTestId("workspace-tab-Projects/Project-Alpha.md")).toBeInTheDocument();
     expect(screen.getByTestId("workspace-tab-People/Sara.md")).toBeInTheDocument();
 
-    // Pin Sara.md -> moves left of unpinned Project-Alpha.md and hides its close × button
-    fireEvent.click(screen.getByRole("button", { name: /Pin Sara\.md/i }));
-    expect(screen.queryByRole("button", { name: /Close Sara\.md/i })).not.toBeInTheDocument();
-    expect(screen.getByRole("button", { name: /Close Project-Alpha\.md/i })).toBeInTheDocument();
+    // Pin Sara -> moves left of unpinned Project-Alpha and hides its close button
+    fireEvent.click(screen.getByRole("button", { name: /^Pin Sara$/i }));
+    expect(screen.queryByRole("button", { name: /^Close Sara$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Close Project-Alpha$/i })).toBeInTheDocument();
 
-    // Emit live refactor.moved event -> Sara.md tab updates to Coworkers/Sara-Chen.md while staying pinned
+    // Emit live refactor.moved event -> Sara tab updates to Coworkers/Sara-Chen.md while staying pinned
     act(() => {
       moveListener?.({ oldPath: "People/Sara.md", newPath: "Coworkers/Sara-Chen.md" });
     });
     expect(screen.getByTestId("workspace-tab-Coworkers/Sara-Chen.md")).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Close Sara-Chen\.md/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Close Sara-Chen$/i })).not.toBeInTheDocument();
 
     // Close Unpinned Tabs removes Project-Alpha.md while preserving pinned Sara-Chen.md
     fireEvent.click(screen.getByRole("button", { name: /Close Unpinned Tabs/i }));

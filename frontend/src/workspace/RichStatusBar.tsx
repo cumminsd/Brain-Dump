@@ -73,12 +73,22 @@ export function RichStatusBar({
       }}
     >
       <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
-        <span data-testid="status-mind-name" style={{ color: "#e5c07b", fontWeight: 600 }}>
-          🧠 {mindName}
+        <span
+          data-testid="status-mind-name"
+          style={{ color: "#e5c07b", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}
+        >
+          <ThemeIcon name="brain" size={12} /> {mindName}
         </span>
 
-        <span style={{ color: saveState === "saved" ? "#98c379" : "#e5c07b" }}>
-          💾 {saveLabel}
+        <span
+          style={{
+            color: saveState === "saved" ? "#98c379" : "#e5c07b",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "4px",
+          }}
+        >
+          <ThemeIcon name="save" size={12} /> {saveLabel}
         </span>
 
         {syncStatus.state === "conflict" ? (
@@ -93,9 +103,12 @@ export function RichStatusBar({
               padding: "1px 6px",
               fontSize: "11px",
               cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
             }}
           >
-            ⚠️ {syncStatus.label}
+            <ThemeIcon name="warning" size={12} /> {syncStatus.label}
           </button>
         ) : syncStatus.state === "error" || syncStatus.state === "offline" ? (
           <span
@@ -110,9 +123,12 @@ export function RichStatusBar({
               borderRadius: "3px",
               padding: "1px 6px",
               fontWeight: 600,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
             }}
           >
-            {syncStatus.state === "error" ? "❌" : "📴"} {syncStatus.label}
+            <ThemeIcon name={syncStatus.state === "error" ? "error" : "cloudOff"} size={12} /> {syncStatus.label}
             {syncStatus.errorMessage ? `: ${syncStatus.errorMessage}` : ""}
           </span>
         ) : onTriggerSync && syncStatus.state !== "disabled" ? (
@@ -128,12 +144,17 @@ export function RichStatusBar({
               fontSize: "11px",
               cursor: syncStatus.state === "syncing" ? "default" : "pointer",
               padding: 0,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
             }}
           >
-            ☁️ {syncStatus.label}
+            <ThemeIcon name="cloud" size={12} /> {syncStatus.label}
           </button>
         ) : (
-          <span>☁️ {syncStatus.label}</span>
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <ThemeIcon name="cloud" size={12} /> {syncStatus.label}
+          </span>
         )}
 
         {recordingTimer && (
@@ -161,15 +182,17 @@ export function RichStatusBar({
       </div>
 
       <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
-        <span>🧹 {assetTrashSummary}</span>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          <ThemeIcon name="trash" size={12} /> {assetTrashSummary}
+        </span>
 
         <span style={{ color: formatStatus.ok ? "#98c379" : "#e06c75", display: "inline-flex", alignItems: "center", gap: "4px" }}>
           <ThemeIcon name={formatStatus.ok ? "check" : "warning"} size={12} /> {formatStatus.message}
         </span>
 
         {undockedWindowCount > 0 && (
-          <span>
-            🪟 {undockedWindowCount} Undocked{" "}
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <ThemeIcon name="appWindow" size={12} /> {undockedWindowCount} Undocked{" "}
             {undockedWindowCount === 1 ? "Window" : "Windows"}
           </span>
         )}

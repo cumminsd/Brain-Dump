@@ -97,6 +97,18 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     // Direct file rename Coworkers/Sara.md -> Coworkers/Sara-Chen.md updates title too
     state = applyFileMove(state, "Coworkers/Sara.md", "Coworkers/Sara-Chen.md");
     expect(state.panes[paneId].tabs[0].uri).toBe("Coworkers/Sara-Chen.md");
-    expect(state.panes[paneId].tabs[0].title).toBe("Sara-Chen.md");
+    expect(state.panes[paneId].tabs[0].title).toBe("Sara-Chen");
+  });
+
+  it("derives tab titles as filename without path or extension", () => {
+    let state = createInitialTabModelState();
+    state = openOrFocusTab(state, { uri: "notes/deep/idea.md" });
+    state = openOrFocusTab(state, { uri: "events/2026-12-01T12-50.md" });
+    state = openOrFocusTab(state, { uri: "assets/images/diagram.png" });
+    state = openOrFocusTab(state, { uri: "daily://2026-12-01" });
+    state = openOrFocusTab(state, { uri: "todos://board", title: "Todos" });
+
+    const titles = state.panes[state.activePaneId].tabs.map((t) => t.title);
+    expect(titles).toEqual(["idea", "2026-12-01T12-50", "diagram", "2026-12-01", "Todos"]);
   });
 });

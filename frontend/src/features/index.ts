@@ -8,6 +8,12 @@ export { QuickCaptureModal } from "./QuickCaptureModal";
 export { MigrationWizardModal } from "./MigrationWizardModal";
 export { ConflictResolutionModal } from "./ConflictResolutionModal";
 export { SyncSettingsModal } from "./SyncSettingsModal";
+export {
+  PreferencesModal,
+  roundDateToMinutes,
+  type EventTimeRoundingMinutes,
+  type PreferencesModalProps,
+} from "./PreferencesModal";
 export { RecorderPanel, formatDuration } from "./RecorderPanel";
 export { AIAssistantPanel } from "./AIAssistantPanel";
 

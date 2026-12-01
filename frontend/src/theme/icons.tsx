@@ -1,22 +1,39 @@
 import {
   AlertTriangle,
+  AppWindow,
+  Brain,
   Calendar,
   Check,
   CheckSquare,
   ChevronDown,
   ChevronRight,
+  Cloud,
+  CloudOff,
+  Columns2,
   Copy,
+  Eraser,
+  ExternalLink,
+  FileSpreadsheet,
   FileText,
   Folder,
   FolderOpen,
   History,
+  Image,
+  Link2,
   Lock,
   Mic,
+  Paperclip,
   Pencil,
+  Pin,
+  Plus,
+  Presentation,
+  Save,
   Search,
   Settings,
   Sparkles,
+  Trash2,
   X,
+  XCircle,
   type LucideIcon,
 } from "lucide-react";
 import { renderToStaticMarkup } from "react-dom/server";
@@ -40,7 +57,26 @@ export type AppIconName =
   | "close"
   | "edit"
   | "chevronDown"
-  | "chevronRight";
+  | "chevronRight"
+  | "pin"
+  | "splitPane"
+  | "closeUnpinned"
+  | "link"
+  | "undock"
+  | "appWindow"
+  | "brain"
+  | "save"
+  | "cloud"
+  | "cloudOff"
+  | "error"
+  | "trash"
+  | "plus"
+  | "fileImage"
+  | "filePdf"
+  | "fileDoc"
+  | "fileSheet"
+  | "filePresentation"
+  | "paperclip";
 
 export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   explorer: Folder,
@@ -62,6 +98,25 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   edit: Pencil,
   chevronDown: ChevronDown,
   chevronRight: ChevronRight,
+  pin: Pin,
+  splitPane: Columns2,
+  closeUnpinned: Eraser,
+  link: Link2,
+  undock: ExternalLink,
+  appWindow: AppWindow,
+  brain: Brain,
+  save: Save,
+  cloud: Cloud,
+  cloudOff: CloudOff,
+  error: XCircle,
+  trash: Trash2,
+  plus: Plus,
+  fileImage: Image,
+  filePdf: FileText,
+  fileDoc: FileText,
+  fileSheet: FileSpreadsheet,
+  filePresentation: Presentation,
+  paperclip: Paperclip,
 };
 
 export interface ThemeIconProps {
