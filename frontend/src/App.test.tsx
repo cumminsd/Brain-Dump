@@ -314,7 +314,7 @@ describe("Brain Dump Workspace Shell", () => {
     const readNote = vi
       .fn()
       .mockRejectedValueOnce(new Error("transient read failure"))
-      .mockResolvedValueOnce({
+      .mockResolvedValue({
         relPath: "inbox.md",
         title: "inbox",
         content: "# Recovered\n",
@@ -378,9 +378,10 @@ describe("Brain Dump Workspace Shell", () => {
       expect(fakeWorkspace.toggleTodo).toHaveBeenCalledWith("inbox.md", 2, "fp-1", true);
     });
 
-    // Opening another tab updates openTabUris, allowing failed readNote("inbox.md") to retry cleanly
+    // Opening another tab updates openTabUris, allowing failed readNote("inbox.md") to retry cleanly,
+    // and toggling a todo refreshes the open note buffer from disk.
     await waitFor(() => {
-      expect(readNote).toHaveBeenCalledTimes(2);
+      expect(readNote).toHaveBeenCalledTimes(3);
     });
   });
 
@@ -806,5 +807,103 @@ describe("Brain Dump Workspace Shell", () => {
 
     globalThis.localStorage?.removeItem("braindump.eventTimeRounding");
     globalThis.localStorage?.removeItem("braindump.showLineNumbers");
+  });
+
+  it("refreshes an open event buffer when its todo is toggled from TodoBoardView", async () => {
+    const eventPath = "events/2026-12-01T14-00.md";
+    let eventContent = "---\ntype: event\n---\n\n# Sync\n\n- [ ] Ship fix\n";
+    const toggleTodo = vi.fn().mockImplementation(async () => {
+      eventContent = "---\ntype: event\n---\n\n# Sync\n\n- [x] Ship fix [completed:: 2026-12-01]\n";
+      return {
+        todoId: "t-evt-1",
+        sourcePath: eventPath,
+        lineNumber: 7,
+        lineFingerprint: "fp-evt-1",
+        text: "Ship fix",
+        completed: true,
+        sourceKind: "event",
+      };
+    });
+    const readNote = vi.fn().mockImplementation(async (relPath: string) => ({
+      relPath,
+      title: "2026-12-01T14-00",
+      content: eventContent,
+      isEvent: true,
+    }));
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Minds/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Minds/Personal", active: true }],
+        files: [{ path: eventPath, name: "2026-12-01T14-00.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([
+        { path: eventPath, name: "2026-12-01T14-00.md", isDir: false },
+      ]),
+      readNote,
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn().mockResolvedValue({
+        id: "evt-1",
+        relPath: eventPath,
+        title: "Sync",
+        occurredAt: "2026-12-01T14:00:00Z",
+        body: "- [ ] Ship fix",
+        rawMarkdown: eventContent,
+      }),
+      getDailyNote: vi.fn().mockResolvedValue({ date: "2026-12-01", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([
+        {
+          todoId: "t-evt-1",
+          sourcePath: eventPath,
+          lineNumber: 7,
+          lineFingerprint: "fp-evt-1",
+          text: "Ship fix",
+          completed: false,
+          sourceKind: "event",
+        },
+      ]),
+      toggleTodo,
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            version: "0.1.0-dev",
+            ready: true,
+            checkedAt: "2026-12-01T14:00:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    // Wait for workspace to finish loading, then create/open the event tab via New Event
+    await screen.findByRole("button", { name: /events/i });
+    fireEvent.click(screen.getByRole("button", { name: /New Event/i }));
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("Ship fix");
+    });
+
+    // Open Todo Board and check off the todo
+    fireEvent.click(screen.getByRole("button", { name: /^Todos$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Open Todo Board/i }));
+    const checkbox = await screen.findByRole("checkbox");
+    fireEvent.click(checkbox);
+
+    await waitFor(() => {
+      expect(toggleTodo).toHaveBeenCalledWith(eventPath, 7, "fp-evt-1", true);
+    });
+
+    // Switch back to the event tab -> updated checked content must be shown
+    const tabBtn = screen.getByTestId(`workspace-tab-${eventPath}`).querySelector("button")!;
+    fireEvent.click(tabBtn);
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("completed: 2026-12-01");
+    });
   });
 });

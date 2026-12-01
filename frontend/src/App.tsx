@@ -727,6 +727,21 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           target.lineFingerprint,
           completed,
         );
+        if (
+          loadedNotesRef.current[target.sourcePath] &&
+          pendingSavesRef.current[target.sourcePath] === undefined
+        ) {
+          const updatedDoc = await workspaceGateway.readNote(target.sourcePath);
+          if (
+            updatedDoc?.content !== undefined &&
+            pendingSavesRef.current[target.sourcePath] === undefined
+          ) {
+            setNoteBuffers((prev) => ({ ...prev, [target.sourcePath]: updatedDoc.content }));
+          }
+        }
+        if (target.sourcePath.startsWith("events/")) {
+          setDailyNotesByDate({});
+        }
         await refreshWorkspaceFilesAndTodos();
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Failed to toggle todo");
