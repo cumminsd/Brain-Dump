@@ -590,4 +590,61 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(split2.querySelector('[data-testid="workspace-tab-notes/Third.md"]')).not.toBeNull();
     expect(split2.closest('[data-split-direction="vertical"]')).not.toBeNull();
   });
+
+  it("renames/reschedules an event from the tab right-click context menu via a popup dialog", async () => {
+    const onRescheduleEvent = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WorkspaceLayout
+        mindName="Work Mind"
+        mindPath="/minds/rename-event"
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "ev-1",
+                uri: "events/2026-12-01T10-45-00.md",
+                title: "2026-12-01 10:45",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        onRescheduleEvent={onRescheduleEvent}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-events/2026-12-01T10-45-00.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Rename$/i }));
+    expect(screen.getByRole("dialog", { name: /Rename Event/i })).toBeInTheDocument();
+
+    const dateInput = screen.getByLabelText(/New event date/i) as HTMLInputElement;
+    const timeInput = screen.getByLabelText(/New event time/i) as HTMLInputElement;
+    expect(dateInput.value).toBe("2026-12-01");
+    expect(timeInput.value).toBe("10:45");
+
+    fireEvent.change(dateInput, { target: { value: "2026-12-02" } });
+    fireEvent.change(timeInput, { target: { value: "14:15" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Rename$/i }));
+
+    await waitFor(() => {
+      expect(onRescheduleEvent).toHaveBeenCalledWith(
+        "events/2026-12-01T10-45-00.md",
+        "2026-12-02T14:15:00",
+      );
+    });
+  });
 });

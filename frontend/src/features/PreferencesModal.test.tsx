@@ -42,6 +42,12 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       expect.objectContaining({ themeMode: "light" }),
     );
 
+    // Time format -> 12h
+    fireEvent.change(screen.getByLabelText(/Time format/i), { target: { value: "12h" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ timeFormat: "12h" }),
+    );
+
     // Link color preset
     fireEvent.click(screen.getByRole("button", { name: /Link color Purple/i }));
     expect(onChangePreferences).toHaveBeenLastCalledWith(

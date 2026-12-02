@@ -1,3 +1,5 @@
+import { formatEventDisplayName, type TimeFormat } from "../features/dateHelpers";
+
 export interface CursorPosition {
   line: number;
   column: number;
@@ -121,7 +123,7 @@ function basenameOfPath(uri: string): string {
  * Formats a tab title from a file URI or filename by stripping directory paths
  * and the trailing file extension (while preserving virtual URIs like daily://).
  */
-export function formatTabTitle(uriOrTitle: string): string {
+export function formatTabTitle(uriOrTitle: string, timeFormat?: TimeFormat): string {
   if (uriOrTitle.startsWith("daily://")) {
     return uriOrTitle.slice("daily://".length);
   }
@@ -130,7 +132,8 @@ export function formatTabTitle(uriOrTitle: string): string {
   }
   const base = basenameOfPath(uriOrTitle);
   const dot = base.lastIndexOf(".");
-  return dot > 0 ? base.slice(0, dot) : base;
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+  return formatEventDisplayName(stem, timeFormat);
 }
 
 function normalizeRelPath(raw: string): string {

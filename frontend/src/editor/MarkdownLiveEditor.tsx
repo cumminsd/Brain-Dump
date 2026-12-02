@@ -1,9 +1,13 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, dropCursor, keymap, lineNumbers } from "@codemirror/view";
+import { tags } from "@lezer/highlight";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { ThemeIcon } from "../theme";
 import { getDefaultHighlighter } from "../blocks/highlighter";
 import {
   CodeBlockRegistry,
@@ -33,6 +37,7 @@ import {
   type TodoToggleEvent,
 } from "./todoPillExtension";
 import { wikiLinkExtension, type EmbedDescriptor } from "./wikiLinkExtension";
+import type { TimeFormat } from "../features/dateHelpers";
 
 export interface MarkdownLiveEditorHandle {
   getView: () => EditorView | null;
@@ -56,6 +61,9 @@ export interface MarkdownLiveEditorProps {
   resolveUrlTitle?: (url: string) => Promise<string | null | undefined>;
   onClipboardError?: (error: unknown) => void;
   showLineNumbers?: boolean;
+  timeFormat?: TimeFormat;
+  sourceMode?: boolean;
+  onOpenProperties?: () => void;
   isEvent?: boolean;
   themeMode?: "dark" | "light";
   availableWikiTargets?: Array<string | { path: string; aliases?: string[] }>;
@@ -89,6 +97,7 @@ function buildEditorTheme(isDark: boolean) {
         caretColor: "var(--bd-link-color, #61afef)",
         fontSize: "var(--bd-font-size-document, 15px)",
         minHeight: "100%",
+        paddingRight: "56px",
       },
       ".cm-cursor, .cm-dropCursor": {
         borderLeftColor: "var(--bd-link-color, #61afef)",
@@ -124,6 +133,25 @@ function buildEditorTheme(isDark: boolean) {
     },
     { dark: isDark },
   );
+}
+
+function buildSourceModeExtensions(isLight: boolean) {
+  const highlightStyle = HighlightStyle.define([
+    { tag: tags.heading, color: isLight ? "#0550ae" : "#61afef", fontWeight: "700" },
+    { tag: tags.strong, color: isLight ? "#953800" : "#d19a66", fontWeight: "700" },
+    { tag: tags.emphasis, color: isLight ? "#6639ba" : "#c678dd", fontStyle: "italic" },
+    { tag: [tags.link, tags.url], color: isLight ? "#0969da" : "#56b6c2", textDecoration: "underline" },
+    { tag: tags.monospace, color: isLight ? "#116329" : "#98c379" },
+    { tag: tags.quote, color: isLight ? "#57606a" : "#7f848e", fontStyle: "italic" },
+    { tag: [tags.processingInstruction, tags.meta, tags.punctuation], color: isLight ? "#6e7781" : "#5c6370" },
+  ]);
+  const monoTheme = EditorView.theme({
+    ".cm-content": {
+      fontFamily: "var(--bd-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)",
+      fontSize: "var(--bd-font-size-code, 13px)",
+    },
+  });
+  return [markdown({ base: markdownLanguage }), syntaxHighlighting(highlightStyle), monoTheme];
 }
 
 const editorDarkTheme = buildEditorTheme(true);
@@ -259,10 +287,15 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const frontmatterCompartmentRef = useRef(new Compartment());
     const themeCompartmentRef = useRef(new Compartment());
     const livePreviewCompartmentRef = useRef(new Compartment());
+    const wikiLinkCompartmentRef = useRef(new Compartment());
+    const highlightCompartmentRef = useRef(new Compartment());
+    const todoPillCompartmentRef = useRef(new Compartment());
+    const sourceModeCompartmentRef = useRef(new Compartment());
     const propsRef = useRef(props);
     // Last text the editor itself reported; lets the value effect skip re-serializing on echo.
     const lastEmittedRef = useRef<string | null>(null);
-    const [showProperties, setShowProperties] = useState(false);
+    const [internalSourceMode, setInternalSourceMode] = useState(false);
+    const isSourceMode = props.sourceMode ?? internalSourceMode;
     const [selection, setSelection] = useState<SelectionInfo>({
       hasSelection: false,
       activeColor: null,
@@ -321,47 +354,62 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               initial.themeMode === "light" ? editorLightTheme : editorDarkTheme,
             ),
             lineNumbersCompartmentRef.current.of(initial.showLineNumbers ? lineNumbers() : []),
-            frontmatterCompartmentRef.current.of(hiddenFrontmatterField),
-            highlightExtension(),
-            livePreviewCompartmentRef.current.of(
-              livePreviewExtension({
-                highlighter: getDefaultHighlighter(
-                  initial.themeMode === "light" ? "light-plus" : "dark-plus",
-                ),
-                shouldRenderFencedBlock: (lang) =>
-                  (latest().codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
-                renderFencedBlock: (lang, code, onEditSource) => {
-                  const dom = document.createElement("div");
-                  const root = createRoot(dom);
-                  const reg = latest().codeBlockRegistry ?? fallbackCodeBlockRegistry;
-                  const norm = normalizeLanguage(lang);
-                  root.render(
-                    <FencedCodeBlock
-                      registry={reg}
-                      language={lang}
-                      code={code}
-                      hideHeader={norm === "mermaid"}
-                      onEditSource={onEditSource}
-                    />,
-                  );
-                  return {
-                    dom,
-                    destroy: () => queueMicrotask(() => root.unmount()),
-                  };
-                },
-              }),
+            frontmatterCompartmentRef.current.of(initial.sourceMode ? [] : hiddenFrontmatterField),
+            sourceModeCompartmentRef.current.of(
+              initial.sourceMode ? buildSourceModeExtensions(initial.themeMode === "light") : [],
             ),
-            wikiLinkExtension({
-              onOpenOrCreateWikiLink: (target, opts) => latest().onOpenOrCreateWikiLink?.(target, opts),
-              onOpenExternalUrl: (url) => latest().onOpenExternalUrl?.(url),
-              renderEmbedWidget: initial.renderEmbedWidget
-                ? (embed) => latest().renderEmbedWidget!(embed)
-                : undefined,
-            }),
-            todoPillExtension({
-              onToggleTodo: (e) => latest().onToggleTodo?.(e),
-              onTodoPropertyClick: (e) => latest().onTodoPropertyClick?.(e),
-            }),
+            highlightCompartmentRef.current.of(initial.sourceMode ? [] : highlightExtension()),
+            livePreviewCompartmentRef.current.of(
+              initial.sourceMode
+                ? []
+                : livePreviewExtension({
+                    highlighter: getDefaultHighlighter(
+                      initial.themeMode === "light" ? "light-plus" : "dark-plus",
+                    ),
+                    shouldRenderFencedBlock: (lang) =>
+                      (latest().codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
+                    renderFencedBlock: (lang, code, onEditSource) => {
+                      const dom = document.createElement("div");
+                      const root = createRoot(dom);
+                      const reg = latest().codeBlockRegistry ?? fallbackCodeBlockRegistry;
+                      const norm = normalizeLanguage(lang);
+                      root.render(
+                        <FencedCodeBlock
+                          registry={reg}
+                          language={lang}
+                          code={code}
+                          hideHeader={norm === "mermaid"}
+                          onEditSource={onEditSource}
+                        />,
+                      );
+                      return {
+                        dom,
+                        destroy: () => queueMicrotask(() => root.unmount()),
+                      };
+                    },
+                  }),
+            ),
+            wikiLinkCompartmentRef.current.of(
+              initial.sourceMode
+                ? []
+                : wikiLinkExtension({
+                    onOpenOrCreateWikiLink: (target, opts) =>
+                      latest().onOpenOrCreateWikiLink?.(target, opts),
+                    onOpenExternalUrl: (url) => latest().onOpenExternalUrl?.(url),
+                    renderEmbedWidget: initial.renderEmbedWidget
+                      ? (embed) => latest().renderEmbedWidget!(embed)
+                      : undefined,
+                    getTimeFormat: () => latest().timeFormat ?? "24h",
+                  }),
+            ),
+            todoPillCompartmentRef.current.of(
+              initial.sourceMode
+                ? []
+                : todoPillExtension({
+                    onToggleTodo: (e) => latest().onToggleTodo?.(e),
+                    onTodoPropertyClick: (e) => latest().onTodoPropertyClick?.(e),
+                  }),
+            ),
             EditorState.changeFilter.of((tr) => {
               if (latest().isEvent || tr.annotation(externalValue)) {
                 return true;
@@ -527,61 +575,67 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       const view = viewRef.current;
       if (!view) return;
       const isLight = props.themeMode === "light";
+      const isSource = Boolean(isSourceMode);
       view.dispatch({
         effects: [
           themeCompartmentRef.current.reconfigure(isLight ? editorLightTheme : editorDarkTheme),
+          frontmatterCompartmentRef.current.reconfigure(isSource ? [] : hiddenFrontmatterField),
+          sourceModeCompartmentRef.current.reconfigure(
+            isSource ? buildSourceModeExtensions(isLight) : [],
+          ),
+          highlightCompartmentRef.current.reconfigure(isSource ? [] : highlightExtension()),
           livePreviewCompartmentRef.current.reconfigure(
-            livePreviewExtension({
-              highlighter: getDefaultHighlighter(isLight ? "light-plus" : "dark-plus"),
-              shouldRenderFencedBlock: (lang) =>
-                (propsRef.current.codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
-              renderFencedBlock: (lang, code, onEditSource) => {
-                const dom = document.createElement("div");
-                const root = createRoot(dom);
-                const reg = propsRef.current.codeBlockRegistry ?? fallbackCodeBlockRegistry;
-                const norm = normalizeLanguage(lang);
-                root.render(
-                  <FencedCodeBlock
-                    registry={reg}
-                    language={lang}
-                    code={code}
-                    hideHeader={norm === "mermaid"}
-                    onEditSource={onEditSource}
-                  />,
-                );
-                return {
-                  dom,
-                  destroy: () => queueMicrotask(() => root.unmount()),
-                };
-              },
-            }),
+            isSource
+              ? []
+              : livePreviewExtension({
+                  highlighter: getDefaultHighlighter(isLight ? "light-plus" : "dark-plus"),
+                  shouldRenderFencedBlock: (lang) =>
+                    (propsRef.current.codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
+                  renderFencedBlock: (lang, code, onEditSource) => {
+                    const dom = document.createElement("div");
+                    const root = createRoot(dom);
+                    const reg = propsRef.current.codeBlockRegistry ?? fallbackCodeBlockRegistry;
+                    const norm = normalizeLanguage(lang);
+                    root.render(
+                      <FencedCodeBlock
+                        registry={reg}
+                        language={lang}
+                        code={code}
+                        hideHeader={norm === "mermaid"}
+                        onEditSource={onEditSource}
+                      />,
+                    );
+                    return {
+                      dom,
+                      destroy: () => queueMicrotask(() => root.unmount()),
+                    };
+                  },
+                }),
+          ),
+          wikiLinkCompartmentRef.current.reconfigure(
+            isSource
+              ? []
+              : wikiLinkExtension({
+                  onOpenOrCreateWikiLink: (target, opts) =>
+                    propsRef.current.onOpenOrCreateWikiLink?.(target, opts),
+                  onOpenExternalUrl: (url) => propsRef.current.onOpenExternalUrl?.(url),
+                  renderEmbedWidget: propsRef.current.renderEmbedWidget
+                    ? (embed) => propsRef.current.renderEmbedWidget!(embed)
+                    : undefined,
+                  getTimeFormat: () => propsRef.current.timeFormat ?? "24h",
+                }),
+          ),
+          todoPillCompartmentRef.current.reconfigure(
+            isSource
+              ? []
+              : todoPillExtension({
+                  onToggleTodo: (e) => propsRef.current.onToggleTodo?.(e),
+                  onTodoPropertyClick: (e) => propsRef.current.onTodoPropertyClick?.(e),
+                }),
           ),
         ],
       });
-    }, [props.themeMode]);
-
-    useEffect(() => {
-      const view = viewRef.current;
-      if (!view) return;
-      view.dispatch({
-        effects: frontmatterCompartmentRef.current.reconfigure(
-          showProperties ? [] : hiddenFrontmatterField,
-        ),
-      });
-    }, [showProperties]);
-
-    const handleToggleProperties = () => {
-      const next = !showProperties;
-      setShowProperties(next);
-      const view = viewRef.current;
-      if (next && view && findFrontmatterEndOffset(view.state) === 0) {
-        view.dispatch({
-          changes: { from: 0, to: 0, insert: "---\n\n---\n" },
-          selection: { anchor: 4 },
-        });
-        view.focus();
-      }
-    };
+    }, [isSourceMode, props.themeMode, props.timeFormat]);
 
     const runCommand = (command: (view: EditorView) => boolean) => {
       const view = viewRef.current;
@@ -598,21 +652,58 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           minHeight: "100%",
         }}
       >
-        <div style={{ marginBottom: "6px" }}>
+        <div
+          style={{
+            position: "absolute",
+            top: "4px",
+            right: "8px",
+            zIndex: 5,
+            display: "flex",
+            alignItems: "center",
+            gap: "6px",
+            background: "var(--bd-bg-app, #181a1f)",
+            borderRadius: "4px",
+            padding: "2px 4px",
+          }}
+        >
+          {props.onOpenProperties && (
+            <button
+              type="button"
+              aria-label="Edit Properties"
+              title="Properties"
+              onClick={props.onOpenProperties}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "var(--bd-text-muted, #9da5b4)",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                padding: "2px",
+              }}
+            >
+              <ThemeIcon name="properties" size={14} />
+            </button>
+          )}
           <button
             type="button"
-            onClick={handleToggleProperties}
+            aria-label="Toggle Source Mode"
+            aria-pressed={isSourceMode}
+            title={isSourceMode ? "Switch to Live Preview" : "Switch to Source Mode"}
+            onClick={() => setInternalSourceMode((prev) => !prev)}
             style={{
               background: "transparent",
-              color: "#7f848e",
-              border: "1px solid #282c34",
-              borderRadius: "4px",
-              padding: "2px 8px",
-              fontSize: "11px",
+              border: "none",
+              color: isSourceMode
+                ? "var(--bd-link-color, #61afef)"
+                : "var(--bd-text-muted, #9da5b4)",
               cursor: "pointer",
+              display: "inline-flex",
+              alignItems: "center",
+              padding: "2px",
             }}
           >
-            {showProperties ? "Hide Properties" : "Properties"}
+            <ThemeIcon name="sourceMode" size={14} />
           </button>
         </div>
         {selection.hasSelection && (

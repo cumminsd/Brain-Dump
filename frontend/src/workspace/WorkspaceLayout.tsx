@@ -5,6 +5,7 @@ import "dockview/dist/styles/dockview.css";
 import {
   createInitialTabModelState,
   extractPaneForUndock,
+  formatTabTitle,
   isValidWorkspaceTabModelState,
   tabReducer,
   type DropZone,
@@ -28,6 +29,7 @@ import {
   type NoteBacklinkItem,
 } from "./BacklinksHistoryDrawer";
 import { RichStatusBar, type RichStatusBarProps } from "./RichStatusBar";
+import { formatEventDisplayName, fromDatetimeLocalValue, type TimeFormat } from "../features/dateHelpers";
 
 export interface RefactorMovedPayload {
   oldPath: string;
@@ -69,10 +71,12 @@ export interface WorkspaceLayoutProps {
   onRestoreHistorySnapshot?: (uri: string, snapshotId: string) => void;
   onCreateNote?: (relPath: string) => void | Promise<void>;
   onRenameFile?: (oldPath: string, newPath: string) => void | Promise<void>;
+  onRescheduleEvent?: (eventPath: string, newIsoTimestamp: string) => void | Promise<void>;
   onDeleteFile?: (uri: string) => void | Promise<void>;
   onOpenQuickCapture?: () => void;
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
+  timeFormat?: TimeFormat;
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenPreferences?: () => void;
   onOpenMigrationWizard?: () => void;
@@ -180,10 +184,12 @@ export function WorkspaceLayout({
   onRestoreHistorySnapshot,
   onCreateNote,
   onRenameFile,
+  onRescheduleEvent,
   onDeleteFile,
   onOpenQuickCapture,
   onSearch,
   showLineNumbers,
+  timeFormat,
   onToggleLineNumbers,
   onOpenPreferences,
   onOpenMigrationWizard,
@@ -229,6 +235,13 @@ export function WorkspaceLayout({
   const [renamePathInput, setRenamePathInput] = useState("");
   const [renamingFile, setRenamingFile] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
+  const [pendingRenameEvent, setPendingRenameEvent] = useState<{
+    uri: string;
+    date: string;
+    time: string;
+  } | null>(null);
+  const [reschedulingEvent, setReschedulingEvent] = useState(false);
+  const [rescheduleEventError, setRescheduleEventError] = useState<string | null>(null);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -436,6 +449,10 @@ export function WorkspaceLayout({
   const activePane = tabState.panes[tabState.activePaneId];
   const activeTab = activePane?.tabs.find((t) => t.isActive) ?? null;
   const activeUri = activeTab?.uri ?? null;
+  const getDisplayTabTitle = (tab: WorkspaceTab): string =>
+    tab.uri.startsWith("events/")
+      ? formatTabTitle(tab.uri, timeFormat)
+      : formatEventDisplayName(tab.title, timeFormat);
 
   const handleUndockPane = async (paneId: string) => {
     const pane = tabState.panes[paneId];
@@ -654,7 +671,7 @@ export function WorkspaceLayout({
                   fontSize: "var(--bd-font-size-tabs, 12px)",
                 }}
               >
-                {tab.title}
+                {getDisplayTabTitle(tab)}
               </button>
 
               {tab.pinned ? (
@@ -1116,6 +1133,7 @@ export function WorkspaceLayout({
             files={files}
             openTodoCount={statusBar.openTodoCount}
             isRecording={Boolean(statusBar.recordingTimer)}
+            timeFormat={timeFormat}
             onChange={setToolPanel}
             onOpenUri={(uri, title) =>
               dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } })
@@ -1308,16 +1326,28 @@ export function WorkspaceLayout({
           >
             {tabContextMenu.tab.pinned ? "Unpin" : "Pin"}
           </button>
-          {onRenameFile &&
+          {((!tabContextMenu.tab.uri.startsWith("events/") && onRenameFile) ||
+            (tabContextMenu.tab.uri.startsWith("events/") && onRescheduleEvent)) &&
             !tabContextMenu.tab.uri.startsWith("daily://") &&
-            !tabContextMenu.tab.uri.startsWith("todos://") &&
-            !tabContextMenu.tab.uri.startsWith("events/") && (
+            !tabContextMenu.tab.uri.startsWith("todos://") && (
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
                   const target = tabContextMenu;
                   setTabContextMenu(null);
+                  if (target.tab.uri.startsWith("events/")) {
+                    const match = target.tab.uri.match(
+                      /^events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})/,
+                    );
+                    setRescheduleEventError(null);
+                    setPendingRenameEvent({
+                      uri: target.tab.uri,
+                      date: match?.[1] ?? "",
+                      time: match ? `${match[2]}:${match[3]}` : "00:00",
+                    });
+                    return;
+                  }
                   setRenameError(null);
                   setRenamePathInput(target.tab.uri);
                   setPendingRenameFile({ uri: target.tab.uri, title: target.tab.title });
@@ -1491,6 +1521,157 @@ export function WorkspaceLayout({
                 }}
               >
                 {renamingFile ? "Renaming..." : "Rename"}
+              </button>
+            </div>
+          </form>
+        </div>
+      )}
+
+      {pendingRenameEvent && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Rename Event"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1100,
+            background: "rgba(0, 0, 0, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <form
+            onSubmit={async (ev) => {
+              ev.preventDefault();
+              if (!onRescheduleEvent || !pendingRenameEvent.date || !pendingRenameEvent.time) {
+                return;
+              }
+              setReschedulingEvent(true);
+              setRescheduleEventError(null);
+              try {
+                await onRescheduleEvent(
+                  pendingRenameEvent.uri,
+                  fromDatetimeLocalValue(`${pendingRenameEvent.date}T${pendingRenameEvent.time}`),
+                );
+                setPendingRenameEvent(null);
+              } catch (err: unknown) {
+                setRescheduleEventError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setReschedulingEvent(false);
+              }
+            }}
+            style={{
+              width: "100%",
+              maxWidth: "380px",
+              background: "var(--bd-bg-panel, #21252b)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
+              borderRadius: "8px",
+              padding: "16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+              fontSize: "var(--bd-font-size-system, 13px)",
+            }}
+          >
+            <h3 style={{ margin: 0, fontSize: "1.05em", color: "var(--bd-text-strong, #ffffff)" }}>
+              Rename Event
+            </h3>
+            <div style={{ display: "flex", gap: "8px" }}>
+              <label style={{ display: "flex", flexDirection: "column", gap: "6px", flex: 1 }}>
+                <span style={{ color: "var(--bd-text-muted, #abb2bf)", fontSize: "0.9em" }}>
+                  New event date
+                </span>
+                <input
+                  aria-label="New event date"
+                  type="date"
+                  value={pendingRenameEvent.date}
+                  onChange={(e) =>
+                    setPendingRenameEvent((prev) =>
+                      prev ? { ...prev, date: e.target.value } : prev,
+                    )
+                  }
+                  disabled={reschedulingEvent}
+                  autoFocus
+                  style={{
+                    background: "var(--bd-bg-app, #181a1f)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                    borderRadius: "4px",
+                    padding: "6px 8px",
+                    fontSize: "inherit",
+                  }}
+                />
+              </label>
+              <label style={{ display: "flex", flexDirection: "column", gap: "6px", flex: 1 }}>
+                <span style={{ color: "var(--bd-text-muted, #abb2bf)", fontSize: "0.9em" }}>
+                  New event time
+                </span>
+                <input
+                  aria-label="New event time"
+                  type="time"
+                  step="60"
+                  value={pendingRenameEvent.time}
+                  onChange={(e) =>
+                    setPendingRenameEvent((prev) =>
+                      prev ? { ...prev, time: e.target.value } : prev,
+                    )
+                  }
+                  disabled={reschedulingEvent}
+                  style={{
+                    background: "var(--bd-bg-app, #181a1f)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                    borderRadius: "4px",
+                    padding: "6px 8px",
+                    fontSize: "inherit",
+                  }}
+                />
+              </label>
+            </div>
+            {rescheduleEventError && (
+              <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                {rescheduleEventError}
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                type="button"
+                disabled={reschedulingEvent}
+                onClick={() => {
+                  setPendingRenameEvent(null);
+                  setRescheduleEventError(null);
+                }}
+                style={{
+                  background: "var(--bd-bg-control, #2c313c)",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "1px solid var(--bd-border-strong, #3e4451)",
+                  borderRadius: "4px",
+                  padding: "6px 12px",
+                  cursor: "pointer",
+                  fontSize: "inherit",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={reschedulingEvent || !pendingRenameEvent.date || !pendingRenameEvent.time}
+                style={{
+                  background: "var(--bd-link-color, #61afef)",
+                  color: "#111317",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "6px 12px",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                  fontSize: "inherit",
+                }}
+              >
+                {reschedulingEvent ? "Renaming..." : "Rename"}
               </button>
             </div>
           </form>

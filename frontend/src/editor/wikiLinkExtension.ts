@@ -8,6 +8,7 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { inactiveViewportLines, maskInlineCode } from "./markdownScan";
+import { formatEventDisplayName, type TimeFormat } from "../features/dateHelpers";
 
 export type EmbedKind = "internal-asset" | "web-bookmark";
 
@@ -26,6 +27,8 @@ export interface WikiLinkOptions {
   onOpenExternalUrl?: (url: string) => void;
   /** Mounts a viewer/bookmark card in place of `![[...]]` / `![title](url)`. */
   renderEmbedWidget?: (embed: EmbedDescriptor) => HTMLElement;
+  /** Controls 12h/24h formatting for event WikiLink labels. */
+  getTimeFormat?: () => TimeFormat;
 }
 
 const WIKILINK = /(?<!!)\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g;
@@ -56,6 +59,28 @@ class EmbedWidget extends WidgetType {
   // Embedded viewers handle their own pointer and keyboard events.
   ignoreEvent(): boolean {
     return true;
+  }
+}
+
+class WikiLinkWidget extends WidgetType {
+  constructor(
+    private readonly target: string,
+    private readonly label: string,
+  ) {
+    super();
+  }
+  eq(other: WikiLinkWidget): boolean {
+    return this.target === other.target && this.label === other.label;
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-bd-wikilink";
+    span.setAttribute("data-wikilink-target", this.target);
+    span.textContent = this.label;
+    return span;
+  }
+  ignoreEvent(): boolean {
+    return false;
   }
 }
 
@@ -91,10 +116,18 @@ function decorateLine(
 
   for (const m of masked.matchAll(WIKILINK)) {
     const from = lineFrom + m.index;
+    const to = from + m[0].length;
     const target = m[1].trim();
     const alias = m[2]?.trim();
+    const rawLabel = alias || target;
+    const formattedLabel = formatEventDisplayName(rawLabel, options.getTimeFormat?.());
+    if (formattedLabel !== rawLabel) {
+      const widget = new WikiLinkWidget(target, formattedLabel);
+      out.push(Decoration.replace({ widget }).range(from, to));
+      continue;
+    }
     const labelFrom = alias ? from + 2 + m[1].length + 1 : from + 2;
-    const labelTo = from + m[0].length - 2;
+    const labelTo = to - 2;
     out.push(hidden.range(from, labelFrom));
     out.push(
       Decoration.mark({
@@ -102,7 +135,7 @@ function decorateLine(
         attributes: { "data-wikilink-target": target },
       }).range(labelFrom, labelTo),
     );
-    out.push(hidden.range(labelTo, from + m[0].length));
+    out.push(hidden.range(labelTo, to));
   }
 
   for (const m of masked.matchAll(EXTERNAL_LINK)) {

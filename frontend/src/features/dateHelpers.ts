@@ -2,22 +2,71 @@
  * Pure date and timestamp helpers for Phase 3 feature views.
  */
 
+export type TimeFormat = "12h" | "24h";
+
+export function getConfiguredTimeFormat(): TimeFormat {
+  if (typeof document !== "undefined" && document.documentElement?.dataset?.timeFormat === "12h") {
+    return "12h";
+  }
+  return "24h";
+}
+
+export function formatTimePart(
+  hhmm: string,
+  timeFormat: TimeFormat = getConfiguredTimeFormat(),
+): string {
+  const m = hhmm.match(/^(\d{2})[:-](\d{2})/);
+  if (!m) return hhmm;
+  const hour24 = Number(m[1]);
+  const min = m[2];
+  if (timeFormat === "24h") {
+    return `${m[1]}:${min}`;
+  }
+  const period = hour24 >= 12 ? "PM" : "AM";
+  const hour12 = hour24 % 12 === 0 ? 12 : hour24 % 12;
+  return `${hour12}:${min} ${period}`;
+}
+
+export function formatEventDisplayName(
+  raw: string,
+  timeFormat: TimeFormat = getConfiguredTimeFormat(),
+): string {
+  const trimmed = raw.trim();
+  const fileMatch = trimmed.match(
+    /^(?:events\/)?(\d{4}-\d{2}-\d{2})T(\d{2})[-:](\d{2})(?:[-:]\d{2})?(?:\.md)?$/i,
+  );
+  if (fileMatch) {
+    return `${fileMatch[1]} ${formatTimePart(`${fileMatch[2]}:${fileMatch[3]}`, timeFormat)}`;
+  }
+  const displayMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(.*)$/);
+  if (displayMatch) {
+    return `${displayMatch[1]} ${formatTimePart(displayMatch[2], timeFormat)}${displayMatch[3]}`;
+  }
+  return raw;
+}
+
 export function parseTimestampMs(iso: string): number {
   const ms = Date.parse(iso);
   return Number.isNaN(ms) ? 0 : ms;
 }
 
-export function formatDisplayTimestamp(iso: string): string {
-  const match = iso.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2})(?::\d{2})?/);
+export function formatDisplayTimestamp(
+  iso: string,
+  timeFormat: TimeFormat = getConfiguredTimeFormat(),
+): string {
+  const match = iso.match(/^(\d{4}-\d{2}-\d{2})[T ](\d{2}[:-]\d{2})(?:[:-]\d{2})?/);
   if (match) {
-    return `${match[1]} ${match[2]}`;
+    return `${match[1]} ${formatTimePart(match[2], timeFormat)}`;
   }
   return iso;
 }
 
-export function formatShortTime(iso: string): string {
-  const match = iso.match(/[T ](\d{2}:\d{2})/);
-  return match ? match[1] : iso;
+export function formatShortTime(
+  iso: string,
+  timeFormat: TimeFormat = getConfiguredTimeFormat(),
+): string {
+  const match = iso.match(/[T ](\d{2}[:-]\d{2})/);
+  return match ? formatTimePart(match[1], timeFormat) : iso;
 }
 
 export function toDatetimeLocalValue(iso: string): string {

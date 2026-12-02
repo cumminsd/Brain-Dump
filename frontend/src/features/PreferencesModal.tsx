@@ -1,6 +1,8 @@
 import { useEffect, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
+import type { TimeFormat } from "./dateHelpers";
 
+export type { TimeFormat };
 export type EventTimeRoundingMinutes = 0 | 5 | 10 | 15 | 30 | 60;
 export type ThemeMode = "dark" | "light";
 
@@ -14,6 +16,7 @@ export interface FontSizePreferences {
 
 export interface UserPreferences {
   eventTimeRounding: EventTimeRoundingMinutes;
+  timeFormat: TimeFormat;
   showLineNumbers: boolean;
   themeMode: ThemeMode;
   linkColor: string;
@@ -22,6 +25,7 @@ export interface UserPreferences {
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
   eventTimeRounding: 0,
+  timeFormat: "24h",
   showLineNumbers: false,
   themeMode: "dark",
   linkColor: "#61afef",
@@ -62,6 +66,7 @@ export function loadPreferences(): UserPreferences {
         eventTimeRounding: ([0, 5, 10, 15, 30, 60].includes(rounding)
           ? rounding
           : DEFAULT_PREFERENCES.eventTimeRounding) as EventTimeRoundingMinutes,
+        timeFormat: parsed.timeFormat === "12h" ? "12h" : "24h",
         showLineNumbers: Boolean(parsed.showLineNumbers),
         themeMode: parsed.themeMode === "light" ? "light" : "dark",
         linkColor:
@@ -120,6 +125,7 @@ export function applyPreferencesToDocument(prefs: UserPreferences): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
   root.dataset.theme = prefs.themeMode;
+  root.dataset.timeFormat = prefs.timeFormat;
   root.style.colorScheme = prefs.themeMode;
   root.style.setProperty("--bd-font-size-tabs", `${prefs.fontSizes.tabs}px`);
   root.style.setProperty("--bd-font-size-document", `${prefs.fontSizes.document}px`);
@@ -461,6 +467,31 @@ export function PreferencesModal({
             <option value={15}>Quarter-hour (15 minutes)</option>
             <option value={30}>Half-hour (30 minutes)</option>
             <option value={60}>Hour (60 minutes)</option>
+          </select>
+        </label>
+
+        <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+          <span style={{ fontWeight: 600 }}>Time format</span>
+          <select
+            aria-label="Time format"
+            value={preferences.timeFormat}
+            onChange={(e) =>
+              onChangePreferences({
+                ...preferences,
+                timeFormat: e.target.value === "12h" ? "12h" : "24h",
+              })
+            }
+            style={{
+              background: "var(--bd-bg-app, #181a1f)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
+              borderRadius: "4px",
+              padding: "6px 8px",
+              fontSize: "inherit",
+            }}
+          >
+            <option value="12h">12-hour (2:30 PM)</option>
+            <option value="24h">24-hour (14:30)</option>
           </select>
         </label>
 

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ThemeIcon, type AppIconName } from "../theme";
+import { formatTimePart, type TimeFormat } from "../features/dateHelpers";
 import type { RailPanelExtension } from "../plugins";
 
 export type ActivityToolId =
@@ -56,6 +57,7 @@ export interface LeftToolPanelProps {
   files?: ExplorerItem[];
   openTodoCount?: number;
   isRecording?: boolean;
+  timeFormat?: TimeFormat;
   onChange: (next: LeftToolPanelState) => void;
   onOpenUri?: (uri: string, title?: string) => void;
   onDeleteFile?: (uri: string, title?: string) => void;
@@ -252,6 +254,7 @@ export function LeftToolPanel({
   files = [],
   openTodoCount = 0,
   isRecording = false,
+  timeFormat,
   onChange,
   onOpenUri,
   onDeleteFile,
@@ -889,7 +892,7 @@ export function LeftToolPanel({
                         flexShrink: 0,
                       }}
                     >
-                      {ev.time}
+                      {formatTimePart(ev.time, timeFormat)}
                     </span>
                     <span
                       style={{

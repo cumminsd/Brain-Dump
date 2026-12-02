@@ -193,9 +193,13 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(container.querySelector(".cm-lineNumbers")).toBeNull();
   });
 
-  it("hides YAML frontmatter by default and reveals it when Properties is toggled", () => {
+  it("hides YAML frontmatter by default and reveals raw markdown + frontmatter in sourceMode", () => {
     const md = "---\ntype: event\nid: evt_1\n---\n# Security Review\n";
-    const { container } = render(<MarkdownLiveEditor value={md} />);
+    const { container, rerender } = render(<MarkdownLiveEditor value={md} />);
+
+    // Inline Properties button is removed from editor body; top-right Properties & Source Mode icons are rendered
+    expect(screen.queryByRole("button", { name: /^Properties$/i })).toBeNull();
+    expect(screen.getByRole("button", { name: /Toggle Source Mode/i })).toBeInTheDocument();
 
     // Raw YAML frontmatter is hidden by default and heading is the first visible line
     expect(screen.queryByText(/type: event/)).toBeNull();
@@ -206,12 +210,14 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(headingLine?.className).toContain("cm-bd-no-top-pad");
     expect(container.querySelector(".cm-content > .cm-line")).toBe(headingLine);
 
-    const toggle = screen.getByRole("button", { name: /Properties/i });
-    fireEvent.click(toggle);
-
+    // Switching to sourceMode reveals raw YAML frontmatter and VS Code-style highlighted markdown syntax
+    rerender(<MarkdownLiveEditor value={md} sourceMode={true} />);
     expect(screen.getByText(/type: event/)).toBeInTheDocument();
+    expect(screen.getByText(/Security Review/)).toBeInTheDocument();
+    expect(container.querySelector(".cm-line")?.textContent).toBe("---");
 
-    fireEvent.click(toggle);
+    // Switching back to live preview hides frontmatter again
+    rerender(<MarkdownLiveEditor value={md} sourceMode={false} />);
     expect(screen.queryByText(/type: event/)).toBeNull();
   });
 
@@ -232,17 +238,6 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
       });
     });
     expect(view.state.doc.toString()).toBe("Meet [[Jar");
-  });
-
-  it("shows Properties button on notes without frontmatter and inserts frontmatter block on click", () => {
-    const onChange = vi.fn();
-    render(<MarkdownLiveEditor value="# Jarad Duersch\n" onChange={onChange} />);
-
-    const toggle = screen.getByRole("button", { name: /Properties/i });
-    fireEvent.click(toggle);
-
-    expect(onChange).toHaveBeenCalledWith("---\n\n---\n# Jarad Duersch\\n");
-    expect(screen.getByRole("button", { name: /Hide Properties/i })).toBeInTheDocument();
   });
 
   it("renders fenced mermaid code blocks via CodeBlockRegistry when cursor is outside the block", async () => {

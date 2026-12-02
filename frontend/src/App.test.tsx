@@ -918,6 +918,7 @@ describe("Brain Dump Workspace Shell", () => {
     await waitFor(() => {
       expect(document.body.textContent).toContain("Ship fix");
     });
+    expect(screen.queryByText(/Auto-saved/i)).not.toBeInTheDocument();
 
     // Open Todo Board in left pane via Activity Rail and check off the todo (no main tab opened)
     fireEvent.click(screen.getByTitle("Todos"));
@@ -1325,5 +1326,66 @@ describe("Brain Dump Workspace Shell", () => {
       URL.createObjectURL = origCreateObjectURL;
       URL.revokeObjectURL = origRevokeObjectURL;
     }
+  });
+
+  it("opens FrontmatterModal from the pane Properties icon and toggles raw Source Mode", async () => {
+    const saveNote = vi.fn().mockResolvedValue(undefined);
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true },
+        minds: [{ mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true }],
+        files: [{ path: "Spec.md", name: "Spec.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "Spec.md", name: "Spec.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Spec.md",
+        title: "Spec",
+        content: "---\nstatus: draft\n---\n\n# Spec\n\nBody text",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote,
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-02", date: "2026-12-02", cards: [] }),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-02T14:00:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(await screen.findByText("Spec.md"));
+    await screen.findByText(/Body text/i);
+
+    // Frontmatter is hidden in Live Preview mode
+    expect(screen.queryByText(/status: draft/)).toBeNull();
+
+    // Open FrontmatterModal via pane Properties icon and update property
+    fireEvent.click(screen.getByRole("button", { name: /Edit Properties/i }));
+    expect(screen.getByRole("dialog", { name: /Properties/i })).toBeInTheDocument();
+    fireEvent.change(screen.getByDisplayValue("draft"), { target: { value: "final" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    // Toggle Source Mode -> raw frontmatter and syntax-highlighted markdown appear in editor
+    fireEvent.click(screen.getByRole("button", { name: /Toggle Source Mode/i }));
+    expect(await screen.findByText(/status: final/)).toBeInTheDocument();
+    const cmContent = document.querySelector(".cm-content");
+    expect(cmContent?.textContent).toContain("# Spec");
   });
 });

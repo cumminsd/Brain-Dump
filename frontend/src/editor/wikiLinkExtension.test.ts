@@ -146,4 +146,35 @@ describe("wikiLinkExtension — Create-on-Click WikiLinks, Embeds & External Web
 
     view.destroy();
   });
+
+  it("formats event WikiLink labels as separate date and time in 12h or 24h without altering target", () => {
+    const onOpenOrCreateWikiLink = vi.fn();
+    const parent = document.createElement("div");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "Line 1 active\nSee [[events/2026-12-01T14-30-00]] and [[events/2026-12-01T09-05|2026-12-01 09:05 — Standup]].",
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          wikiLinkExtension({
+            onOpenOrCreateWikiLink,
+            getTimeFormat: () => "12h",
+          }),
+        ],
+      }),
+      parent,
+    });
+
+    const chips = parent.querySelectorAll(".cm-bd-wikilink");
+    expect(chips.length).toBe(2);
+    expect(chips[0].textContent).toBe("2026-12-01 2:30 PM");
+    expect(chips[1].textContent).toBe("2026-12-01 9:05 AM — Standup");
+
+    fireEvent.click(chips[0]);
+    expect(onOpenOrCreateWikiLink).toHaveBeenCalledWith("events/2026-12-01T14-30-00", {
+      newTab: true,
+    });
+
+    view.destroy();
+  });
 });

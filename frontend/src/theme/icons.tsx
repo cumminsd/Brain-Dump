@@ -29,6 +29,8 @@ import {
   Pin,
   Plus,
   Rows2,
+  SlidersHorizontal,
+  Code2,
   Presentation,
   Save,
   Search,
@@ -64,6 +66,8 @@ export type AppIconName =
   | "pin"
   | "splitPane"
   | "splitPaneDown"
+  | "properties"
+  | "sourceMode"
   | "closeUnpinned"
   | "link"
   | "undock"
@@ -107,6 +111,8 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   pin: Pin,
   splitPane: Columns2,
   splitPaneDown: Rows2,
+  properties: SlidersHorizontal,
+  sourceMode: Code2,
   closeUnpinned: Eraser,
   link: Link2,
   undock: ExternalLink,

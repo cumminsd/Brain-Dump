@@ -1,0 +1,54 @@
+import { describe, expect, it, vi } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { FrontmatterModal, applyFrontmatter, parseFrontmatter } from "./FrontmatterModal";
+
+describe("FrontmatterModal", () => {
+  it("parses and serializes YAML frontmatter without disturbing body content", () => {
+    const md = "---\ntitle: Architecture\ntags: [design, core]\n---\n\n# Architecture\n\nBody text\n";
+    const parsed = parseFrontmatter(md);
+    expect(parsed.entries).toEqual([
+      { key: "title", value: "Architecture" },
+      { key: "tags", value: "[design, core]" },
+    ]);
+    expect(parsed.body).toBe("\n\n# Architecture\n\nBody text\n");
+
+    const updated = applyFrontmatter(md, [
+      { key: "title", value: "Architecture v2" },
+      { key: "status", value: "active" },
+    ]);
+    expect(updated).toBe(
+      "---\ntitle: Architecture v2\nstatus: active\n---\n\n# Architecture\n\nBody text\n",
+    );
+
+    const cleared = applyFrontmatter(md, []);
+    expect(cleared).toBe("# Architecture\n\nBody text\n");
+  });
+
+  it("allows adding, editing, removing properties and saving via the modal", () => {
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <FrontmatterModal
+        isOpen={true}
+        title="notes/Architecture.md"
+        markdown={"---\ntitle: Arch\n---\n\nBody"}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+
+    expect(screen.getByRole("dialog", { name: /Properties/i })).toBeInTheDocument();
+    const valInput = screen.getByDisplayValue("Arch");
+    fireEvent.change(valInput, { target: { value: "Arch Updated" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /Add property/i }));
+    const keyInputs = screen.getAllByLabelText(/Property name/i);
+    const valInputs = screen.getAllByLabelText(/Property value/i);
+    fireEvent.change(keyInputs[1], { target: { value: "owner" } });
+    fireEvent.change(valInputs[1], { target: { value: "Darin" } });
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+    expect(onSave).toHaveBeenCalledWith("---\ntitle: Arch Updated\nowner: Darin\n---\n\nBody");
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
+});

@@ -4,6 +4,7 @@ import {
   closeAllUnpinnedTabs,
   closeTab,
   createInitialTabModelState,
+  formatTabTitle,
   openOrFocusTab,
   pinTab,
   tabReducer,
@@ -109,7 +110,8 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     state = openOrFocusTab(state, { uri: "todos://board", title: "Todos" });
 
     const titles = state.panes[state.activePaneId].tabs.map((t) => t.title);
-    expect(titles).toEqual(["idea", "2026-12-01T12-50", "diagram", "2026-12-01", "Todos"]);
+    expect(titles).toEqual(["idea", "2026-12-01 12:50", "diagram", "2026-12-01", "Todos"]);
+    expect(formatTabTitle("events/2026-12-01T14-50.md", "12h")).toBe("2026-12-01 2:50 PM");
   });
 
   it("reorders tabs within a pane while keeping pinned tabs to the left", () => {

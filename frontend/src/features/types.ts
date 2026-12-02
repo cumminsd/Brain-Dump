@@ -63,7 +63,7 @@ export interface EventHeaderBarProps {
   eventPath: string;
   /** ISO-8601 timestamp string, e.g. "2026-11-28T10:45:00" */
   createdAt: string;
-  onRescheduleEvent: (eventPath: string, newIsoTimestamp: string) => Promise<void> | void;
+  onRescheduleEvent?: (eventPath: string, newIsoTimestamp: string) => Promise<void> | void;
   saveStatus?: "saved" | "saving" | "unsaved" | "error";
   errorMessage?: string;
 }

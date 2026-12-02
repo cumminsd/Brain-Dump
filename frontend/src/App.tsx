@@ -5,7 +5,7 @@ import {
   AIAssistantPanel,
   ConflictResolutionModal,
   DailyNoteView,
-  EventHeaderBar,
+  FrontmatterModal,
   MigrationWizardModal,
   PreferencesModal,
   RecorderPanel,
@@ -327,6 +327,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [openTabUris, setOpenTabUris] = useState<string[]>([]);
   const [activeNoteUri, setActiveNoteUri] = useState<string | undefined>(undefined);
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
+  const [editingPropertiesUri, setEditingPropertiesUri] = useState<string | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
 
   useEffect(() => {
@@ -1132,6 +1133,30 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
     setError(err instanceof Error ? err.message : String(err));
   }, []);
 
+  const handleRescheduleEvent = useCallback(
+    async (eventPath: string, newIso: string) => {
+      if (!workspaceGateway?.rescheduleEvent) return;
+      const res = await workspaceGateway.rescheduleEvent(eventPath, newIso);
+      setDailyNotesByDate({});
+      await refreshWorkspaceFilesAndTodos();
+      if (res.newPath && res.newPath !== eventPath) {
+        movedAwayPathsRef.current.add(eventPath);
+        movedAwayPathsRef.current.delete(res.newPath);
+        setNoteBuffers((prev) => {
+          const next = { ...prev };
+          if (next[eventPath] !== undefined) {
+            next[res.newPath] = next[eventPath];
+            delete next[eventPath];
+          }
+          return next;
+        });
+        setLoadedNotes((prev) => ({ ...prev, [res.newPath]: true }));
+        queueRenameTab(eventPath, res.newPath);
+      }
+    },
+    [queueRenameTab, refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
   const renderInlineEmbed = useCallback(
     (embed: { kind: string; target: string; title?: string; width?: number }) => {
       if (embed.kind === "internal-asset") {
@@ -1244,64 +1269,18 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         );
       }
       const value = noteBuffers[tab.uri] ?? `# ${tab.title}\n`;
-      if (tab.uri.startsWith("events/")) {
-        const stemMatch = tab.uri.match(/^events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/);
-        const createdAt = stemMatch
-          ? `${stemMatch[1]}T${stemMatch[2]}:${stemMatch[3]}`
-          : tab.uri
-              .slice("events/".length)
-              .replace(/\.md$/i, "")
-              .replace(/T(\d{2})-(\d{2})(?:-(\d{2}))?.*$/, "T$1:$2");
-  return (
-          <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-            <EventHeaderBar
-              eventPath={tab.uri}
-              createdAt={createdAt}
-              saveStatus={saveState}
-              onRescheduleEvent={async (eventPath, newIso) => {
-                if (!workspaceGateway?.rescheduleEvent) return;
-                const res = await workspaceGateway.rescheduleEvent(eventPath, newIso);
-                setDailyNotesByDate({});
-                await refreshWorkspaceFilesAndTodos();
-                if (res.newPath && res.newPath !== eventPath) {
-                  setNoteBuffers((prev) => {
-                    const next = { ...prev };
-                    if (next[eventPath] !== undefined) {
-                      next[res.newPath] = next[eventPath];
-                      delete next[eventPath];
-                    }
-                    return next;
-                  });
-                  setLoadedNotes((prev) => ({ ...prev, [res.newPath]: true }));
-                  queueRenameTab(eventPath, res.newPath);
-                }
-              }}
-            />
-            <MarkdownLiveEditor
-              value={value}
-              showLineNumbers={showLineNumbers}
-              isEvent={true}
-              themeMode={preferences.themeMode}
-              availableWikiTargets={availableWikiTargets}
-              availableTodoCategories={availableTodoCategories}
-            codeBlockRegistry={codeBlockRegistry}
-            slashCommands={pluginSlashCommands}
-              renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
-              onImportClipboardAsset={workspaceGateway?.importAsset ? handleImportClipboardAsset : undefined}
-              onClipboardError={handleClipboardError}
-              onChange={(next) => handleNoteChange(tab.uri, next)}
-              onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
-            />
-          </div>
-        );
-      }
-  return (
+      return (
         <MarkdownLiveEditor
           value={value}
           showLineNumbers={showLineNumbers}
+          timeFormat={preferences.timeFormat}
+          onOpenProperties={() => setEditingPropertiesUri(tab.uri)}
+          isEvent={tab.uri.startsWith("events/")}
           themeMode={preferences.themeMode}
           availableWikiTargets={availableWikiTargets}
           availableTodoCategories={availableTodoCategories}
+          codeBlockRegistry={codeBlockRegistry}
+          slashCommands={pluginSlashCommands}
           renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
           onImportClipboardAsset={workspaceGateway?.importAsset ? handleImportClipboardAsset : undefined}
           onClipboardError={handleClipboardError}
@@ -1322,13 +1301,11 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       handleToggleTodo,
       noteBuffers,
       preferences.themeMode,
+      preferences.timeFormat,
       pluginRegistry,
       pluginSlashCommands,
       queueOpenUri,
-      queueRenameTab,
-      refreshWorkspaceFilesAndTodos,
       renderInlineEmbed,
-      saveState,
       showLineNumbers,
       todos,
       viewerDeps,
@@ -1454,6 +1431,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         gateway={workspaceLayoutGateway}
         onCreateNote={workspaceGateway ? handleCreateNote : undefined}
         onRenameFile={workspaceGateway?.renameNote ? handleRenameFile : undefined}
+        onRescheduleEvent={workspaceGateway?.rescheduleEvent ? handleRescheduleEvent : undefined}
         onDeleteFile={workspaceGateway?.deleteFile ? handleDeleteFile : undefined}
         onOpenQuickCapture={workspaceGateway ? handleCreateNewEvent : undefined}
         onSearch={
@@ -1469,6 +1447,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             : undefined
         }
         showLineNumbers={showLineNumbers}
+        timeFormat={preferences.timeFormat}
         onToggleLineNumbers={handleToggleLineNumbers}
         onOpenPreferences={() => setPreferencesOpen(true)}
         onOpenMigrationWizard={
@@ -1627,6 +1606,22 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           },
         }}
       />
+      <FrontmatterModal
+        isOpen={editingPropertiesUri !== null}
+        title={
+          editingPropertiesUri
+            ? formatTabTitle(editingPropertiesUri, preferences.timeFormat)
+            : ""
+        }
+        markdown={editingPropertiesUri ? (noteBuffers[editingPropertiesUri] ?? "") : ""}
+        onSave={(nextMarkdown) => {
+          if (editingPropertiesUri) {
+            handleNoteChange(editingPropertiesUri, nextMarkdown);
+          }
+        }}
+        onClose={() => setEditingPropertiesUri(null)}
+      />
+
       {error && (
         <div
           role="alertdialog"
