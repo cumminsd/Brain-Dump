@@ -25,6 +25,7 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   readNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadNote`, relPath),
   createNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.CreateNote`, relPath),
   saveNote: (relPath, content) => Call.ByName(`${WORKSPACE_SVC}.SaveNote`, relPath, content),
+  deleteFile: (relPath) => Call.ByName(`${WORKSPACE_SVC}.DeleteFile`, relPath),
   quickCapture: (text, linkedNotes) =>
     Call.ByName(`${WORKSPACE_SVC}.QuickCapture`, text, linkedNotes),
   createEvent: (title, occurredAtISO, linkedNotes, body) =>

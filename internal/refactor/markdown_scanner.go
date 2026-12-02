@@ -1018,3 +1018,156 @@ func splitMindDir(dir string) []string {
 	}
 	return strings.Split(dir, "/")
 }
+
+func removeTargetLinksInDocument(sourcePath, text, targetClean string, idx *mindLinkIndex) (string, bool) {
+	norm := strings.ReplaceAll(text, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	if len(lines) == 0 {
+		return text, false
+	}
+
+	sourceDir := path.Dir(sourcePath)
+	if sourceDir == "." {
+		sourceDir = ""
+	}
+	targetStem := strings.TrimSuffix(path.Base(targetClean), path.Ext(targetClean))
+
+	fmEnd := detectFrontmatterEndLine(norm)
+	changed := false
+	inFence := false
+	var fenceChar byte
+	fenceMinLen := 0
+
+	for i, line := range lines {
+		if i <= fmEnd {
+			// Clean wiki-links inside YAML frontmatter (e.g., Event links: ["[[People/Sara]]"]).
+			if strings.Contains(line, "[[") {
+				if updated, ok := removeLineTargetLinks(line, sourceDir, targetClean, targetStem, idx, false, true); ok {
+					lines[i] = updated
+					changed = true
+				}
+			}
+			continue
+		}
+
+		stripped := stripBlockquoteAndIndent(line)
+		if !inFence {
+			if fc, fl, ok := parseOpeningFenceLine(stripped); ok {
+				inFence = true
+				fenceChar = fc
+				fenceMinLen = fl
+				continue
+			}
+		} else if isClosingFenceLine(stripped, fenceChar, fenceMinLen) {
+			inFence = false
+			continue
+		}
+		if inFence {
+			continue
+		}
+
+		if updated, ok := removeLineTargetLinks(line, sourceDir, targetClean, targetStem, idx, true, false); ok {
+			lines[i] = updated
+			changed = true
+		}
+	}
+
+	if !changed {
+		return text, false
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+func removeLineTargetLinks(
+	line string,
+	sourceDir string,
+	targetClean string,
+	targetStem string,
+	idx *mindLinkIndex,
+	honorInlineCode bool,
+	isFrontmatter bool,
+) (string, bool) {
+	var sb strings.Builder
+	changed := false
+	lastCopied := 0
+
+	i := 0
+	for i < len(line) {
+		ch := line[i]
+		if ch == '\\' && i+1 < len(line) && isASCIIPunctuation(line[i+1]) {
+			i += 2
+			continue
+		}
+		if honorInlineCode && ch == '`' {
+			if end := findInlineCodeSpanEnd(line, i); end > i {
+				i = end
+				continue
+			}
+			for i < len(line) && line[i] == '`' {
+				i++
+			}
+			continue
+		}
+
+		embedPrefix := false
+		bracketStart := i
+		if ch == '!' && i+1 < len(line) && line[i+1] == '[' {
+			embedPrefix = true
+			bracketStart = i + 1
+		} else if ch != '[' {
+			i++
+			continue
+		}
+
+		if bracketStart+1 < len(line) && line[bracketStart+1] == '[' {
+			if closeIdx := findWikiLinkClose(line, bracketStart+2); closeIdx >= 0 {
+				inner := line[bracketStart+2 : closeIdx]
+				rawTarget, _, _, _, alias := splitWikiLinkParts(inner)
+				resolved, ok := resolveWikiTarget(sourceDir, rawTarget, idx, "")
+				if ok && resolved == targetClean {
+					sb.WriteString(line[lastCopied:i])
+					if !isFrontmatter {
+						cleanAlias := strings.TrimSpace(strings.TrimPrefix(alias, "|"))
+						if cleanAlias != "" {
+							sb.WriteString(cleanAlias)
+						} else if !embedPrefix {
+							sb.WriteString(targetStem)
+						}
+					}
+					changed = true
+					lastCopied = closeIdx + 2
+					i = lastCopied
+					continue
+				}
+				i = closeIdx + 2
+				continue
+			}
+		}
+
+		if labelEnd, destClose, ok := findMarkdownLinkBounds(line, bracketStart); ok {
+			label := line[bracketStart+1 : labelEnd]
+			destContent := line[labelEnd+2 : destClose]
+			resolved, _, rOK := resolveMarkdownDestTarget(destContent, sourceDir, idx, "")
+			if rOK && resolved == targetClean {
+				sb.WriteString(line[lastCopied:i])
+				if !embedPrefix {
+					sb.WriteString(label)
+				}
+				changed = true
+				lastCopied = destClose + 1
+				i = lastCopied
+				continue
+			}
+			i = destClose + 1
+			continue
+		}
+
+		i++
+	}
+
+	if !changed {
+		return line, false
+	}
+	sb.WriteString(line[lastCopied:])
+	return sb.String(), true
+}

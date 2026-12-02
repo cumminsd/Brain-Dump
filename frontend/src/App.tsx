@@ -119,6 +119,7 @@ export interface WorkspaceGateway {
   readNote(relPath: string): Promise<NoteDocument>;
   createNote(relPath: string): Promise<NoteDocument>;
   saveNote(relPath: string, content: string): Promise<void>;
+  deleteFile?: (relPath: string) => Promise<void>;
   quickCapture(
     text: string,
     linkedNotes: string[],
@@ -767,6 +768,44 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     }
   }, [eventTimeRounding, queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway]);
 
+  const handleDeleteFile = useCallback(
+    async (relPath: string) => {
+      if (!workspaceGateway?.deleteFile) {
+        return;
+      }
+      await workspaceGateway.deleteFile(relPath);
+      setNoteBuffers((prev) => {
+        const copy = { ...prev };
+        delete copy[relPath];
+        return copy;
+      });
+      if (relPath.startsWith("events/")) {
+        setDailyNotesByDate({});
+      }
+      await refreshWorkspaceFilesAndTodos();
+      const remainingPaths = openTabUris.filter(
+        (p) =>
+          p !== relPath &&
+          !p.startsWith("daily://") &&
+          !p.startsWith("todos://") &&
+          pendingSavesRef.current[p] === undefined,
+      );
+      await Promise.all(
+        remainingPaths.map(async (p) => {
+          try {
+            const doc = await workspaceGateway.readNote(p);
+            if (doc?.content !== undefined && pendingSavesRef.current[p] === undefined) {
+              setNoteBuffers((prev) => ({ ...prev, [p]: doc.content }));
+            }
+          } catch {
+            // Ignore refresh failures for individual open tabs
+          }
+        }),
+      );
+    },
+    [openTabUris, refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
   const handleOpenWikiLink = useCallback(
     async (target: string) => {
       if (!workspaceGateway) {
@@ -1089,6 +1128,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         requestRenameTab={requestRenameTab}
         onOpenTabsChange={setOpenTabUris}
         onCreateNote={workspaceGateway ? handleCreateNote : undefined}
+        onDeleteFile={workspaceGateway?.deleteFile ? handleDeleteFile : undefined}
         onOpenQuickCapture={workspaceGateway ? handleCreateNewEvent : undefined}
         onSearch={
           workspaceGateway

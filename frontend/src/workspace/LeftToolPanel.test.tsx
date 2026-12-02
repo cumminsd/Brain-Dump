@@ -99,15 +99,15 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
 
     const rail = screen.getByRole("navigation", { name: /Activity Rail/i });
     const railButtons = rail.querySelectorAll("button");
-    expect(railButtons[0]).toHaveAttribute("aria-label", "New Note");
-    expect(railButtons[1]).toHaveAttribute("aria-label", "New Event");
+    expect(railButtons[0]).toHaveAttribute("aria-label", "New Event");
+    expect(railButtons[1]).toHaveAttribute("aria-label", "New Note");
     expect(railButtons[2]).toHaveAttribute("aria-label", "Calendar");
     expect(screen.getByTestId("rail-actions-spacer")).toBeInTheDocument();
 
     fireEvent.click(railButtons[0]);
-    expect(onNewNote).toHaveBeenCalledTimes(1);
-    fireEvent.click(railButtons[1]);
     expect(onNewEvent).toHaveBeenCalledTimes(1);
+    fireEvent.click(railButtons[1]);
+    expect(onNewNote).toHaveBeenCalledTimes(1);
     expect(onChange).not.toHaveBeenCalled();
   });
 
@@ -354,5 +354,63 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     expect(screen.getByRole("button", { name: "Graph View" })).toBeInTheDocument();
     expect(screen.getByText("Graph Canvas")).toBeInTheDocument();
     expect(screen.queryByText(/Active tool:/i)).not.toBeInTheDocument();
+  });
+
+  it("opens a context menu on Explorer files and Calendar events to delete them", () => {
+    const onDeleteFile = vi.fn();
+    const { rerender } = render(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "explorer",
+          expandedFolders: ["Projects"],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        files={[
+          { path: "Projects", name: "Projects", isDir: true },
+          { path: "Projects/Project-Alpha.md", name: "Project-Alpha.md" },
+          { path: "events/2026-12-15T09-30-00.md", name: "2026-12-15T09-30-00.md", title: "Morning Standup" },
+        ]}
+        todayDate="2026-12-15"
+        onChange={vi.fn()}
+        onDeleteFile={onDeleteFile}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByText("Project-Alpha.md"));
+    expect(screen.getByRole("menu", { name: /File actions/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+    expect(onDeleteFile).toHaveBeenCalledWith("Projects/Project-Alpha.md", "Project-Alpha.md");
+
+    rerender(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "calendar",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        files={[
+          { path: "Projects/Project-Alpha.md", name: "Project-Alpha.md" },
+          { path: "events/2026-12-15T09-30-00.md", name: "2026-12-15T09-30-00.md", title: "Morning Standup" },
+        ]}
+        todayDate="2026-12-15"
+        onChange={vi.fn()}
+        onDeleteFile={onDeleteFile}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId("calendar-event-item"));
+    expect(screen.getByRole("menu", { name: /File actions/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+    expect(onDeleteFile).toHaveBeenCalledWith("events/2026-12-15T09-30-00.md", "Morning Standup");
   });
 });

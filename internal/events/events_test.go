@@ -631,3 +631,56 @@ func TestReconcileEventEdits_UpdatesTitleAndLinksInNoteFooters(t *testing.T) {
 		t.Fatalf("expected unresolved wikilink not to auto-create note, got err=%v", err)
 	}
 }
+
+func TestDeleteEvent_RemovesFileAndUpdatesNoteFootersAndLinks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
+	svc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := fs.WriteFileAtomic(ctx, "notes/alpha.md", []byte("# Alpha\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title:      "Kickoff",
+		OccurredAt: time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+		Links:      []string{"notes/alpha.md"},
+		Body:       "Notes",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	evLink := strings.TrimSuffix(ev.RelPath, ".md")
+	if err := fs.WriteFileAtomic(ctx, "notes/other.md", []byte("See [["+evLink+"|Kickoff]].\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	modified, err := svc.DeleteEvent(ctx, fs, ev.RelPath)
+	if err != nil {
+		t.Fatalf("DeleteEvent failed: %v", err)
+	}
+	if len(modified) != 2 {
+		t.Fatalf("expected 2 modified files, got %v", modified)
+	}
+	if _, err := fs.ReadFile(ctx, ev.RelPath); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected event deleted, got err=%v", err)
+	}
+	alphaRaw, err := fs.ReadFile(ctx, "notes/alpha.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(alphaRaw), evLink) || strings.Contains(string(alphaRaw), "<!-- braindump:events:start -->") {
+		t.Fatalf("expected event footer removed from notes/alpha.md, got:\n%s", string(alphaRaw))
+	}
+	otherRaw, err := fs.ReadFile(ctx, "notes/other.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(otherRaw), "[[") {
+		t.Fatalf("expected wikilink removed from notes/other.md, got:\n%s", string(otherRaw))
+	}
+}

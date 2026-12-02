@@ -445,6 +445,81 @@ func (s *Service) RescheduleEvent(ctx context.Context, mindFS ports.MindFS, oldE
 	return res, nil
 }
 
+// DeleteEvent removes an Event file from events/ and strips incoming references and Note footer entries Mind-wide.
+func (s *Service) DeleteEvent(ctx context.Context, mindFS ports.MindFS, eventRelPath string) ([]string, error) {
+	if s == nil {
+		return nil, ErrNilMindFS
+	}
+	if mindFS == nil {
+		return nil, ErrNilMindFS
+	}
+	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(eventRelPath), "\\", "/"))
+	if !strings.HasPrefix(clean, "events/") || !strings.HasSuffix(strings.ToLower(clean), ".md") || strings.Contains(clean, "..") {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidEventPath, eventRelPath)
+	}
+	if _, err := mindFS.ReadFile(ctx, clean); err != nil {
+		return nil, err
+	}
+	if err := mindFS.Remove(ctx, clean, ports.WriteScopeEventEngine); err != nil {
+		return nil, err
+	}
+
+	stem := eventStem(clean)
+	entries, err := mindFS.ListFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	var modified []string
+	for _, entry := range entries {
+		p := entry.RelPath
+		if p == clean || !strings.HasSuffix(strings.ToLower(p), ".md") {
+			continue
+		}
+		if strings.HasPrefix(p, ".braindump/") || strings.HasPrefix(p, "templates/") {
+			continue
+		}
+		data, readErr := mindFS.ReadFile(ctx, p)
+		if readErr != nil {
+			return nil, readErr
+		}
+		orig := string(data)
+		updated := orig
+
+		if !strings.HasPrefix(p, "events/") {
+			refs := extractFooterRefs(updated)
+			if len(refs) > 0 {
+				filtered := make([]LinkedEventRef, 0, len(refs))
+				for _, r := range refs {
+					if r.RelPath != clean {
+						filtered = append(filtered, r)
+					}
+				}
+				if len(filtered) != len(refs) {
+					updated = s.ReconcileNoteFooter(updated, filtered)
+				}
+			}
+		}
+
+		if stripped, changed := removeEventLinksInMarkdown(updated, stem); changed {
+			updated = stripped
+		}
+
+		if updated != orig {
+			scope := ports.WriteScopeSystem
+			if strings.HasPrefix(p, "events/") {
+				scope = ports.WriteScopeEventEngine
+			}
+			if writeErr := mindFS.WriteFileAtomic(ctx, p, []byte(updated), scope); writeErr != nil {
+				return nil, writeErr
+			}
+			modified = append(modified, p)
+		}
+	}
+	sort.Strings(modified)
+	return modified, nil
+}
+
 func (s *Service) renameOwnedAudio(ctx context.Context, mindFS ports.MindFS, entries []ports.FileEntry, fmAudio, oldStem, newStem string) (string, string, error) {
 	if oldStem == newStem {
 		return "", "", nil

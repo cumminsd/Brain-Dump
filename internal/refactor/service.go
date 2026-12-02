@@ -105,6 +105,66 @@ type fileMutation struct {
 	updatedBytes   []byte
 }
 
+// RemoveIncomingLinks strips wiki-links and Markdown links pointing to targetRelPath across the Mind.
+func (s *Service) RemoveIncomingLinks(ctx context.Context, mindFS ports.MindFS, targetRelPath string) ([]string, error) {
+	if s == nil || s.eventBus == nil {
+		return nil, ErrNilEventBus
+	}
+	if mindFS == nil {
+		return nil, ErrNilMindFS
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	targetClean := path.Clean(strings.ReplaceAll(strings.TrimSpace(targetRelPath), "\\", "/"))
+	if targetClean == "." || targetClean == "" || strings.HasPrefix(targetClean, "..") || isHiddenMetadataPath(targetClean) {
+		return nil, fmt.Errorf("%w: %q", ErrInvalidMoveTarget, targetRelPath)
+	}
+
+	entries, err := mindFS.ListFiles(ctx)
+	if err != nil {
+		return nil, err
+	}
+
+	allPaths := make([]string, 0, len(entries)+1)
+	seenTarget := false
+	var mdFiles []string
+	for _, e := range entries {
+		clean := path.Clean(strings.ReplaceAll(e.RelPath, "\\", "/"))
+		if isHiddenMetadataPath(clean) || strings.HasPrefix(clean, "templates/") {
+			continue
+		}
+		allPaths = append(allPaths, clean)
+		if clean == targetClean {
+			seenTarget = true
+		} else if strings.HasSuffix(strings.ToLower(clean), ".md") {
+			mdFiles = append(mdFiles, clean)
+		}
+	}
+	if !seenTarget {
+		allPaths = append(allPaths, targetClean)
+	}
+	idx := buildMindLinkIndex(allPaths)
+
+	var rewritten []string
+	for _, p := range mdFiles {
+		raw, readErr := mindFS.ReadFile(ctx, p)
+		if readErr != nil {
+			return nil, readErr
+		}
+		updated, changed := removeTargetLinksInDocument(p, string(raw), targetClean, idx)
+		if !changed || updated == string(raw) {
+			continue
+		}
+		if writeErr := mindFS.WriteFileAtomic(ctx, p, []byte(updated), writeScopeForExistingFile(p)); writeErr != nil {
+			return nil, writeErr
+		}
+		rewritten = append(rewritten, p)
+	}
+	sort.Strings(rewritten)
+	return rewritten, nil
+}
+
 // planMove normalizes and validates both paths against the Mind's current file list and builds the move map.
 func planMove(ctx context.Context, mindFS ports.MindFS, oldRelPath, newRelPath string) (movePlan, error) {
 	oldHasTrailingSlash := hasTrailingPathSlash(oldRelPath)

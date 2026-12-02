@@ -58,6 +58,7 @@ export interface LeftToolPanelProps {
   isRecording?: boolean;
   onChange: (next: LeftToolPanelState) => void;
   onOpenUri?: (uri: string, title?: string) => void;
+  onDeleteFile?: (uri: string, title?: string) => void;
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
@@ -252,6 +253,7 @@ export function LeftToolPanel({
   isRecording = false,
   onChange,
   onOpenUri,
+  onDeleteFile,
   onSearch,
   showLineNumbers = false,
   onToggleLineNumbers,
@@ -269,6 +271,27 @@ export function LeftToolPanel({
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<LeftPanelSearchHit[]>([]);
+  const [itemContextMenu, setItemContextMenu] = useState<{
+    path: string;
+    title: string;
+    openTitle: string;
+    x: number;
+    y: number;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!itemContextMenu) return;
+    const closeMenu = () => setItemContextMenu(null);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") closeMenu();
+    };
+    window.addEventListener("click", closeMenu);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", closeMenu);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [itemContextMenu]);
   const resolvedToday = todayDate ?? localIsoDate(new Date());
   const [selectedDate, setSelectedDate] = useState<string>(resolvedToday);
   const [viewMonth, setViewMonth] = useState<{ year: number; month: number }>(() => {
@@ -383,28 +406,6 @@ export function LeftToolPanel({
       >
         {(onNewNote || onNewEvent) && (
           <>
-            {onNewNote && (
-              <button
-                type="button"
-                aria-label="New Note"
-                title="New Note"
-                onClick={onNewNote}
-                style={{
-                  width: "100%",
-                  height: "34px",
-                  background: "transparent",
-                  border: "none",
-                  borderLeft: "2px solid transparent",
-                  color: "#9da5b4",
-                  cursor: "pointer",
-                  fontSize: "16px",
-                }}
-              >
-                <span>
-                  <ThemeIcon name="filePlus" size={17} />
-                </span>
-              </button>
-            )}
             {onNewEvent && (
               <button
                 type="button"
@@ -424,6 +425,28 @@ export function LeftToolPanel({
               >
                 <span>
                   <ThemeIcon name="calendarPlus" size={17} />
+                </span>
+              </button>
+            )}
+            {onNewNote && (
+              <button
+                type="button"
+                aria-label="New Note"
+                title="New Note"
+                onClick={onNewNote}
+                style={{
+                  width: "100%",
+                  height: "34px",
+                  background: "transparent",
+                  border: "none",
+                  borderLeft: "2px solid transparent",
+                  color: "#9da5b4",
+                  cursor: "pointer",
+                  fontSize: "16px",
+                }}
+              >
+                <span>
+                  <ThemeIcon name="filePlus" size={17} />
                 </span>
               </button>
             )}
@@ -604,6 +627,17 @@ export function LeftToolPanel({
                     <button
                       type="button"
                       onClick={() => onOpenUri?.(item.path, item.name)}
+                      onContextMenu={(ev) => {
+                        ev.preventDefault();
+                        ev.stopPropagation();
+                        setItemContextMenu({
+                          path: item.path,
+                          title: item.name,
+                          openTitle: item.name,
+                          x: ev.clientX,
+                          y: ev.clientY,
+                        });
+                      }}
                       style={{
                         width: "100%",
                         textAlign: "left",
@@ -819,6 +853,17 @@ export function LeftToolPanel({
                     type="button"
                     data-testid="calendar-event-item"
                     onClick={() => onOpenUri?.(ev.path, ev.name)}
+                    onContextMenu={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setItemContextMenu({
+                        path: ev.path,
+                        title: ev.title,
+                        openTitle: ev.name,
+                        x: e.clientX,
+                        y: e.clientY,
+                      });
+                    }}
                     style={{
                       display: "flex",
                       alignItems: "baseline",
@@ -1074,6 +1119,75 @@ export function LeftToolPanel({
             }}
           />
         </aside>
+      )}
+
+      {itemContextMenu && (
+        <div
+          role="menu"
+          aria-label="File actions"
+          onClick={(ev) => ev.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: `${itemContextMenu.x}px`,
+            top: `${itemContextMenu.y}px`,
+            zIndex: 1000,
+            minWidth: "130px",
+            background: "var(--bd-bg-panel, #21252b)",
+            border: "1px solid var(--bd-border-strong, #3e4451)",
+            borderRadius: "6px",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.4)",
+            padding: "4px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "2px",
+            fontSize: "var(--bd-font-size-system, 12px)",
+          }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = itemContextMenu;
+              setItemContextMenu(null);
+              onOpenUri?.(target.path, target.openTitle);
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            Open
+          </button>
+          {onDeleteFile && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = itemContextMenu;
+                setItemContextMenu(null);
+                onDeleteFile(target.path, target.title);
+              }}
+              style={{
+                background: "transparent",
+                color: "#e06c75",
+                border: "none",
+                borderRadius: "4px",
+                padding: "6px 10px",
+                textAlign: "left",
+                cursor: "pointer",
+                fontSize: "inherit",
+              }}
+            >
+              Delete
+            </button>
+          )}
+        </div>
       )}
     </div>
   );

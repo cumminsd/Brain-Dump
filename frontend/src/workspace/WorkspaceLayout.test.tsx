@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   WorkspaceLayout,
@@ -50,10 +50,14 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
 
     expect(screen.getByTestId("workspace-tab-Projects/Project-Alpha.md")).toBeInTheDocument();
     expect(screen.getByTestId("workspace-tab-People/Sara.md")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Pin Sara$/i })).not.toBeInTheDocument();
 
-    // Pin Sara -> moves left of unpinned Project-Alpha and hides its close button
-    fireEvent.click(screen.getByRole("button", { name: /^Pin Sara$/i }));
+    // Right-click Sara tab -> click Pin -> moves left of unpinned Project-Alpha and pin icon replaces close button
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-People/Sara.md"));
+    expect(screen.getByRole("menu", { name: /Tab actions/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Pin$/i }));
     expect(screen.queryByRole("button", { name: /^Close Sara$/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^Unpin Sara$/i })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: /^Close Project-Alpha$/i })).toBeInTheDocument();
 
     // Emit live refactor.moved event -> Sara tab updates to Coworkers/Sara-Chen.md while staying pinned
@@ -286,5 +290,121 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     fireEvent.click(screen.getByRole("button", { name: /^Close b$/i }));
     expect(screen.queryByRole("separator", { name: /Resize split/i })).not.toBeInTheDocument();
     globalThis.localStorage?.clear();
+  });
+
+  it("supports unpinning via the pin icon to restore close button, and Delete via tab context menu confirmation", async () => {
+    const onDeleteFile = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/delete-test"
+        files={[{ path: "notes/idea.md", name: "idea.md" }]}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "notes/idea.md",
+                title: "idea",
+                pinned: true,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        onDeleteFile={onDeleteFile}
+      />,
+    );
+
+    // Pinned tab shows Unpin pin icon instead of Close button
+    expect(screen.queryByRole("button", { name: /^Close idea$/i })).not.toBeInTheDocument();
+    const unpinBtn = screen.getByRole("button", { name: /^Unpin idea$/i });
+    fireEvent.click(unpinBtn);
+    // Unpinning restores Close button
+    expect(screen.getByRole("button", { name: /^Close idea$/i })).toBeInTheDocument();
+
+    // Right-click -> Delete -> confirmation dialog -> Cancel keeps file & tab
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-notes/idea.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+    expect(screen.getByRole("dialog", { name: /Confirm Delete/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Cancel$/i }));
+    expect(screen.queryByRole("dialog", { name: /Confirm Delete/i })).not.toBeInTheDocument();
+    expect(onDeleteFile).not.toHaveBeenCalled();
+    expect(screen.getByTestId("workspace-tab-notes/idea.md")).toBeInTheDocument();
+
+    // Right-click -> Delete -> confirm Delete calls onDeleteFile and closes tab
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-notes/idea.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
+    await waitFor(() => {
+      expect(onDeleteFile).toHaveBeenCalledWith("notes/idea.md");
+    });
+    expect(screen.queryByTestId("workspace-tab-notes/idea.md")).not.toBeInTheDocument();
+  });
+
+  it("allows deleting files from Explorer and events from Calendar via right-click confirmation", async () => {
+    const onDeleteFile = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/sidebar-delete"
+        files={[
+          { path: "notes/alpha.md", name: "alpha.md" },
+          { path: "events/2026-12-01T10-00-00.md", name: "2026-12-01T10-00-00.md", title: "Standup" },
+        ]}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "notes/alpha.md",
+                title: "alpha",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        onDeleteFile={onDeleteFile}
+      />,
+    );
+
+    // Switch to Explorer, expand notes, right-click alpha.md -> Delete -> confirm
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /notes/i }));
+    fireEvent.contextMenu(screen.getByText("alpha.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+    expect(screen.getByRole("dialog", { name: /Confirm Delete/i })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
+    await waitFor(() => {
+      expect(onDeleteFile).toHaveBeenCalledWith("notes/alpha.md");
+    });
+    expect(screen.queryByTestId("workspace-tab-notes/alpha.md")).not.toBeInTheDocument();
   });
 });

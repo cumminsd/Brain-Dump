@@ -248,6 +248,56 @@ func TestWorkspaceService_ListFilesIncludesEventTitle(t *testing.T) {
 	}
 }
 
+func TestWorkspaceService_DeleteFile_NoteAndEventWithLinks(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "DeleteMind"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/target.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/linker.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/linker.md", "# Linker\n\nSee [[notes/target|Target Note]].\n"); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := ws.CreateEvent(ctx, "Sync", "2026-12-01T11:00:00Z", []string{"notes/linker.md"}, "Discuss")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Delete event -> file gone and linker's ## Events footer cleaned
+	if err := ws.DeleteFile(ctx, ev.RelPath); err != nil {
+		t.Fatalf("DeleteFile(event): %v", err)
+	}
+	if _, err := ws.ReadNote(ctx, ev.RelPath); err == nil {
+		t.Fatalf("expected deleted event to not be readable")
+	}
+	linkerAfterEv, err := ws.ReadNote(ctx, "notes/linker.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(linkerAfterEv.Content, strings.TrimSuffix(ev.RelPath, ".md")) {
+		t.Fatalf("expected event link removed from linker, got:\n%s", linkerAfterEv.Content)
+	}
+
+	// Delete note -> file gone and linker's [[notes/target|Target Note]] cleaned
+	if err := ws.DeleteFile(ctx, "notes/target.md"); err != nil {
+		t.Fatalf("DeleteFile(note): %v", err)
+	}
+	linkerAfterNote, err := ws.ReadNote(ctx, "notes/linker.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(linkerAfterNote.Content, "[[notes/target") {
+		t.Fatalf("expected note link removed from linker, got:\n%s", linkerAfterNote.Content)
+	}
+}
+
 func TestWorkspaceService_SecurityGuardsAndValidation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

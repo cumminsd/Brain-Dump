@@ -813,6 +813,97 @@ func rewriteLineEventLinks(line, oldStem, newStem string, newTime time.Time, tit
 	return b.String(), true
 }
 
+func removeEventLinksInMarkdown(raw, stem string) (string, bool) {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	lines := strings.Split(norm, "\n")
+	changed := false
+	inFence := false
+	var fenceChar byte
+	var fenceLen int
+
+	for idx, line := range lines {
+		if fc, fl, ok := parseFenceOpener(line); ok {
+			if !inFence {
+				inFence = true
+				fenceChar = fc
+				fenceLen = fl
+			} else if isFenceCloser(line, fenceChar, fenceLen) {
+				inFence = false
+			}
+			continue
+		}
+		if inFence {
+			continue
+		}
+		updated, lineChanged := removeLineEventLinks(line, stem)
+		if lineChanged {
+			lines[idx] = updated
+			changed = true
+		}
+	}
+	if !changed {
+		return raw, false
+	}
+	return strings.Join(lines, "\n"), true
+}
+
+func removeLineEventLinks(line, stem string) (string, bool) {
+	var b strings.Builder
+	changed := false
+	i := 0
+	for i < len(line) {
+		if line[i] == '`' {
+			tickEnd := i
+			for tickEnd < len(line) && line[tickEnd] == '`' {
+				tickEnd++
+			}
+			tickLen := tickEnd - i
+			closeIdx := findInlineCodeClose(line, tickEnd, tickLen)
+			if closeIdx >= 0 {
+				b.WriteString(line[i : closeIdx+tickLen])
+				i = closeIdx + tickLen
+				continue
+			}
+			b.WriteString(line[i:tickEnd])
+			i = tickEnd
+			continue
+		}
+		if i+1 < len(line) && line[i] == '[' && line[i+1] == '[' {
+			end := strings.Index(line[i+2:], "]]")
+			if end >= 0 {
+				inner := line[i+2 : i+2+end]
+				targetPart := inner
+				aliasPart := ""
+				if pipe := strings.IndexByte(inner, '|'); pipe >= 0 {
+					targetPart = inner[:pipe]
+					aliasPart = inner[pipe+1:]
+				}
+				cleanTarget := strings.TrimSpace(targetPart)
+				if hash := strings.IndexByte(cleanTarget, '#'); hash >= 0 {
+					cleanTarget = cleanTarget[:hash]
+				}
+				cleanTarget = strings.TrimSuffix(strings.ReplaceAll(cleanTarget, "\\", "/"), ".md")
+				if cleanTarget == "events/"+stem || cleanTarget == stem {
+					if strings.TrimSpace(aliasPart) != "" {
+						b.WriteString(strings.TrimSpace(aliasPart))
+					} else {
+						b.WriteString(stem)
+					}
+					changed = true
+					i = i + 2 + end + 2
+					continue
+				}
+			}
+		}
+		b.WriteByte(line[i])
+		i++
+	}
+	if !changed {
+		return line, false
+	}
+	return b.String(), true
+}
+
 func rewriteSingleEventWikiInner(inner, oldStem, newStem string, newTime time.Time, title string) (string, bool) {
 	targetPart := inner
 	aliasPart := ""

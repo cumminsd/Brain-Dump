@@ -68,6 +68,7 @@ export interface WorkspaceLayoutProps {
   onOpenBacklinkLocation?: (uri: string, lineNumber: number) => void;
   onRestoreHistorySnapshot?: (uri: string, snapshotId: string) => void;
   onCreateNote?: (relPath: string) => void | Promise<void>;
+  onDeleteFile?: (uri: string) => void | Promise<void>;
   onOpenQuickCapture?: () => void;
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
@@ -151,6 +152,7 @@ export function WorkspaceLayout({
   onOpenBacklinkLocation,
   onRestoreHistorySnapshot,
   onCreateNote,
+  onDeleteFile,
   onOpenQuickCapture,
   onSearch,
   showLineNumbers,
@@ -179,9 +181,35 @@ export function WorkspaceLayout({
   const [newNotePath, setNewNotePath] = useState("");
   const draggedTabRef = useRef<{ paneId: string; tabId: string } | null>(null);
   const [dropPreview, setDropPreview] = useState<{ paneId: string; zone: DropZone } | null>(null);
+  const [tabContextMenu, setTabContextMenu] = useState<{
+    paneId: string;
+    tab: WorkspaceTab;
+    x: number;
+    y: number;
+  } | null>(null);
+  const [pendingDeleteFile, setPendingDeleteFile] = useState<{
+    uri: string;
+    title: string;
+  } | null>(null);
+  const [deletingFile, setDeletingFile] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
   const reportFailure = (action: string, err: unknown) => {
     setOperationError(`Could not ${action}: ${err instanceof Error ? err.message : String(err)}`);
   };
+
+  useEffect(() => {
+    if (!tabContextMenu) return;
+    const closeMenu = () => setTabContextMenu(null);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") closeMenu();
+    };
+    window.addEventListener("click", closeMenu);
+    window.addEventListener("keydown", onKeyDown);
+    return () => {
+      window.removeEventListener("click", closeMenu);
+      window.removeEventListener("keydown", onKeyDown);
+    };
+  }, [tabContextMenu]);
 
   const handleCreateNoteSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -470,6 +498,16 @@ export function WorkspaceLayout({
               role="tab"
               aria-selected={tab.isActive}
               data-testid={`workspace-tab-${tab.uri}`}
+              onContextMenu={(ev) => {
+                ev.preventDefault();
+                ev.stopPropagation();
+                setTabContextMenu({
+                  paneId,
+                  tab,
+                  x: ev.clientX,
+                  y: ev.clientY,
+                });
+              }}
               draggable={true}
               onDragStart={(ev) => {
                 draggedTabRef.current = { paneId, tabId: tab.tabId };
@@ -547,32 +585,32 @@ export function WorkspaceLayout({
                 {tab.title}
               </button>
 
-              <button
-                type="button"
-                aria-label={tab.pinned ? `Unpin ${tab.title}` : `Pin ${tab.title}`}
-                title={tab.pinned ? `Unpin ${tab.title}` : `Pin ${tab.title}`}
-                onClick={(ev) => {
-                  ev.stopPropagation();
-                  dispatch({
-                    type: tab.pinned ? "UNPIN_TAB" : "PIN_TAB",
-                    paneId,
-                    tabId: tab.tabId,
-                  });
-                }}
-                style={{
-                  background: "transparent",
-                  border: "none",
-                  color: tab.pinned ? "#e5c07b" : "#5c6370",
-                  cursor: "pointer",
-                  display: "inline-flex",
-                  alignItems: "center",
-                  padding: "2px",
-                }}
-              >
-                <ThemeIcon name="pin" size={12} />
-              </button>
-
-              {!tab.pinned && (
+              {tab.pinned ? (
+                <button
+                  type="button"
+                  aria-label={`Unpin ${tab.title}`}
+                  title={`Unpin ${tab.title}`}
+                  onClick={(ev) => {
+                    ev.stopPropagation();
+                    dispatch({
+                      type: "UNPIN_TAB",
+                      paneId,
+                      tabId: tab.tabId,
+                    });
+                  }}
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    color: "#e5c07b",
+                    cursor: "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    padding: "2px",
+                  }}
+                >
+                  <ThemeIcon name="pin" size={12} />
+                </button>
+              ) : (
                 <button
                   type="button"
                   aria-label={`Close ${tab.title}`}
@@ -945,6 +983,17 @@ export function WorkspaceLayout({
             onOpenUri={(uri, title) =>
               dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } })
             }
+            onDeleteFile={
+              onDeleteFile
+                ? (uri, title) => {
+                    setDeleteError(null);
+                    setPendingDeleteFile({
+                      uri,
+                      title: title ?? uri.split("/").pop() ?? uri,
+                    });
+                  }
+                : undefined
+            }
             onSearch={onSearch}
             showLineNumbers={showLineNumbers}
             onToggleLineNumbers={onToggleLineNumbers}
@@ -1073,6 +1122,187 @@ export function WorkspaceLayout({
           statusBar.onOpenTodos?.();
         }}
       />
+
+      {tabContextMenu && (
+        <div
+          role="menu"
+          aria-label="Tab actions"
+          onClick={(ev) => ev.stopPropagation()}
+          style={{
+            position: "fixed",
+            left: `${tabContextMenu.x}px`,
+            top: `${tabContextMenu.y}px`,
+            zIndex: 1000,
+            minWidth: "140px",
+            background: "var(--bd-bg-panel, #21252b)",
+            border: "1px solid var(--bd-border-strong, #3e4451)",
+            borderRadius: "6px",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.4)",
+            padding: "4px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "2px",
+            fontSize: "var(--bd-font-size-system, 12px)",
+          }}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = tabContextMenu;
+              setTabContextMenu(null);
+              dispatch({
+                type: target.tab.pinned ? "UNPIN_TAB" : "PIN_TAB",
+                paneId: target.paneId,
+                tabId: target.tab.tabId,
+              });
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            {tabContextMenu.tab.pinned ? "Unpin" : "Pin"}
+          </button>
+          {onDeleteFile &&
+            !tabContextMenu.tab.uri.startsWith("daily://") &&
+            !tabContextMenu.tab.uri.startsWith("todos://") && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = tabContextMenu;
+                  setTabContextMenu(null);
+                  setDeleteError(null);
+                  setPendingDeleteFile({ uri: target.tab.uri, title: target.tab.title });
+                }}
+                style={{
+                  background: "transparent",
+                  color: "#e06c75",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "6px 10px",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  fontSize: "inherit",
+                }}
+              >
+                Delete
+              </button>
+            )}
+        </div>
+      )}
+
+      {pendingDeleteFile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Delete"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1100,
+            background: "rgba(0, 0, 0, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: "400px",
+              background: "var(--bd-bg-panel, #21252b)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
+              borderRadius: "8px",
+              padding: "16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+              fontSize: "var(--bd-font-size-system, 13px)",
+            }}
+          >
+            <h3 style={{ margin: 0, fontSize: "1.05em", color: "var(--bd-text-strong, #ffffff)" }}>
+              Delete File
+            </h3>
+            <p style={{ margin: 0, lineHeight: 1.45, color: "var(--bd-text-muted, #abb2bf)" }}>
+              Delete <strong>{pendingDeleteFile.title}</strong> ({pendingDeleteFile.uri})? This
+              will permanently delete the file and remove any links pointing to it.
+            </p>
+            {deleteError && (
+              <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                {deleteError}
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                type="button"
+                disabled={deletingFile}
+                onClick={() => {
+                  setPendingDeleteFile(null);
+                  setDeleteError(null);
+                }}
+                style={{
+                  background: "var(--bd-bg-control, #2c313c)",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "1px solid var(--bd-border-strong, #3e4451)",
+                  borderRadius: "4px",
+                  padding: "6px 12px",
+                  cursor: "pointer",
+                  fontSize: "inherit",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingFile}
+                onClick={async () => {
+                  if (!onDeleteFile) return;
+                  setDeletingFile(true);
+                  setDeleteError(null);
+                  try {
+                    const uriToDelete = pendingDeleteFile.uri;
+                    await onDeleteFile(uriToDelete);
+                    for (const [paneId, pane] of Object.entries(tabState.panes)) {
+                      for (const t of pane.tabs) {
+                        if (t.uri === uriToDelete) {
+                          dispatch({ type: "CLOSE_TAB", paneId, tabId: t.tabId });
+                        }
+                      }
+                    }
+                    setPendingDeleteFile(null);
+                  } catch (err: unknown) {
+                    setDeleteError(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setDeletingFile(false);
+                  }
+                }}
+                style={{
+                  background: "#e06c75",
+                  color: "#ffffff",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "6px 12px",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                  fontSize: "inherit",
+                }}
+              >
+                {deletingFile ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

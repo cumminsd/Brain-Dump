@@ -489,7 +489,7 @@ func (s *WorkspaceService) RenameNote(ctx context.Context, oldPath string, newPa
 	return err
 }
 
-// DeleteNote removes a user note from the active Mind (events/ cannot be deleted directly here).
+// DeleteNote removes a user note from the active Mind and cleans up incoming links (events/ cannot be deleted directly here).
 func (s *WorkspaceService) DeleteNote(ctx context.Context, relPath string) error {
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
@@ -499,7 +499,29 @@ func (s *WorkspaceService) DeleteNote(ctx context.Context, relPath string) error
 	if err != nil {
 		return err
 	}
-	return active.FS.Remove(ctx, clean, ports.WriteScopeUser)
+	if err := active.FS.Remove(ctx, clean, ports.WriteScopeUser); err != nil {
+		return err
+	}
+	if s.refactorSvc != nil {
+		if _, linkErr := s.refactorSvc.RemoveIncomingLinks(ctx, active.FS, clean); linkErr != nil {
+			return linkErr
+		}
+	}
+	return nil
+}
+
+// DeleteFile removes a Note or Event from the active Mind and cleans up incoming links Mind-wide.
+func (s *WorkspaceService) DeleteFile(ctx context.Context, relPath string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
+	if strings.HasPrefix(clean, "events/") {
+		_, err := s.eventSvc.DeleteEvent(ctx, active.FS, clean)
+		return err
+	}
+	return s.DeleteNote(ctx, clean)
 }
 
 // QuickCapture creates a timestamped Event from a quick capture entry.

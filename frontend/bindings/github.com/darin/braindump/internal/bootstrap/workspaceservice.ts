@@ -91,7 +91,14 @@ export function CreateNote(relPath: string): $CancellablePromise<$models.NoteDoc
 }
 
 /**
- * DeleteNote removes a user note from the active Mind (events/ cannot be deleted directly here).
+ * DeleteFile removes a Note or Event from the active Mind and cleans up incoming links Mind-wide.
+ */
+export function DeleteFile(relPath: string): $CancellablePromise<void> {
+    return $Call.ByID(1412975349, relPath);
+}
+
+/**
+ * DeleteNote removes a user note from the active Mind and cleans up incoming links (events/ cannot be deleted directly here).
  */
 export function DeleteNote(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(2262228475, relPath);

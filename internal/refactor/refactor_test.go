@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/darin/braindump/internal/ports"
@@ -308,6 +309,38 @@ func TestNoteBacklinks_ExcludesEventsAndCodeBlocks(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("NoteBacklinks mismatch:\ngot:  %+v\nwant: %+v", got, want)
+	}
+}
+
+func TestRemoveIncomingLinks_CleansWikiAndMarkdownLinksSkipsCode(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	bus := testkit.NewInMemoryEventBus()
+	svc, err := refactor.NewService(bus)
+	if err != nil {
+		t.Fatalf("NewService failed: %v", err)
+	}
+
+	fs := testkit.NewInMemoryMindFS()
+	mustWrite(t, fs, "People/Sara.md", "# Sara\n", ports.WriteScopeUser)
+	mustWrite(t, fs, "Projects/Alpha.md", "# Alpha\n\nOwner is [[People/Sara|Sara Chen]] and [[Sara]].\n`[[People/Sara]]`\n```\n[[People/Sara]]\n```\nSee [Sara](../People/Sara.md).\n", ports.WriteScopeUser)
+	mustWrite(t, fs, "events/2026-11-28T10-00-00.md", "---\nlinks: [\"[[People/Sara]]\"]\n---\nMet with [[People/Sara]].\n", ports.WriteScopeEventEngine)
+
+	rewritten, err := svc.RemoveIncomingLinks(ctx, fs, "People/Sara.md")
+	if err != nil {
+		t.Fatalf("RemoveIncomingLinks failed: %v", err)
+	}
+	if len(rewritten) != 2 {
+		t.Fatalf("expected 2 rewritten files, got %v", rewritten)
+	}
+	alpha := mustRead(t, fs, "Projects/Alpha.md")
+	wantAlpha := "# Alpha\n\nOwner is Sara Chen and Sara.\n`[[People/Sara]]`\n```\n[[People/Sara]]\n```\nSee Sara.\n"
+	if alpha != wantAlpha {
+		t.Fatalf("Projects/Alpha.md mismatch:\ngot:\n%s\nwant:\n%s", alpha, wantAlpha)
+	}
+	ev := mustRead(t, fs, "events/2026-11-28T10-00-00.md")
+	if strings.Contains(ev, "[[People/Sara]]") {
+		t.Fatalf("expected links to People/Sara removed from event, got:\n%s", ev)
 	}
 }
 
