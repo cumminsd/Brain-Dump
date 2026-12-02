@@ -15,6 +15,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as ai$0 from "../ai/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as assets$0 from "../assets/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as events$0 from "../events/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -102,6 +105,13 @@ export function DeleteFile(relPath: string): $CancellablePromise<void> {
  */
 export function DeleteNote(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(2262228475, relPath);
+}
+
+/**
+ * DirtyBuffers implements assets.ActiveBufferProvider for orphan asset pruning.
+ */
+export function DirtyBuffers(): $CancellablePromise<assets$0.DirtyBuffer[] | null> {
+    return $Call.ByID(3215357387);
 }
 
 /**
@@ -200,6 +210,13 @@ export function ListTodos(filterMode: string): $CancellablePromise<todos$0.Todo[
  */
 export function PreviewObsidianMigration(sourceDir: string, mindName: string): $CancellablePromise<$models.MigrationPreviewReport> {
     return $Call.ByID(2667672735, sourceDir, mindName);
+}
+
+/**
+ * PruneAssetsNow runs a single orphan asset prune pass on the active Mind.
+ */
+export function PruneAssetsNow(): $CancellablePromise<assets$0.PruneResult> {
+    return $Call.ByID(640314843);
 }
 
 /**

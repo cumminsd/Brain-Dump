@@ -102,6 +102,10 @@ type WorkspaceService struct {
 	pluginServices      map[string]*plugins.Service
 	transcriberFactory  TranscriberFactory
 	aiProviderFactory   AIProviderFactory
+	prunerMu            stdsync.Mutex
+	pruner              *assets.Pruner
+	prunerMindID        string
+	prunerCancel        context.CancelFunc
 }
 
 // NewWorkspaceService constructs a WorkspaceService from wired domain services with default media adapters.
@@ -209,6 +213,7 @@ func NewWorkspaceServiceWithMedia(
 
 func (s *WorkspaceService) requireActiveMind(ctx context.Context) (*mind.Mind, error) {
 	if active := s.mindSvc.ActiveMind(); active != nil {
+		s.syncAssetPruner(active)
 		return active, nil
 	}
 	minds, err := s.mindSvc.ListMinds(ctx)
@@ -217,7 +222,11 @@ func (s *WorkspaceService) requireActiveMind(ctx context.Context) (*mind.Mind, e
 	}
 	for _, m := range minds {
 		if m.Active {
-			return s.mindSvc.SwitchMindByID(ctx, m.MindID)
+			opened, openErr := s.mindSvc.SwitchMindByID(ctx, m.MindID)
+			if openErr == nil {
+				s.syncAssetPruner(opened)
+			}
+			return opened, openErr
 		}
 	}
 	return nil, errors.New("no active Mind; create or open a Mind first")
@@ -254,6 +263,7 @@ func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceStat
 	var activeSummary *mind.MindSummary
 	var files []ExplorerFile
 	if active != nil {
+		s.syncAssetPruner(active)
 		activeSummary = &mind.MindSummary{
 			MindID:  active.Manifest.MindID,
 			Name:    active.Manifest.Name,
@@ -468,6 +478,88 @@ func (s *WorkspaceService) ImportLocalFiles(ctx context.Context, paths []string)
 		})
 	}
 	return results, nil
+}
+
+// DirtyBuffers implements assets.ActiveBufferProvider for orphan asset pruning.
+func (s *WorkspaceService) DirtyBuffers(_ context.Context) ([]assets.DirtyBuffer, error) {
+	return nil, nil
+}
+
+const defaultAssetPruneInterval = 5 * time.Minute
+
+func (s *WorkspaceService) syncAssetPruner(active *mind.Mind) {
+	if active == nil {
+		s.stopAssetPruner()
+		return
+	}
+	s.prunerMu.Lock()
+	if s.prunerMindID == active.Manifest.MindID && s.prunerCancel != nil {
+		s.prunerMu.Unlock()
+		return
+	}
+	prevCancel := s.prunerCancel
+	s.prunerCancel = nil
+	s.pruner = nil
+	s.prunerMindID = ""
+
+	pruner, err := assets.NewPruner(assets.PrunerDeps{
+		FS:       active.FS,
+		Clock:    s.clock,
+		Buffers:  s,
+		Recorder: s,
+		EventBus: s.bus,
+	})
+	if err != nil {
+		s.prunerMu.Unlock()
+		if prevCancel != nil {
+			prevCancel()
+		}
+		s.logger.Warn("failed to initialize asset pruner", "mindId", active.Manifest.MindID, "error", err)
+		return
+	}
+	prunerCtx, cancel := context.WithCancel(context.Background())
+	s.pruner = pruner
+	s.prunerMindID = active.Manifest.MindID
+	s.prunerCancel = cancel
+	s.prunerMu.Unlock()
+
+	if prevCancel != nil {
+		prevCancel()
+	}
+
+	go func() {
+		if runErr := pruner.StartScheduler(prunerCtx, defaultAssetPruneInterval); runErr != nil {
+			s.logger.Warn("asset pruner scheduler exited with error", "error", runErr)
+		}
+	}()
+}
+
+func (s *WorkspaceService) stopAssetPruner() {
+	s.prunerMu.Lock()
+	cancel := s.prunerCancel
+	s.prunerCancel = nil
+	s.pruner = nil
+	s.prunerMindID = ""
+	s.prunerMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+}
+
+// PruneAssetsNow runs a single orphan asset prune pass on the active Mind.
+func (s *WorkspaceService) PruneAssetsNow(ctx context.Context) (assets.PruneResult, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return assets.PruneResult{}, err
+	}
+	s.syncAssetPruner(active)
+	s.prunerMu.Lock()
+	pruner := s.pruner
+	s.prunerMu.Unlock()
+	if pruner == nil {
+		return assets.PruneResult{}, errors.New("asset pruner is not initialized")
+	}
+	return pruner.PruneOnce(ctx)
 }
 
 // ReadAssetBase64 reads an asset under assets/ and returns its base64-encoded contents.

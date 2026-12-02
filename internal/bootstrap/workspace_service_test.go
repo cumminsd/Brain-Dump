@@ -1038,3 +1038,82 @@ func TestWorkspaceService_ImportLocalFiles(t *testing.T) {
 		t.Fatalf("unexpected ImportLocalFiles result: %+v", results)
 	}
 }
+
+func TestWorkspaceService_PrunesOrphanAssetsAfterGraceWindow(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	appDir := t.TempDir()
+	clock := testkit.NewFixedClock(time.Now().UTC())
+	fsMap := make(map[string]ports.MindFS)
+	container, err := bootstrap.BuildContainer(ctx, config.AppConfig{
+		AppDataDir:      appDir,
+		DefaultMindsDir: appDir + "/Minds",
+		LogLevel:        "info",
+	}, bootstrap.Dependencies{
+		Clock:         clock,
+		SecretStore:   testkit.NewFakeSecretStore(nil),
+		EventBus:      testkit.NewInMemoryEventBus(),
+		BrowserOpener: testkit.NewFakeBrowserOpener(),
+		MindFSFactory: func(rootDir string) (ports.MindFS, error) {
+			if existing, ok := fsMap[rootDir]; ok {
+				return existing, nil
+			}
+			mfs := testkit.NewInMemoryMindFS()
+			fsMap[rootDir] = mfs
+			return mfs, nil
+		},
+		MindScaffolder:     newFakeDirScaffolder(),
+		MindRegistry:       &fakeRegistryStore{},
+		GlobalSessionStore: session.NewInMemoryGlobalSessionStore(),
+		WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
+			{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
+		}),
+		WebPageFetcher: fakePageFetcher{},
+	})
+	if err != nil {
+		t.Fatalf("BuildContainer: %v", err)
+	}
+	defer container.Close(ctx)
+
+	ws := container.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "PruneMind"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+
+	asset, err := ws.ImportAsset(ctx, "photo.png", "iVBORw0KGgo=")
+	if err != nil {
+		t.Fatalf("ImportAsset: %v", err)
+	}
+
+	if _, err := ws.CreateNote(ctx, "notes/doc.md"); err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if err := ws.SaveNote(ctx, "notes/doc.md", "# Doc\n\nSee "+asset.LinkMarkdown+"\n"); err != nil {
+		t.Fatalf("SaveNote with link: %v", err)
+	}
+
+	// Referenced asset must not be pruned even after advancing past grace window.
+	clock.Advance(31 * time.Minute)
+	res1, err := ws.PruneAssetsNow(ctx)
+	if err != nil {
+		t.Fatalf("PruneAssetsNow (referenced): %v", err)
+	}
+	if len(res1.Trashed) != 0 {
+		t.Fatalf("expected 0 trashed while referenced, got %+v", res1.Trashed)
+	}
+
+	// Remove the link and prune -> should move to .braindump/trash/assets/.
+	if err := ws.SaveNote(ctx, "notes/doc.md", "# Doc\n\nNo link anymore.\n"); err != nil {
+		t.Fatalf("SaveNote without link: %v", err)
+	}
+	res2, err := ws.PruneAssetsNow(ctx)
+	if err != nil {
+		t.Fatalf("PruneAssetsNow (unreferenced): %v", err)
+	}
+	if len(res2.Trashed) != 1 || res2.Trashed[0].OriginalPath != asset.RelPath {
+		t.Fatalf("expected %s to be trashed, got %+v", asset.RelPath, res2.Trashed)
+	}
+	if _, err := ws.ReadAssetBase64(ctx, asset.RelPath); err == nil {
+		t.Fatalf("expected %s to no longer exist at original path after trashing", asset.RelPath)
+	}
+}

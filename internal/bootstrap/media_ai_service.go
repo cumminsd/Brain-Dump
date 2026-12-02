@@ -75,6 +75,7 @@ func (s *WorkspaceService) SetAIProviderFactory(f AIProviderFactory) {
 // Close stops any active recording and releases cached plugin compilation caches on shutdown.
 func (s *WorkspaceService) Close(ctx context.Context) error {
 	var errs []error
+	s.stopAssetPruner()
 
 	s.mediaMu.Lock()
 	recSvc := s.activeRecorder
