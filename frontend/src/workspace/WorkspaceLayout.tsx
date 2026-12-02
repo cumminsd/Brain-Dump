@@ -68,6 +68,7 @@ export interface WorkspaceLayoutProps {
   onOpenBacklinkLocation?: (uri: string, lineNumber: number) => void;
   onRestoreHistorySnapshot?: (uri: string, snapshotId: string) => void;
   onCreateNote?: (relPath: string) => void | Promise<void>;
+  onRenameFile?: (oldPath: string, newPath: string) => void | Promise<void>;
   onDeleteFile?: (uri: string) => void | Promise<void>;
   onOpenQuickCapture?: () => void;
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
@@ -153,6 +154,7 @@ export function WorkspaceLayout({
   onOpenBacklinkLocation,
   onRestoreHistorySnapshot,
   onCreateNote,
+  onRenameFile,
   onDeleteFile,
   onOpenQuickCapture,
   onSearch,
@@ -195,6 +197,23 @@ export function WorkspaceLayout({
   } | null>(null);
   const [deletingFile, setDeletingFile] = useState(false);
   const [deleteError, setDeleteError] = useState<string | null>(null);
+  const [pendingRenameFile, setPendingRenameFile] = useState<{
+    uri: string;
+    title: string;
+  } | null>(null);
+  const [renamePathInput, setRenamePathInput] = useState("");
+  const [renamingFile, setRenamingFile] = useState(false);
+  const [renameError, setRenameError] = useState<string | null>(null);
+  const renameInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!pendingRenameFile) return;
+    const input = renameInputRef.current;
+    if (!input) return;
+    input.focus();
+    const len = input.value.length;
+    input.setSelectionRange(len, len);
+  }, [pendingRenameFile]);
   const reportFailure = (action: string, err: unknown) => {
     setOperationError(`Could not ${action}: ${err instanceof Error ? err.message : String(err)}`);
   };
@@ -327,14 +346,15 @@ export function WorkspaceLayout({
   }, [tabState]);
 
   // Subscribe to live refactor.moved events over WorkspaceSessionGateway.
+  const subscribeRefactorMoved = gateway?.subscribeRefactorMoved;
   useEffect(() => {
-    if (!gateway?.subscribeRefactorMoved) {
+    if (!subscribeRefactorMoved) {
       return undefined;
     }
-    return gateway.subscribeRefactorMoved(({ oldPath, newPath }) => {
+    return subscribeRefactorMoved(({ oldPath, newPath }) => {
       dispatch({ type: "APPLY_FILE_MOVE", oldPath, newPath });
     });
-  }, [gateway]);
+  }, [subscribeRefactorMoved]);
 
   // Persist open tabs, panes, split tree, and ratios to localStorage whenever tabState changes.
   useEffect(() => {
@@ -914,27 +934,71 @@ export function WorkspaceLayout({
     >
       {operationError && (
         <div
-          role="alert"
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Error"
           style={{
-            background: "#3b1d20",
-            color: "#e06c75",
-            borderBottom: "1px solid #e06c75",
-            padding: "6px 12px",
+            position: "fixed",
+            inset: 0,
+            zIndex: 1200,
+            background: "rgba(0, 0, 0, 0.45)",
             display: "flex",
-            justifyContent: "space-between",
             alignItems: "center",
-            fontSize: "12px",
+            justifyContent: "center",
+            padding: "16px",
           }}
         >
-          <span>{operationError}</span>
-          <button
-            type="button"
-            aria-label="Dismiss error"
-            onClick={() => setOperationError(null)}
-            style={{ background: "transparent", border: "none", color: "inherit", cursor: "pointer" }}
+          <div
+            style={{
+              width: "100%",
+              maxWidth: "380px",
+              background: "var(--bd-bg-panel, #21252b)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid #e06c75",
+              borderRadius: "8px",
+              padding: "14px 16px",
+              boxShadow: "0 10px 28px rgba(0, 0, 0, 0.45)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+              fontSize: "var(--bd-font-size-system, 13px)",
+            }}
           >
-            <ThemeIcon name="close" size={14} />
-          </button>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ color: "#e06c75" }}>Error</strong>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setOperationError(null)}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "var(--bd-text-muted, #9da5b4)",
+                  cursor: "pointer",
+                }}
+              >
+                <ThemeIcon name="close" size={14} />
+              </button>
+            </div>
+            <div style={{ lineHeight: 1.45 }}>{operationError}</div>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                onClick={() => setOperationError(null)}
+                style={{
+                  background: "var(--bd-bg-control, #2c313c)",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "1px solid var(--bd-border-strong, #3e4451)",
+                  borderRadius: "4px",
+                  padding: "5px 12px",
+                  cursor: "pointer",
+                  fontSize: "inherit",
+                }}
+              >
+                OK
+              </button>
+            </div>
+          </div>
         </div>
       )}
 
@@ -1173,6 +1237,34 @@ export function WorkspaceLayout({
           >
             {tabContextMenu.tab.pinned ? "Unpin" : "Pin"}
           </button>
+          {onRenameFile &&
+            !tabContextMenu.tab.uri.startsWith("daily://") &&
+            !tabContextMenu.tab.uri.startsWith("todos://") &&
+            !tabContextMenu.tab.uri.startsWith("events/") && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = tabContextMenu;
+                  setTabContextMenu(null);
+                  setRenameError(null);
+                  setRenamePathInput(target.tab.uri);
+                  setPendingRenameFile({ uri: target.tab.uri, title: target.tab.title });
+                }}
+                style={{
+                  background: "transparent",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "6px 10px",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  fontSize: "inherit",
+                }}
+              >
+                Rename
+              </button>
+            )}
           {onDeleteFile &&
             !tabContextMenu.tab.uri.startsWith("daily://") &&
             !tabContextMenu.tab.uri.startsWith("todos://") && (
@@ -1199,6 +1291,138 @@ export function WorkspaceLayout({
                 Delete
               </button>
             )}
+        </div>
+      )}
+
+      {pendingRenameFile && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Rename File"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1100,
+            background: "rgba(0, 0, 0, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <form
+            onSubmit={async (ev) => {
+              ev.preventDefault();
+              if (!onRenameFile) return;
+              let nextPath = renamePathInput.trim();
+              if (!nextPath) {
+                setRenameError("File path cannot be empty");
+                return;
+              }
+              if (
+                pendingRenameFile.uri.toLowerCase().endsWith(".md") &&
+                !nextPath.toLowerCase().endsWith(".md")
+              ) {
+                nextPath = `${nextPath}.md`;
+              }
+              if (nextPath === pendingRenameFile.uri) {
+                setPendingRenameFile(null);
+                return;
+              }
+              setRenamingFile(true);
+              setRenameError(null);
+              try {
+                const oldPath = pendingRenameFile.uri;
+                await onRenameFile(oldPath, nextPath);
+                dispatch({ type: "APPLY_FILE_MOVE", oldPath, newPath: nextPath });
+                setPendingRenameFile(null);
+              } catch (err: unknown) {
+                setRenameError(err instanceof Error ? err.message : String(err));
+              } finally {
+                setRenamingFile(false);
+              }
+            }}
+            style={{
+              width: "100%",
+              maxWidth: "400px",
+              background: "var(--bd-bg-panel, #21252b)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
+              borderRadius: "8px",
+              padding: "16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+              fontSize: "var(--bd-font-size-system, 13px)",
+            }}
+          >
+            <h3 style={{ margin: 0, fontSize: "1.05em", color: "var(--bd-text-strong, #ffffff)" }}>
+              Rename File
+            </h3>
+            <label style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+              <span style={{ color: "var(--bd-text-muted, #abb2bf)", fontSize: "0.9em" }}>
+                New file path
+              </span>
+              <input
+                ref={renameInputRef}
+                aria-label="New file path"
+                type="text"
+                value={renamePathInput}
+                onChange={(e) => setRenamePathInput(e.target.value)}
+                disabled={renamingFile}
+                style={{
+                  background: "var(--bd-bg-app, #181a1f)",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "1px solid var(--bd-border-strong, #3e4451)",
+                  borderRadius: "4px",
+                  padding: "6px 8px",
+                  fontSize: "inherit",
+                }}
+              />
+            </label>
+            {renameError && (
+              <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                {renameError}
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                type="button"
+                disabled={renamingFile}
+                onClick={() => {
+                  setPendingRenameFile(null);
+                  setRenameError(null);
+                }}
+                style={{
+                  background: "var(--bd-bg-control, #2c313c)",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "1px solid var(--bd-border-strong, #3e4451)",
+                  borderRadius: "4px",
+                  padding: "6px 12px",
+                  cursor: "pointer",
+                  fontSize: "inherit",
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="submit"
+                disabled={renamingFile}
+                style={{
+                  background: "var(--bd-link-color, #61afef)",
+                  color: "#111317",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "6px 12px",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                  fontSize: "inherit",
+                }}
+              >
+                {renamingFile ? "Renaming..." : "Rename"}
+              </button>
+            </div>
+          </form>
         </div>
       )}
 

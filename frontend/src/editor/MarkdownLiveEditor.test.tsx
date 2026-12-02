@@ -194,14 +194,17 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
   });
 
   it("hides YAML frontmatter by default and reveals it when Properties is toggled", () => {
-    const md = "---\ntype: event\nid: evt_1\n---\n\n# Security Review\n";
-    render(<MarkdownLiveEditor value={md} />);
+    const md = "---\ntype: event\nid: evt_1\n---\n# Security Review\n";
+    const { container } = render(<MarkdownLiveEditor value={md} />);
 
-    // Raw YAML frontmatter is hidden by default
+    // Raw YAML frontmatter is hidden by default and heading is the first visible line
     expect(screen.queryByText(/type: event/)).toBeNull();
     const headingEl = screen.getByText(/Security Review/);
     expect(headingEl).toBeInTheDocument();
-    expect(headingEl.closest(".cm-line")?.className).toContain("cm-bd-h1");
+    const headingLine = headingEl.closest(".cm-line");
+    expect(headingLine?.className).toContain("cm-bd-h1");
+    expect(headingLine?.className).toContain("cm-bd-no-top-pad");
+    expect(container.querySelector(".cm-content > .cm-line")).toBe(headingLine);
 
     const toggle = screen.getByRole("button", { name: /Properties/i });
     fireEvent.click(toggle);
@@ -238,7 +241,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     const toggle = screen.getByRole("button", { name: /Properties/i });
     fireEvent.click(toggle);
 
-    expect(onChange).toHaveBeenCalledWith("---\n\n---\n\n# Jarad Duersch\\n");
+    expect(onChange).toHaveBeenCalledWith("---\n\n---\n# Jarad Duersch\\n");
     expect(screen.getByRole("button", { name: /Hide Properties/i })).toBeInTheDocument();
   });
 
@@ -338,5 +341,26 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     const synced = initial.replace("Sync", "Renamed Sync");
     rerender(<MarkdownLiveEditor ref={editorRef} value={synced} onChange={onChange} />);
     expect(view.state.doc.toString()).toBe(synced);
+  });
+
+  it("continues a blockquote when pressing Enter on a non-empty quote line and exits on an empty quote line", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={editorRef} value="> First quote line" onChange={vi.fn()} />);
+    const view = editorRef.current!.getView()!;
+
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+    });
+
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(view.state.doc.toString()).toBe("> First quote line\n> ");
+
+    // Pressing Enter again on the empty `> ` line exits the blockquote
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(view.state.doc.toString()).toBe("> First quote line\n");
   });
 });

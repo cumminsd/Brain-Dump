@@ -1,6 +1,6 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { Annotation, Compartment, EditorState, StateField } from "@codemirror/state";
+import { Annotation, Compartment, EditorState, Prec, StateField } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from "@codemirror/view";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -92,6 +92,11 @@ function buildEditorTheme(isDark: boolean) {
         backgroundColor: "var(--bd-bg-app, #181a1f)",
         color: "var(--bd-text-faint, #5c6370)",
         borderRight: "1px solid var(--bd-border, #282c34)",
+      },
+      ".cm-lineNumbers .cm-gutterElement": {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "flex-end",
       },
       ".cm-activeLineGutter": {
         backgroundColor: "var(--bd-bg-elevated, #21252b)",
@@ -200,17 +205,8 @@ function findProtectedEventsFooterSpan(doc: EditorState["doc"]): { from: number;
 function findFrontmatterEndOffset(state: EditorState): number {
   if (state.doc.length < 7) return 0;
   const head = state.doc.sliceString(0, Math.min(state.doc.length, 4096));
-  const match = head.match(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)*/);
-  if (!match) return 0;
-  // End before the trailing newline so the following heading/content line keeps its own .cm-line!
-  let end = match[0].length;
-  if (end > 0 && head[end - 1] === "\n") {
-    end -= 1;
-    if (end > 0 && head[end - 1] === "\r") {
-      end -= 1;
-    }
-  }
-  return end;
+  const match = head.match(/^---\r?\n[\s\S]*?\r?\n---/);
+  return match ? match[0].length : 0;
 }
 
 const hiddenFrontmatterField = StateField.define<DecorationSet>({
@@ -279,6 +275,36 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           doc: initial.value,
           extensions: [
             history(),
+            Prec.high(
+              keymap.of([
+                {
+                  key: "Enter",
+                  run: (edView) => {
+                    const sel = edView.state.selection.main;
+                    if (!sel.empty) return false;
+                    const line = edView.state.doc.lineAt(sel.head);
+                    const match = /^(\s*(?:>\s*)+)(.*)$/.exec(line.text);
+                    if (!match) return false;
+                    const rawPrefix = match[1];
+                    const rest = match[2];
+                    if (rest.trim().length === 0) {
+                      edView.dispatch({
+                        changes: { from: line.from, to: line.to, insert: "" },
+                        selection: { anchor: line.from },
+                      });
+                      return true;
+                    }
+                    const prefix = rawPrefix.endsWith(" ") ? rawPrefix : `${rawPrefix} `;
+                    const insert = `\n${prefix}`;
+                    edView.dispatch({
+                      changes: { from: sel.head, to: sel.head, insert },
+                      selection: { anchor: sel.head + insert.length },
+                    });
+                    return true;
+                  },
+                },
+              ]),
+            ),
             keymap.of([...defaultKeymap, ...historyKeymap]),
             EditorView.lineWrapping,
             themeCompartmentRef.current.of(
@@ -520,7 +546,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       const view = viewRef.current;
       if (next && view && findFrontmatterEndOffset(view.state) === 0) {
         view.dispatch({
-          changes: { from: 0, to: 0, insert: "---\n\n---\n\n" },
+          changes: { from: 0, to: 0, insert: "---\n\n---\n" },
           selection: { anchor: 4 },
         });
         view.focus();

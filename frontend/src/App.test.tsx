@@ -1,10 +1,14 @@
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { App, type SystemGateway, type WorkspaceGateway } from "./App";
 import { PluginRegistry } from "./plugins";
 
 describe("Brain Dump Workspace Shell", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it("renders Dockview workspace, collapsible rail, and status bar from injected SystemGateway", async () => {
     const fakeGateway: SystemGateway = {
       getHealthStatus: vi.fn().mockResolvedValue({
@@ -23,15 +27,19 @@ describe("Brain Dump Workspace Shell", () => {
     expect(fakeGateway.getHealthStatus).toHaveBeenCalledTimes(1);
   });
 
-  it("surfaces error state in the status bar when gateway.getHealthStatus rejects", async () => {
+  it("surfaces errors in a dismissible popup instead of the footer status bar", async () => {
     const failingGateway: SystemGateway = {
       getHealthStatus: vi.fn().mockRejectedValue(new Error("backend offline")),
     };
 
     render(<App gateway={failingGateway} />);
 
-    expect(await screen.findByText(/Error: backend offline/i)).toBeInTheDocument();
-    expect(screen.getByText(/Unsaved Changes/i)).toBeInTheDocument();
+    const dialog = await screen.findByRole("alertdialog", { name: /Error/i });
+    expect(dialog).toHaveTextContent(/backend offline/i);
+    expect(screen.getByText(/Format Verified/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Dismiss error/i }));
+    expect(screen.queryByRole("alertdialog", { name: /Error/i })).not.toBeInTheDocument();
   });
 
   it("renders detached window banner when windowId query parameter is non-main", async () => {
@@ -929,5 +937,92 @@ describe("Brain Dump Workspace Shell", () => {
     await waitFor(() => {
       expect(document.body.textContent).toContain("completed: 2026-12-01");
     });
+  });
+
+  it("reloads other open note buffers when refactor.moved fires after a rename", async () => {
+    const moveListeners = new Set<(ev: { oldPath: string; newPath: string }) => void>();
+    let linkerContent = "# Linker\n\nSee [[notes/Alpha]].\n";
+    const readNote = vi.fn(async (relPath: string) => {
+      if (relPath === "notes/Alpha.md") {
+        return { relPath, title: "Alpha", content: "# Alpha\n\nBody", isEvent: false };
+      }
+      if (relPath === "notes/Linker.md") {
+        return { relPath, title: "Linker", content: linkerContent, isEvent: false };
+      }
+      throw new Error(`unexpected readNote: ${relPath}`);
+    });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Minds/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Minds/Personal", active: true }],
+        files: [
+          { path: "notes", name: "notes", isDir: true },
+          { path: "notes/Alpha.md", name: "Alpha.md", isDir: false },
+          { path: "notes/Linker.md", name: "Linker.md", isDir: false },
+        ],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([
+        { path: "notes", name: "notes", isDir: true },
+        { path: "notes/Alpha Prime.md", name: "Alpha Prime.md", isDir: false },
+        { path: "notes/Linker.md", name: "Linker.md", isDir: false },
+      ]),
+      readNote,
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ date: "2026-12-01", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      subscribeRefactorMoved: vi.fn((handler) => {
+        moveListeners.add(handler);
+        return () => {
+          moveListeners.delete(handler);
+        };
+      }),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            version: "0.1.0-dev",
+            ready: true,
+            checkedAt: "2026-12-01T14:00:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /notes/i }));
+    fireEvent.click(screen.getByText("Alpha.md"));
+    fireEvent.click(screen.getByText("Linker.md"));
+
+    await waitFor(() => {
+      expect(document.body.textContent).toContain("notes/Alpha");
+    });
+
+    // Simulate backend refactor.moved after Alpha.md was renamed to Alpha Prime.md
+    readNote.mockClear();
+    linkerContent = "# Linker\n\nSee [[notes/Alpha Prime]].\n";
+    act(() => {
+      for (const listener of moveListeners) {
+        listener({ oldPath: "notes/Alpha.md", newPath: "notes/Alpha Prime.md" });
+      }
+    });
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-tab-notes/Alpha Prime.md")).toBeInTheDocument();
+      expect(document.body.textContent).toContain("notes/Alpha Prime");
+    });
+    // Ensure only Linker.md was reloaded (oldPath was never re-read) and no error popup appeared
+    expect(readNote).toHaveBeenCalledTimes(1);
+    expect(readNote).toHaveBeenCalledWith("notes/Linker.md");
+    expect(screen.queryByRole("alertdialog", { name: /Error/i })).not.toBeInTheDocument();
   });
 });

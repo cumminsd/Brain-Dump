@@ -345,9 +345,22 @@ export function openOrFocusTab(
     return state;
   }
 
-  const existing = pane.tabs.find((t) => t.uri === payload.uri);
-  if (existing) {
-    const nextTabs = pane.tabs.map((t) => {
+  let focusPaneId = targetPaneId;
+  let existing = pane.tabs.find((t) => t.uri === payload.uri);
+  if (!existing && !payload.paneId) {
+    for (const candidateId of Object.keys(state.panes)) {
+      const candidate = state.panes[candidateId];
+      const match = candidate?.tabs.find((t) => t.uri === payload.uri);
+      if (match) {
+        focusPaneId = candidateId;
+        existing = match;
+        break;
+      }
+    }
+  }
+  const focusPane = state.panes[focusPaneId];
+  if (existing && focusPane) {
+    const nextTabs = focusPane.tabs.map((t) => {
       if (t.tabId !== existing.tabId) {
         return { ...t, isActive: false };
       }
@@ -360,11 +373,11 @@ export function openOrFocusTab(
     });
     return {
       ...state,
-      activePaneId: targetPaneId,
+      activePaneId: focusPaneId,
       panes: {
         ...state.panes,
-        [targetPaneId]: {
-          ...pane,
+        [focusPaneId]: {
+          ...focusPane,
           tabs: nextTabs,
         },
       },

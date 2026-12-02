@@ -119,7 +119,9 @@ export interface WorkspaceGateway {
   readNote(relPath: string): Promise<NoteDocument>;
   createNote(relPath: string): Promise<NoteDocument>;
   saveNote(relPath: string, content: string): Promise<void>;
+  renameNote?: (oldPath: string, newPath: string) => Promise<void>;
   deleteFile?: (relPath: string) => Promise<void>;
+  subscribeRefactorMoved?: (handler: (event: { oldPath: string; newPath: string }) => void) => () => void;
   quickCapture(
     text: string,
     linkedNotes: string[],
@@ -329,6 +331,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
   const pendingSavesRef = useRef<Record<string, string>>({});
   const loadingNotesRef = useRef<Set<string>>(new Set());
+  const movedAwayPathsRef = useRef<Set<string>>(new Set());
   const loadingDailyRef = useRef<Set<string>>(new Set());
   const openSeqRef = useRef(0);
 
@@ -547,7 +550,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
 
   const ensureNoteLoaded = useCallback(
     (relPath: string) => {
-      if (!workspaceGateway || loadedNotes[relPath] || loadingNotesRef.current.has(relPath)) {
+      if (
+        !workspaceGateway ||
+        loadedNotes[relPath] ||
+        loadingNotesRef.current.has(relPath) ||
+        movedAwayPathsRef.current.has(relPath)
+      ) {
         return;
       }
       loadingNotesRef.current.add(relPath);
@@ -693,11 +701,24 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
             }
             return refreshWorkspaceFilesAndTodos();
           })
-          .catch((err: unknown) => {
+          .catch(async (err: unknown) => {
+            const msg = err instanceof Error ? err.message : `Failed to save ${relPath}`;
+            setError(msg);
+            if (/already exists/i.test(msg)) {
+              try {
+                const doc = await workspaceGateway.readNote(relPath);
+                if (doc?.content !== undefined) {
+                  setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
+                  setSaveState("saved");
+                  return;
+                }
+              } catch {
+                // Keep unsaved state if reload fails
+              }
+            }
             setSaveState("unsaved");
-            setError(err instanceof Error ? err.message : `Failed to save ${relPath}`);
           });
-      }, 350);
+      }, 500);
     },
     [refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
@@ -806,6 +827,110 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     [openTabUris, refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
 
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeRefactorMoved) {
+      return;
+    }
+    return workspaceGateway.subscribeRefactorMoved(({ oldPath, newPath }) => {
+      movedAwayPathsRef.current.add(oldPath);
+      movedAwayPathsRef.current.delete(newPath);
+      if (saveTimersRef.current[oldPath]) {
+        clearTimeout(saveTimersRef.current[oldPath]);
+        delete saveTimersRef.current[oldPath];
+      }
+      if (pendingSavesRef.current[oldPath] !== undefined) {
+        pendingSavesRef.current[newPath] = pendingSavesRef.current[oldPath];
+        delete pendingSavesRef.current[oldPath];
+      }
+      setOpenTabUris((prev) => prev.map((u) => (u === oldPath ? newPath : u)));
+      setNoteBuffers((prev) => {
+        if (prev[oldPath] === undefined) return prev;
+        const copy = { ...prev, [newPath]: prev[oldPath] };
+        delete copy[oldPath];
+        return copy;
+      });
+      setLoadedNotes((prev) => {
+        if (!prev[oldPath]) return prev;
+        const copy = { ...prev, [newPath]: true };
+        delete copy[oldPath];
+        return copy;
+      });
+      setDailyNotesByDate({});
+      void refreshWorkspaceFilesAndTodos();
+      const otherLoaded = Object.keys(loadedNotesRef.current).filter(
+        (p) => p !== oldPath && p !== newPath && pendingSavesRef.current[p] === undefined,
+      );
+      void Promise.all(
+        otherLoaded.map(async (notePath) => {
+          try {
+            const updatedDoc = await workspaceGateway.readNote(notePath);
+            if (
+              updatedDoc?.content !== undefined &&
+              pendingSavesRef.current[notePath] === undefined
+            ) {
+              setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
+            }
+          } catch {
+            // Ignore transient reload failures for background tabs
+          }
+        }),
+      );
+    });
+  }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
+
+  const handleRenameFile = useCallback(
+    async (oldPath: string, newPath: string) => {
+      if (!workspaceGateway?.renameNote) {
+        return;
+      }
+      if (saveTimersRef.current[oldPath]) {
+        clearTimeout(saveTimersRef.current[oldPath]);
+        delete saveTimersRef.current[oldPath];
+      }
+      await workspaceGateway.renameNote(oldPath, newPath);
+      movedAwayPathsRef.current.add(oldPath);
+      movedAwayPathsRef.current.delete(newPath);
+      if (pendingSavesRef.current[oldPath] !== undefined) {
+        pendingSavesRef.current[newPath] = pendingSavesRef.current[oldPath];
+        delete pendingSavesRef.current[oldPath];
+      }
+      setOpenTabUris((prev) => prev.map((u) => (u === oldPath ? newPath : u)));
+      setNoteBuffers((prev) => {
+        if (prev[oldPath] === undefined) return prev;
+        const copy = { ...prev, [newPath]: prev[oldPath] };
+        delete copy[oldPath];
+        return copy;
+      });
+      setLoadedNotes((prev) => {
+        if (!prev[oldPath]) return prev;
+        const copy = { ...prev, [newPath]: true };
+        delete copy[oldPath];
+        return copy;
+      });
+      setDailyNotesByDate({});
+      await refreshWorkspaceFilesAndTodos();
+      const otherLoaded = Object.keys(loadedNotesRef.current).filter(
+        (p) => p !== oldPath && p !== newPath && pendingSavesRef.current[p] === undefined,
+      );
+      await Promise.all(
+        otherLoaded.map(async (notePath) => {
+          try {
+            const updatedDoc = await workspaceGateway.readNote(notePath);
+            if (
+              updatedDoc?.content !== undefined &&
+              pendingSavesRef.current[notePath] === undefined
+            ) {
+              setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
+            }
+          } catch {
+            // Ignore transient reload failures for background tabs
+          }
+        }),
+      );
+    },
+    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
   const handleOpenWikiLink = useCallback(
     async (target: string) => {
       if (!workspaceGateway) {
@@ -844,6 +969,18 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         new Set(todos.map((t) => t.category?.trim()).filter((c): c is string => Boolean(c))),
       ).sort((a, b) => a.localeCompare(b)),
     [todos],
+  );
+
+  const workspaceLayoutGateway = useMemo(
+    () =>
+      workspaceGateway?.subscribeRefactorMoved
+        ? {
+            undockPaneToNewWindow: async () => ({ windowId: "main" }),
+            redockWindowToMain: async () => {},
+            subscribeRefactorMoved: workspaceGateway.subscribeRefactorMoved,
+          }
+        : undefined,
+    [workspaceGateway?.subscribeRefactorMoved],
   );
 
   const renderInlineEmbed = useCallback(
@@ -1138,7 +1275,9 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         requestOpenUri={requestOpenUri}
         requestRenameTab={requestRenameTab}
         onOpenTabsChange={setOpenTabUris}
+        gateway={workspaceLayoutGateway}
         onCreateNote={workspaceGateway ? handleCreateNote : undefined}
+        onRenameFile={workspaceGateway?.renameNote ? handleRenameFile : undefined}
         onDeleteFile={workspaceGateway?.deleteFile ? handleDeleteFile : undefined}
         onOpenQuickCapture={workspaceGateway ? handleCreateNewEvent : undefined}
         onSearch={
@@ -1294,22 +1433,94 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
                     return refreshWorkspaceFilesAndTodos();
                   })
                   .catch((err: unknown) => {
+                    const msg = err instanceof Error ? err.message : "Sync failed";
                     setSyncStatus({
                       state: "error",
                       label: "Sync Error",
-                      errorMessage: err instanceof Error ? err.message : "Sync failed",
+                      errorMessage: msg,
                     });
+                    setError(msg);
                   });
               }
             : undefined,
           openTodoCount,
           assetTrashSummary: "Assets: Clean",
           formatStatus: {
-            ok: !error,
-            message: error ? `Error: ${error}` : "Format Verified",
+            ok: true,
+            message: "Format Verified",
           },
         }}
       />
+      {error && (
+        <div
+          role="alertdialog"
+          aria-modal="true"
+          aria-label="Error"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1200,
+            background: "rgba(0, 0, 0, 0.45)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "16px",
+          }}
+        >
+          <div
+            style={{
+              width: "100%",
+              maxWidth: "380px",
+              background: "var(--bd-bg-panel, #21252b)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid #e06c75",
+              borderRadius: "8px",
+              padding: "14px 16px",
+              boxShadow: "0 10px 28px rgba(0, 0, 0, 0.45)",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+              fontSize: "var(--bd-font-size-system, 13px)",
+            }}
+          >
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+              <strong style={{ color: "#e06c75" }}>Error</strong>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setError(null)}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "var(--bd-text-muted, #9da5b4)",
+                  cursor: "pointer",
+                  fontSize: "14px",
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <div style={{ lineHeight: 1.45 }}>{error}</div>
+            <div style={{ display: "flex", justifyContent: "flex-end" }}>
+              <button
+                type="button"
+                onClick={() => setError(null)}
+                style={{
+                  background: "var(--bd-bg-control, #2c313c)",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "1px solid var(--bd-border-strong, #3e4451)",
+                  borderRadius: "4px",
+                  padding: "5px 12px",
+                  cursor: "pointer",
+                  fontSize: "inherit",
+                }}
+              >
+                OK
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
       <PreferencesModal
         isOpen={preferencesOpen}
         preferences={preferences}

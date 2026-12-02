@@ -480,7 +480,7 @@ export function LeftToolPanel({
                 marginTop: isBottomSettings ? "auto" : undefined,
                 background: "transparent",
                 border: "none",
-                borderLeft: isActive ? "2px solid #61afef" : "2px solid transparent",
+                borderLeft: isActive ? "2px solid var(--bd-link-color, #61afef)" : "2px solid transparent",
                 color:
                   tool.id === "recorder" && isRecording
                     ? "#e06c75"
@@ -513,7 +513,7 @@ export function LeftToolPanel({
                 height: "34px",
                 background: "transparent",
                 border: "none",
-                borderLeft: isActive ? "2px solid #61afef" : "2px solid transparent",
+                borderLeft: isActive ? "2px solid var(--bd-link-color, #61afef)" : "2px solid transparent",
                 color: isActive ? "#ffffff" : "#9da5b4",
                 cursor: "pointer",
                 fontSize: "14px",

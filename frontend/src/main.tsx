@@ -25,6 +25,7 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   readNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadNote`, relPath),
   createNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.CreateNote`, relPath),
   saveNote: (relPath, content) => Call.ByName(`${WORKSPACE_SVC}.SaveNote`, relPath, content),
+  renameNote: (oldPath, newPath) => Call.ByName(`${WORKSPACE_SVC}.RenameNote`, oldPath, newPath),
   deleteFile: (relPath) => Call.ByName(`${WORKSPACE_SVC}.DeleteFile`, relPath),
   quickCapture: (text, linkedNotes) =>
     Call.ByName(`${WORKSPACE_SVC}.QuickCapture`, text, linkedNotes),
@@ -87,6 +88,21 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.GrantPluginCapabilities`, pluginID, capabilities),
   invokePlugin: (pluginID, fnName, payload) =>
     Call.ByName(`${WORKSPACE_SVC}.InvokePlugin`, pluginID, fnName, payload),
+  subscribeRefactorMoved: (handler) => {
+    const cancel = Events.On("refactor.moved", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        const data = ev.data as { oldPath?: string; newPath?: string };
+        if (data.oldPath && data.newPath) {
+          handler({ oldPath: data.oldPath, newPath: data.newPath });
+        }
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
 };
 
 const rootEl = document.getElementById("root");

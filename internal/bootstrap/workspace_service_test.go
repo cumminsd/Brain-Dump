@@ -298,6 +298,56 @@ func TestWorkspaceService_DeleteFile_NoteAndEventWithLinks(t *testing.T) {
 	}
 }
 
+func TestWorkspaceService_TitleAndFilenameAreIndependent(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "IndependentTitleMind"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/Alpha.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/Ref.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/Ref.md", "# Ref\n\nSee [[notes/Alpha]].\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Changing the heading in SaveNote keeps the filename intact
+	if err := ws.SaveNote(ctx, "notes/Alpha.md", "# Custom Display Title\n\nUpdated body.\n"); err != nil {
+		t.Fatalf("SaveNote: %v", err)
+	}
+	alphaDoc, err := ws.ReadNote(ctx, "notes/Alpha.md")
+	if err != nil {
+		t.Fatalf("expected notes/Alpha.md to remain at same path: %v", err)
+	}
+	if !strings.HasPrefix(alphaDoc.Content, "# Custom Display Title\n") {
+		t.Fatalf("unexpected alphaDoc content: %q", alphaDoc.Content)
+	}
+
+	// 2. RenameNote renames the file and updates links without overwriting the note's heading
+	if err := ws.RenameNote(ctx, "notes/Alpha.md", "notes/Beta.md"); err != nil {
+		t.Fatalf("RenameNote: %v", err)
+	}
+	betaDoc, err := ws.ReadNote(ctx, "notes/Beta.md")
+	if err != nil {
+		t.Fatalf("ReadNote(notes/Beta.md): %v", err)
+	}
+	if !strings.HasPrefix(betaDoc.Content, "# Custom Display Title\n") {
+		t.Fatalf("expected heading '# Custom Display Title' preserved, got:\n%s", betaDoc.Content)
+	}
+	refAfterRename, err := ws.ReadNote(ctx, "notes/Ref.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(refAfterRename.Content, "[[notes/Beta]]") {
+		t.Fatalf("expected link updated to [[notes/Beta]], got:\n%s", refAfterRename.Content)
+	}
+}
+
 func TestWorkspaceService_SecurityGuardsAndValidation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

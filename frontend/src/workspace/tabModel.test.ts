@@ -187,4 +187,26 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     expect(state.paneOrder).toEqual([mainPane]);
     expect(state.panes[mainPane].tabs.map((t) => t.title)).toEqual(["one", "two"]);
   });
+
+  it("jumps to an already-open tab in another pane instead of opening a duplicate in the active pane", () => {
+    let state = createInitialTabModelState();
+    const leftPane = state.activePaneId;
+    state = openOrFocusTab(state, { uri: "notes/a.md", title: "a" });
+    state = openOrFocusTab(state, { uri: "notes/b.md", title: "b" });
+    state = tabReducer(state, {
+      type: "SPLIT_PANE",
+      sourcePaneId: leftPane,
+      newPaneId: "pane-right",
+      initialUri: "notes/c.md",
+      initialTitle: "c",
+      direction: "horizontal",
+    });
+
+    // Active pane is now pane-right; opening notes/a.md should jump to leftPane and activate it
+    expect(state.activePaneId).toBe("pane-right");
+    state = openOrFocusTab(state, { uri: "notes/a.md", title: "a" });
+    expect(state.activePaneId).toBe(leftPane);
+    expect(state.panes[leftPane].tabs.find((t) => t.uri === "notes/a.md")?.isActive).toBe(true);
+    expect(state.panes["pane-right"].tabs.some((t) => t.uri === "notes/a.md")).toBe(false);
+  });
 });

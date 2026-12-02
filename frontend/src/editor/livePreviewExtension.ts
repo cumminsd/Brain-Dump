@@ -1,5 +1,14 @@
-import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
-import { EditorSelection, EditorState, StateEffect, type Range } from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  ViewPlugin,
+  WidgetType,
+  gutterLineClass,
+  type DecorationSet,
+  type ViewUpdate,
+} from "@codemirror/view";
+import { EditorSelection, EditorState, RangeSetBuilder, StateEffect, type Range } from "@codemirror/state";
 import {
   getDefaultHighlighter,
   type SyntaxHighlighterPort,
@@ -391,15 +400,30 @@ function wrapped(
   out.push(hidden.range(to - markerLength, to));
 }
 
+function firstVisibleLineNumber(doc: EditorState["doc"]): number {
+  if (doc.lines === 0) return 1;
+  if (doc.line(1).text.trim() === "---") {
+    for (let n = 2; n <= doc.lines; n += 1) {
+      const t = doc.line(n).text.trim();
+      if (t === "---" || t === "...") {
+        return Math.min(n + 1, doc.lines);
+      }
+    }
+  }
+  return 1;
+}
+
 function decorateLine(
   text: string,
   lineFrom: number,
   isActive: boolean,
   out: Range<Decoration>[],
+  isTopLine = false,
 ): void {
   const heading = HEADING.exec(text);
   if (heading) {
-    out.push(Decoration.line({ class: `cm-bd-h${heading[1].length}` }).range(lineFrom));
+    const cls = isTopLine ? `cm-bd-h${heading[1].length} cm-bd-no-top-pad` : `cm-bd-h${heading[1].length}`;
+    out.push(Decoration.line({ class: cls }).range(lineFrom));
     if (!isActive) {
       out.push(hidden.range(lineFrom, lineFrom + heading[0].length));
     }
@@ -463,10 +487,11 @@ function buildDecorations(
   resolveTokens?: TokenResolver,
 ): DecorationSet {
   const out: Range<Decoration>[] = [];
+  const topLineFrom = view.state.doc.line(firstVisibleLineNumber(view.state.doc)).from;
   const inactiveSet = new Set<number>();
   for (const line of inactiveViewportLines(view)) {
     inactiveSet.add(line.from);
-    decorateLine(line.text, line.from, false, out);
+    decorateLine(line.text, line.from, false, out, line.from === topLineFrom);
   }
   // Keep heading size/weight on active cursor lines too (while leaving `# ` visible).
   const { from, to } = view.viewport;
@@ -474,7 +499,7 @@ function buildDecorations(
   while (pos <= to) {
     const line = view.state.doc.lineAt(pos);
     if (!inactiveSet.has(line.from)) {
-      decorateLine(line.text, line.from, true, out);
+      decorateLine(line.text, line.from, true, out, line.from === topLineFrom);
     }
     if (line.to >= view.state.doc.length) break;
     pos = line.to + 1;
@@ -545,25 +570,34 @@ function createLivePreviewPlugin(options?: LivePreviewOptions) {
 }
 
 const livePreviewTheme = EditorView.theme({
-  ".cm-line.cm-bd-h1": { fontSize: "1.8em", fontWeight: "700", lineHeight: "1.3" },
-  ".cm-line.cm-bd-h2": { fontSize: "1.5em", fontWeight: "700", lineHeight: "1.3" },
-  ".cm-line.cm-bd-h3": { fontSize: "1.25em", fontWeight: "600", lineHeight: "1.35" },
+  ".cm-line.cm-bd-h1": { fontSize: "1.8em", fontWeight: "700", lineHeight: "1.3", paddingTop: "16px" },
+  ".cm-line.cm-bd-h2": { fontSize: "1.5em", fontWeight: "700", lineHeight: "1.3", paddingTop: "14px" },
+  ".cm-line.cm-bd-h3": { fontSize: "1.25em", fontWeight: "600", lineHeight: "1.35", paddingTop: "10px" },
   ".cm-line.cm-bd-h4, .cm-line.cm-bd-h5, .cm-line.cm-bd-h6": {
     fontSize: "1.1em",
     fontWeight: "600",
+    paddingTop: "8px",
   },
+  ".cm-line.cm-bd-no-top-pad": {
+    paddingTop: "0",
+  },
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h1": { paddingTop: "16px" },
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h2": { paddingTop: "14px" },
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h3": { paddingTop: "10px" },
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h4, .cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h5, .cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h6":
+    { paddingTop: "8px" },
   ".cm-bd-bold-italic": { fontWeight: "700", fontStyle: "italic" },
   ".cm-bd-bold": { fontWeight: "700" },
   ".cm-bd-italic": { fontStyle: "italic" },
   ".cm-bd-strike": { textDecoration: "line-through", opacity: "0.75" },
   ".cm-line.cm-bd-blockquote": {
-    borderLeft: "3px solid #61afef",
+    borderLeft: "3px solid var(--bd-link-color, #61afef)",
     paddingLeft: "12px",
     color: "#9da5b4",
     fontStyle: "italic",
   },
-  ".cm-bd-bullet": { color: "#61afef", fontWeight: "700" },
-  ".cm-bd-list-num": { color: "#61afef", fontWeight: "600" },
+  ".cm-bd-bullet": { color: "var(--bd-link-color, #61afef)", fontWeight: "700" },
+  ".cm-bd-list-num": { color: "var(--bd-link-color, #61afef)", fontWeight: "600" },
   ".cm-bd-inline-code": {
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     backgroundColor: "rgba(127, 127, 127, 0.18)",
@@ -573,7 +607,7 @@ const livePreviewTheme = EditorView.theme({
   ".cm-bd-hr": {
     border: "none",
     borderTop: "1px solid #3e4451",
-    margin: "8px 0",
+    margin: "6px 0",
   },
   ".cm-line.cm-bd-codeblock-open": {
     backgroundColor: "var(--bd-bg-code, #111317)",
@@ -715,13 +749,54 @@ function findCollapsedFenceRanges(
   return ranges;
 }
 
+class HeadingGutterMarker extends GutterMarker {
+  constructor(level: number) {
+    super();
+    this.elementClass = `cm-bd-gutter-h${level}`;
+  }
+}
+
+const HEADING_GUTTER_MARKERS = [1, 2, 3, 4, 5, 6].map((lvl) => new HeadingGutterMarker(lvl));
+
+const headingGutterLineClass = gutterLineClass.compute(["doc"], (state) => {
+  const builder = new RangeSetBuilder<GutterMarker>();
+  const topLine = firstVisibleLineNumber(state.doc);
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  for (let n = 1; n <= state.doc.lines; n += 1) {
+    const line = state.doc.line(n);
+    const fenceOpen = /^\s{0,3}(`{3,}|~{3,})/.exec(line.text);
+    if (fenceOpen) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fenceOpen[1][0];
+        fenceLen = fenceOpen[1].length;
+      } else if (
+        line.text.trim()[0] === fenceChar &&
+        line.text.trim().length >= fenceLen &&
+        /^[`~]+$/.test(line.text.trim())
+      ) {
+        inFence = false;
+      }
+      continue;
+    }
+    if (inFence || n === topLine) continue;
+    const h = HEADING.exec(line.text);
+    if (h) {
+      builder.add(line.from, line.from, HEADING_GUTTER_MARKERS[h[1].length - 1]);
+    }
+  }
+  return builder.finish();
+});
+
 /**
  * Lossless Live Preview: the buffer stays plain Markdown. Lines the selection
  * does not touch (and that are not in a fenced code block) hide their markers
  * and show styled text; moving the cursor onto a line reveals the raw syntax.
  */
 export function livePreviewExtension(options?: LivePreviewOptions) {
-  const exts = [createLivePreviewPlugin(options), livePreviewTheme];
+  const exts = [createLivePreviewPlugin(options), headingGutterLineClass, livePreviewTheme];
   if (options?.shouldRenderFencedBlock && options?.renderFencedBlock) {
     const shouldRender = options.shouldRenderFencedBlock;
     exts.push(

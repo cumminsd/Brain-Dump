@@ -147,7 +147,7 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
       fireEvent.click(screen.getByText("A.md"));
       fireEvent.click(screen.getAllByRole("button", { name: /Undock to New Window/i })[0]);
-      expect(await screen.findByRole("alert")).toHaveTextContent(/undock.*window limit reached/i);
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent(/undock.*window limit reached/i);
       expect(screen.getByTestId("workspace-tab-A.md")).toBeInTheDocument();
     });
 
@@ -158,9 +158,9 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       };
       render(<WorkspaceLayout isDetachedWindow windowId="w1" mindName="M" mindPath="/m" statusBar={statusBar} gateway={gateway} />);
       fireEvent.click(screen.getByRole("button", { name: /Dock Back to Main Window/i }));
-      expect(await screen.findByRole("alert")).toHaveTextContent(/dock.*main window gone/i);
+      expect(await screen.findByRole("alertdialog")).toHaveTextContent(/dock.*main window gone/i);
       fireEvent.click(screen.getByRole("button", { name: /Dismiss/i }));
-      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("alertdialog")).toBeNull();
     });
 
     it("shows an inline error when saving the workspace session rejects", async () => {
@@ -170,7 +170,7 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
         saveWorkspaceSession: vi.fn().mockRejectedValue(new Error("disk full")),
       };
       render(<WorkspaceLayout mindName="M" mindPath="/m" statusBar={statusBar} gateway={gateway} />);
-      expect(await screen.findByRole("alert", {}, { timeout: 2000 })).toHaveTextContent(/save.*disk full/i);
+      expect(await screen.findByRole("alertdialog", {}, { timeout: 2000 })).toHaveTextContent(/save.*disk full/i);
     });
   });
 
@@ -406,5 +406,59 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       expect(onDeleteFile).toHaveBeenCalledWith("notes/alpha.md");
     });
     expect(screen.queryByTestId("workspace-tab-notes/alpha.md")).not.toBeInTheDocument();
+  });
+
+  it("supports renaming a note from the tab right-click context menu", async () => {
+    const onRenameFile = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/rename-test"
+        files={[{ path: "notes/idea.md", name: "idea.md" }]}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "notes/idea.md",
+                title: "idea",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        onRenameFile={onRenameFile}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-notes/idea.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Rename$/i }));
+    expect(screen.getByRole("dialog", { name: /Rename File/i })).toBeInTheDocument();
+
+    const input = screen.getByLabelText(/New file path/i) as HTMLInputElement;
+    expect(input).toHaveFocus();
+    expect(input.selectionStart).toBe(input.value.length);
+    expect(input.selectionEnd).toBe(input.value.length);
+    fireEvent.change(input, { target: { value: "notes/renamed-idea.md" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Rename$/i }));
+
+    await waitFor(() => {
+      expect(onRenameFile).toHaveBeenCalledWith("notes/idea.md", "notes/renamed-idea.md");
+    });
+    expect(screen.getByTestId("workspace-tab-notes/renamed-idea.md")).toBeInTheDocument();
   });
 });
