@@ -715,6 +715,39 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     [dailyNotesByDate, workspaceGateway],
   );
 
+  const loadEventCard = useCallback(
+    async (eventPath: string): Promise<DailyEventEntry | null> => {
+      if (!workspaceGateway) {
+        return null;
+      }
+      try {
+        const doc = await workspaceGateway.readNote(eventPath);
+        if (!doc || typeof doc.content !== "string") {
+          return null;
+        }
+        const withoutFrontmatter = doc.content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
+        const titleMatch = /^#\s+(.+)$/m.exec(withoutFrontmatter);
+        const body = withoutFrontmatter.replace(/^#\s+.+(?:\r?\n)?/, "").trim();
+        const tsMatch = /events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/.exec(eventPath);
+        const createdAt = tsMatch ? `${tsMatch[1]}T${tsMatch[2]}:${tsMatch[3]}:${tsMatch[4] ?? "00"}` : "";
+        const eventTodos = todos
+          .filter((t) => t.sourcePath === eventPath)
+          .map(mapBackendTodoToItem);
+        return {
+          id: eventPath,
+          path: eventPath,
+          title: titleMatch?.[1]?.trim() || eventPath,
+          createdAt,
+          body,
+          todos: eventTodos.length > 0 ? eventTodos : undefined,
+        };
+      } catch {
+        return null;
+      }
+    },
+    [todos, workspaceGateway],
+  );
+
   useEffect(() => {
     if (!workspaceGateway || !workspace?.activeMind) {
       return;
@@ -1286,6 +1319,8 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           onClipboardError={handleClipboardError}
           onChange={(next) => handleNoteChange(tab.uri, next)}
           onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
+          loadEventCard={workspaceGateway ? loadEventCard : undefined}
+          onToggleEventTodo={handleToggleTodo}
         />
       );
     },
@@ -1299,6 +1334,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       handleNoteChange,
       handleOpenWikiLink,
       handleToggleTodo,
+      loadEventCard,
       noteBuffers,
       preferences.themeMode,
       preferences.timeFormat,

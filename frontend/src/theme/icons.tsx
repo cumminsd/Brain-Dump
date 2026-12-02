@@ -7,6 +7,7 @@ import {
   Check,
   CheckSquare,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   Cloud,
   CloudOff,
@@ -62,6 +63,7 @@ export type AppIconName =
   | "close"
   | "edit"
   | "chevronDown"
+  | "chevronLeft"
   | "chevronRight"
   | "pin"
   | "splitPane"
@@ -107,6 +109,7 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   close: X,
   edit: Pencil,
   chevronDown: ChevronDown,
+  chevronLeft: ChevronLeft,
   chevronRight: ChevronRight,
   pin: Pin,
   splitPane: Columns2,

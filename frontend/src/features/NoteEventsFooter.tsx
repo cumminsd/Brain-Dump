@@ -1,5 +1,6 @@
 import { useMemo } from "react";
-import { formatDisplayTimestamp, parseTimestampMs } from "./dateHelpers";
+import { parseTimestampMs } from "./dateHelpers";
+import { EventCard } from "./EventCard";
 import { useOptimisticTodoToggle } from "./useOptimisticTodoToggle";
 import type { NoteEventsFooterProps } from "./types";
 
@@ -21,9 +22,17 @@ export function NoteEventsFooter({
   return (
     <section className="bd-note-events-footer" aria-label="Linked Events Footer">
       <div className="bd-daily-card-header">
-        <strong style={{ color: "#61afef", fontSize: "12px" }}>
-          ## Events (Newest First)
-        </strong>
+        <h2
+          style={{
+            margin: 0,
+            fontSize: "1.35em",
+            fontWeight: 600,
+            lineHeight: 1.3,
+            color: "var(--bd-text, #dcdfe4)",
+          }}
+        >
+          Events
+        </h2>
         {isLiveUpdating ? (
           <span className="bd-live-badge">● Live Updating</span>
         ) : null}
@@ -39,47 +48,15 @@ export function NoteEventsFooter({
         <p style={{ color: "#7f848e", fontSize: "12px" }}>No linked events yet.</p>
       ) : (
         sortedEvents.map((event) => (
-          <div
+          <EventCard
             key={event.id}
-            className="bd-daily-card"
-            data-testid="note-footer-event"
-          >
-            <button
-              type="button"
-              className="bd-btn-link"
-              onClick={() => onOpenEvent(event.path)}
-            >
-              {formatDisplayTimestamp(event.createdAt)} — {event.title}
-            </button>
-
-            {event.todos && event.todos.length > 0 ? (
-              <div className="bd-todo-group">
-                {event.todos.map((todo) => {
-                  const completed = isCompleted(todo.id, todo.completed);
-                  return (
-                    <label
-                      key={todo.id}
-                      className={`bd-todo-main${completed ? " bd-todo-row--completed" : ""}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={completed}
-                        aria-label={`Toggle todo ${todo.text}`}
-                        onChange={(e) => {
-                          void handleToggle(todo.id, e.target.checked);
-                        }}
-                      />
-                      <span className="bd-todo-text">{todo.text}</span>
-                      {todo.category ? (
-                        <span className="bd-pill bd-pill-category">{todo.category}</span>
-                      ) : null}
-                      {todo.due ? <span className="bd-pill">due: {todo.due}</span> : null}
-                    </label>
-                  );
-                })}
-              </div>
-            ) : null}
-          </div>
+            event={event}
+            showDate={true}
+            testId="note-footer-event"
+            isCompleted={isCompleted}
+            onToggleTodo={handleToggle}
+            onOpenEvent={onOpenEvent}
+          />
         ))
       )}
     </section>

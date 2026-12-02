@@ -17,6 +17,7 @@ export interface FontSizePreferences {
 export interface UserPreferences {
   eventTimeRounding: EventTimeRoundingMinutes;
   timeFormat: TimeFormat;
+  eventCardMaxLines: number;
   showLineNumbers: boolean;
   themeMode: ThemeMode;
   linkColor: string;
@@ -26,6 +27,7 @@ export interface UserPreferences {
 export const DEFAULT_PREFERENCES: UserPreferences = {
   eventTimeRounding: 0,
   timeFormat: "24h",
+  eventCardMaxLines: 20,
   showLineNumbers: false,
   themeMode: "dark",
   linkColor: "#61afef",
@@ -56,6 +58,12 @@ function clampFontSize(val: unknown, fallback: number): number {
   return Math.min(24, Math.max(10, Math.round(n)));
 }
 
+function clampEventCardMaxLines(val: unknown, fallback: number): number {
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.min(200, Math.max(3, Math.round(n)));
+}
+
 export function loadPreferences(): UserPreferences {
   try {
     const raw = globalThis.localStorage?.getItem(PREFS_STORAGE_KEY);
@@ -67,6 +75,10 @@ export function loadPreferences(): UserPreferences {
           ? rounding
           : DEFAULT_PREFERENCES.eventTimeRounding) as EventTimeRoundingMinutes,
         timeFormat: parsed.timeFormat === "12h" ? "12h" : "24h",
+        eventCardMaxLines: clampEventCardMaxLines(
+          parsed.eventCardMaxLines,
+          DEFAULT_PREFERENCES.eventCardMaxLines,
+        ),
         showLineNumbers: Boolean(parsed.showLineNumbers),
         themeMode: parsed.themeMode === "light" ? "light" : "dark",
         linkColor:
@@ -133,6 +145,7 @@ export function applyPreferencesToDocument(prefs: UserPreferences): void {
   root.style.setProperty("--bd-font-size-system", `${prefs.fontSizes.system}px`);
   root.style.setProperty("--bd-font-size-status", `${prefs.fontSizes.statusBar}px`);
   root.style.setProperty("--bd-link-color", prefs.linkColor);
+  root.style.setProperty("--bd-event-card-max-lines", String(prefs.eventCardMaxLines));
 
   const isLight = prefs.themeMode === "light";
   root.style.setProperty("--bd-bg-app", isLight ? "#ffffff" : "#181a1f");
@@ -493,6 +506,34 @@ export function PreferencesModal({
             <option value="12h">12-hour (2:30 PM)</option>
             <option value="24h">24-hour (14:30)</option>
           </select>
+        </label>
+
+        <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+          <span style={{ fontWeight: 600 }}>Max event card lines</span>
+          <input
+            type="number"
+            aria-label="Max event card lines"
+            min={3}
+            max={200}
+            value={preferences.eventCardMaxLines}
+            onChange={(e) =>
+              onChangePreferences({
+                ...preferences,
+                eventCardMaxLines: clampEventCardMaxLines(
+                  e.target.value,
+                  DEFAULT_PREFERENCES.eventCardMaxLines,
+                ),
+              })
+            }
+            style={{
+              background: "var(--bd-bg-app, #181a1f)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
+              borderRadius: "4px",
+              padding: "6px 8px",
+              fontSize: "inherit",
+            }}
+          />
         </label>
 
         <label

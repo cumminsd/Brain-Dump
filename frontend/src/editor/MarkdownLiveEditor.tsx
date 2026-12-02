@@ -3,7 +3,7 @@ import type { CompletionContext, CompletionResult } from "@codemirror/autocomple
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, dropCursor, keymap, lineNumbers } from "@codemirror/view";
+import { Decoration, type DecorationSet, EditorView, WidgetType, dropCursor, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -37,7 +37,9 @@ import {
   type TodoToggleEvent,
 } from "./todoPillExtension";
 import { wikiLinkExtension, type EmbedDescriptor } from "./wikiLinkExtension";
-import type { TimeFormat } from "../features/dateHelpers";
+import { formatEventDisplayName, type TimeFormat } from "../features/dateHelpers";
+import { NoteEventsFooter } from "../features/NoteEventsFooter";
+import type { DailyEventEntry, LinkedEventEntry } from "../features/types";
 
 export interface MarkdownLiveEditorHandle {
   getView: () => EditorView | null;
@@ -50,7 +52,9 @@ export interface MarkdownLiveEditorProps {
   onOpenOrCreateWikiLink?: (target: string, options: { newTab: true }) => void;
   onOpenExternalUrl?: (url: string) => void;
   onToggleTodo?: (event: TodoToggleEvent) => void;
+  onToggleEventTodo?: (todoId: string, completed: boolean) => Promise<void> | void;
   onTodoPropertyClick?: (event: TodoPropertyClickEvent) => void;
+  loadEventCard?: (eventPath: string) => Promise<DailyEventEntry | null>;
   /**
    * Mounts embeds (`![[asset]]`, `![title](url)`). Whether this, or
    * `onImportClipboardAsset` / `resolveUrlTitle`, is provided is read once at mount.
@@ -239,6 +243,133 @@ function findProtectedEventsFooterSpan(doc: EditorState["doc"]): { from: number;
   return { from: doc.line(startLine).from, to: doc.line(endLine).to };
 }
 
+function parseFooterLinkedEvents(rawFooter: string): LinkedEventEntry[] {
+  const entries: LinkedEventEntry[] = [];
+  for (const line of rawFooter.split(/\r?\n/)) {
+    const match = /^\s*[-*]\s+\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/.exec(line);
+    if (!match) continue;
+    const rawTarget = match[1].trim();
+    const path = rawTarget.endsWith(".md") ? rawTarget : `${rawTarget}.md`;
+    const alias = match[2]?.trim() ?? "";
+    const tsMatch = /events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/.exec(path);
+    const createdAt = tsMatch ? `${tsMatch[1]}T${tsMatch[2]}:${tsMatch[3]}:${tsMatch[4] ?? "00"}` : "";
+    const dashIndex = alias.indexOf(" — ");
+    const title = dashIndex >= 0 ? alias.slice(dashIndex + 3).trim() : alias || formatEventDisplayName(path);
+    entries.push({
+      id: path,
+      path,
+      title,
+      createdAt,
+    });
+  }
+  return entries;
+}
+
+interface NoteEventsFooterCallbacks {
+  loadEventCard?: (eventPath: string) => Promise<DailyEventEntry | null>;
+  onOpenEvent: (eventPath: string) => void;
+  onToggleTodo?: (todoId: string, completed: boolean) => Promise<void> | void;
+}
+
+function NoteEventsFooterHost({
+  initialEvents,
+  getCallbacks,
+}: {
+  initialEvents: LinkedEventEntry[];
+  getCallbacks: () => NoteEventsFooterCallbacks;
+}) {
+  const [events, setEvents] = useState<LinkedEventEntry[]>(initialEvents);
+
+  useEffect(() => {
+    setEvents(initialEvents);
+    const load = getCallbacks().loadEventCard;
+    if (!load || initialEvents.length === 0) return;
+    let cancelled = false;
+    void Promise.all(
+      initialEvents.map(async (ev) => {
+        try {
+          const enriched = await load(ev.path);
+          return enriched ? { ...ev, ...enriched, id: ev.id, path: ev.path } : ev;
+        } catch {
+          return ev;
+        }
+      }),
+    ).then((next) => {
+      if (!cancelled) {
+        setEvents(next);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [initialEvents, getCallbacks]);
+
+  return (
+    <NoteEventsFooter
+      events={events}
+      onOpenEvent={(eventPath) => getCallbacks().onOpenEvent(eventPath)}
+      onToggleTodo={(todoId, completed) => getCallbacks().onToggleTodo?.(todoId, completed)}
+    />
+  );
+}
+
+const footerWidgetRoots = new WeakMap<HTMLElement, ReturnType<typeof createRoot>>();
+
+class NoteEventsFooterWidget extends WidgetType {
+  constructor(
+    readonly rawFooter: string,
+    readonly getCallbacks: () => NoteEventsFooterCallbacks,
+  ) {
+    super();
+  }
+
+  override eq(other: WidgetType): boolean {
+    return other instanceof NoteEventsFooterWidget && other.rawFooter === this.rawFooter;
+  }
+
+  override toDOM(): HTMLElement {
+    const dom = document.createElement("div");
+    dom.className = "cm-note-events-footer-widget";
+    const root = createRoot(dom);
+    footerWidgetRoots.set(dom, root);
+    const initialEvents = parseFooterLinkedEvents(this.rawFooter);
+    root.render(<NoteEventsFooterHost initialEvents={initialEvents} getCallbacks={this.getCallbacks} />);
+    return dom;
+  }
+
+  override destroy(dom: HTMLElement): void {
+    const root = footerWidgetRoots.get(dom);
+    if (root) {
+      footerWidgetRoots.delete(dom);
+      queueMicrotask(() => root.unmount());
+    }
+  }
+
+  override ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function createNoteEventsFooterField(getCallbacks: () => NoteEventsFooterCallbacks) {
+  const buildDecos = (doc: EditorState["doc"]): DecorationSet => {
+    const span = findProtectedEventsFooterSpan(doc);
+    if (!span) return Decoration.none;
+    const rawFooter = doc.sliceString(span.from, span.to);
+    const widget = new NoteEventsFooterWidget(rawFooter, getCallbacks);
+    return Decoration.set([Decoration.replace({ widget, block: true }).range(span.from, span.to)]);
+  };
+  return StateField.define<DecorationSet>({
+    create(state) {
+      return buildDecos(state.doc);
+    },
+    update(deco, tr) {
+      if (!tr.docChanged) return deco;
+      return buildDecos(tr.state.doc);
+    },
+    provide: (f) => EditorView.decorations.from(f),
+  });
+}
+
 function findFrontmatterEndOffset(state: EditorState): number {
   if (state.doc.length < 7) return 0;
   const head = state.doc.sliceString(0, Math.min(state.doc.length, 4096));
@@ -291,6 +422,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const highlightCompartmentRef = useRef(new Compartment());
     const todoPillCompartmentRef = useRef(new Compartment());
     const sourceModeCompartmentRef = useRef(new Compartment());
+    const noteEventsCompartmentRef = useRef(new Compartment());
     const propsRef = useRef(props);
     // Last text the editor itself reported; lets the value effect skip re-serializing on echo.
     const lastEmittedRef = useRef<string | null>(null);
@@ -409,6 +541,17 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                     onToggleTodo: (e) => latest().onToggleTodo?.(e),
                     onTodoPropertyClick: (e) => latest().onTodoPropertyClick?.(e),
                   }),
+            ),
+            noteEventsCompartmentRef.current.of(
+              !initial.sourceMode && !initial.isEvent
+                ? createNoteEventsFooterField(() => ({
+                    loadEventCard: latest().loadEventCard,
+                    onOpenEvent: (eventPath) =>
+                      latest().onOpenOrCreateWikiLink?.(eventPath, { newTab: true }),
+                    onToggleTodo: (todoId, completed) =>
+                      latest().onToggleEventTodo?.(todoId, completed),
+                  }))
+                : [],
             ),
             EditorState.changeFilter.of((tr) => {
               if (latest().isEvent || tr.annotation(externalValue)) {
@@ -633,9 +776,20 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                   onTodoPropertyClick: (e) => propsRef.current.onTodoPropertyClick?.(e),
                 }),
           ),
+          noteEventsCompartmentRef.current.reconfigure(
+            !isSource && !props.isEvent
+              ? createNoteEventsFooterField(() => ({
+                  loadEventCard: propsRef.current.loadEventCard,
+                  onOpenEvent: (eventPath) =>
+                    propsRef.current.onOpenOrCreateWikiLink?.(eventPath, { newTab: true }),
+                  onToggleTodo: (todoId, completed) =>
+                    propsRef.current.onToggleEventTodo?.(todoId, completed),
+                }))
+              : [],
+          ),
         ],
       });
-    }, [isSourceMode, props.themeMode, props.timeFormat]);
+    }, [isSourceMode, props.isEvent, props.themeMode, props.timeFormat]);
 
     const runCommand = (command: (view: EditorView) => boolean) => {
       const view = viewRef.current;
@@ -649,21 +803,21 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           position: "relative",
           display: "flex",
           flexDirection: "column",
+          height: "100%",
           minHeight: "100%",
         }}
       >
         <div
+          className="bd-editor-banner"
           style={{
-            position: "absolute",
-            top: "4px",
-            right: "8px",
-            zIndex: 5,
+            flexShrink: 0,
             display: "flex",
+            justifyContent: "flex-end",
             alignItems: "center",
             gap: "6px",
+            padding: "4px 8px",
+            borderBottom: "1px solid var(--bd-border-subtle, #282c34)",
             background: "var(--bd-bg-app, #181a1f)",
-            borderRadius: "4px",
-            padding: "2px 4px",
           }}
         >
           {props.onOpenProperties && (
@@ -716,7 +870,13 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         <div
           ref={containerRef}
           data-file-drop-target="true"
-          style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}
+          style={{
+            flex: 1,
+            display: "flex",
+            flexDirection: "column",
+            minHeight: 0,
+            overflowY: "auto",
+          }}
         />
       </div>
     );

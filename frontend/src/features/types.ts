@@ -74,6 +74,8 @@ export interface LinkedEventEntry {
   title: string;
   /** ISO-8601 timestamp string */
   createdAt: string;
+  body?: string;
+  links?: string[];
   todos?: DailyEventTodo[];
 }
 

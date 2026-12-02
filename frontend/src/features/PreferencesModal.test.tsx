@@ -48,6 +48,13 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       expect.objectContaining({ timeFormat: "12h" }),
     );
 
+    // Max event card lines (default 20)
+    expect(DEFAULT_PREFERENCES.eventCardMaxLines).toBe(20);
+    fireEvent.change(screen.getByLabelText(/Max event card lines/i), { target: { value: "12" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ eventCardMaxLines: 12 }),
+    );
+
     // Link color preset
     fireEvent.click(screen.getByRole("button", { name: /Link color Purple/i }));
     expect(onChangePreferences).toHaveBeenLastCalledWith(
@@ -123,12 +130,14 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       ...DEFAULT_PREFERENCES,
       themeMode: "light",
       linkColor: "#e06c75",
+      eventCardMaxLines: 25,
       fontSizes: { tabs: 14, document: 18, codeBlock: 15, system: 16, statusBar: 12 },
     });
 
     const root = document.documentElement;
     expect(root.dataset.theme).toBe("light");
     expect(root.style.getPropertyValue("--bd-link-color")).toBe("#e06c75");
+    expect(root.style.getPropertyValue("--bd-event-card-max-lines")).toBe("25");
     expect(root.style.getPropertyValue("--bd-font-size-tabs")).toBe("14px");
     expect(root.style.getPropertyValue("--bd-font-size-document")).toBe("18px");
     expect(root.style.getPropertyValue("--bd-font-size-code")).toBe("15px");

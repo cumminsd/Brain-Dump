@@ -338,6 +338,38 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(view.state.doc.toString()).toBe(synced);
   });
 
+  it("renders Note ## Events footer using NoteEventsFooter/EventCard in live mode and raw markdown in sourceMode", async () => {
+    const md =
+      "# Alpha\n\nBody text\n\n<!-- braindump:events:start -->\n## Events\n\n- [[events/2026-12-01T14-30|2026-12-01 14:30 — Sync]]\n<!-- braindump:events:end -->\n";
+    const loadEventCard = vi.fn().mockResolvedValue({
+      id: "events/2026-12-01T14-30.md",
+      path: "events/2026-12-01T14-30.md",
+      title: "Sync",
+      createdAt: "2026-12-01T14:30:00",
+      body: "Event summary body",
+    });
+
+    const { rerender } = render(
+      <MarkdownLiveEditor value={md} loadEventCard={loadEventCard} onOpenOrCreateWikiLink={vi.fn()} />,
+    );
+
+    const card = await screen.findByTestId("note-footer-event");
+    expect(card).toHaveTextContent("Sync");
+    expect(await screen.findByText("Event summary body")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /Open Event Tab/i })).toBeInTheDocument();
+
+    rerender(
+      <MarkdownLiveEditor
+        value={md}
+        sourceMode={true}
+        loadEventCard={loadEventCard}
+        onOpenOrCreateWikiLink={vi.fn()}
+      />,
+    );
+    expect(screen.queryByTestId("note-footer-event")).toBeNull();
+    expect(screen.getByText(/<!-- braindump:events:start -->/)).toBeInTheDocument();
+  });
+
   it("continues a blockquote when pressing Enter on a non-empty quote line and exits on an empty quote line", () => {
     const editorRef = createRef<MarkdownLiveEditorHandle>();
     render(<MarkdownLiveEditor ref={editorRef} value="> First quote line" onChange={vi.fn()} />);
@@ -369,5 +401,20 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     const dropTarget = container.querySelector('[data-file-drop-target="true"]') as HTMLElement;
     expect(root.style.minHeight).toBe("100%");
     expect(dropTarget.style.flex).toContain("1");
+  });
+
+  it("places the properties and source mode icons in a top banner outside the scrollable editable box", () => {
+    const { container } = render(
+      <MarkdownLiveEditor value={"Line 1"} onOpenProperties={vi.fn()} />,
+    );
+    const propsBtn = screen.getByRole("button", { name: /Edit Properties/i });
+    const sourceBtn = screen.getByRole("button", { name: /Toggle Source Mode/i });
+    const banner = propsBtn.parentElement as HTMLElement;
+    const dropTarget = container.querySelector('[data-file-drop-target="true"]') as HTMLElement;
+
+    expect(banner.contains(sourceBtn)).toBe(true);
+    expect(dropTarget.contains(banner)).toBe(false);
+    expect(banner.nextElementSibling).toBe(dropTarget);
+    expect(dropTarget.style.overflowY).toBe("auto");
   });
 });

@@ -40,7 +40,7 @@ const UNSORTED_EVENTS: DailyEventEntry[] = [
 ];
 
 describe("DailyNoteView", () => {
-  it("renders virtual daily:// URI and events strictly oldest at top -> newest at bottom", () => {
+  it("renders date H1 title without daily:// prefix and events strictly oldest at top -> newest at bottom", () => {
     render(
       <DailyNoteView
         date="2026-11-28"
@@ -51,7 +51,8 @@ describe("DailyNoteView", () => {
       />,
     );
 
-    expect(screen.getByText("daily://2026-11-28")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 1, name: "2026-11-28" })).toBeInTheDocument();
+    expect(screen.queryByText(/daily:\/\//i)).not.toBeInTheDocument();
     expect(screen.getByText(/Read-Only/i)).toBeInTheDocument();
 
     const cards = screen.getAllByTestId("daily-event-card");
@@ -73,13 +74,24 @@ describe("DailyNoteView", () => {
       />,
     );
 
-    fireEvent.click(screen.getByRole("button", { name: /Prev/i }));
+    const prevBtn = screen.getByRole("button", { name: /Prev/i });
+    const todayBtn = screen.getByRole("button", { name: /Today/i });
+    const nextBtn = screen.getByRole("button", { name: /Next/i });
+
+    expect(prevBtn.textContent?.trim()).toBe("");
+    expect(prevBtn.querySelector("svg")).not.toBeNull();
+    expect(todayBtn.textContent?.trim()).toBe("");
+    expect(todayBtn.querySelector("svg")).not.toBeNull();
+    expect(nextBtn.textContent?.trim()).toBe("");
+    expect(nextBtn.querySelector("svg")).not.toBeNull();
+
+    fireEvent.click(prevBtn);
     expect(onNavigateDate).toHaveBeenCalledWith("2026-11-27");
 
-    fireEvent.click(screen.getByRole("button", { name: /Today/i }));
+    fireEvent.click(todayBtn);
     expect(onNavigateDate).toHaveBeenCalledWith("2026-11-29");
 
-    fireEvent.click(screen.getByRole("button", { name: /Next/i }));
+    fireEvent.click(nextBtn);
     expect(onNavigateDate).toHaveBeenCalledWith("2026-11-29");
   });
 

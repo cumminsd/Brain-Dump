@@ -37,13 +37,28 @@ describe("NoteEventsFooter", () => {
       />,
     );
 
-    expect(screen.getByText(/## Events/i)).toBeInTheDocument();
+    expect(screen.getByRole("heading", { level: 2, name: /^Events$/i })).toBeInTheDocument();
+    expect(screen.queryByText(/## Events/i)).not.toBeInTheDocument();
     expect(screen.getByText(/● Live Updating/i)).toBeInTheDocument();
 
     const items = screen.getAllByTestId("note-footer-event");
     expect(items).toHaveLength(2);
     expect(items[0]).toHaveTextContent("Q4 Architecture Sync");
     expect(items[1]).toHaveTextContent("Kickoff Call");
+    const firstHtml = items[0].innerHTML;
+    expect(firstHtml.indexOf("Q4 Architecture Sync")).toBeLessThan(firstHtml.indexOf("10:45"));
+    const titleEl = screen.getByRole("button", { name: /Q4 Architecture Sync/i });
+    expect(titleEl.style.fontSize).toBe("15px");
+    const timePill = screen.getByText("2026-11-28 10:45");
+    expect(timePill.style.fontSize).toBe("13px");
+
+    const openBtns = screen.getAllByRole("button", { name: /Open Event Tab/i });
+    expect(openBtns[0].textContent?.trim()).toBe("");
+    expect(openBtns[0].querySelector("svg")).not.toBeNull();
+
+    const bodyContainer = items[0].querySelector(".bd-event-card-body") as HTMLElement;
+    expect(bodyContainer.style.maxHeight).toContain("--bd-event-card-max-lines");
+    expect(bodyContainer.style.overflowY).toBe("auto");
   });
 
   it("opens clicked event link and toggles inline todo if handler provided", () => {

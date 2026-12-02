@@ -1,10 +1,11 @@
 import { useMemo } from "react";
+import { ThemeIcon } from "../theme";
 import {
-  formatShortTime,
   getLocalTodayIsoDate,
   parseTimestampMs,
   shiftIsoDate,
 } from "./dateHelpers";
+import { EventCard } from "./EventCard";
 import { useOptimisticTodoToggle } from "./useOptimisticTodoToggle";
 import type { DailyNoteViewProps } from "./types";
 
@@ -31,30 +32,48 @@ export function DailyNoteView({
     <section className="bd-feature-panel" aria-label={`Daily Note ${date}`}>
       <header className="bd-feature-toolbar">
         <div className="bd-feature-controls">
-          <strong>daily://{date}</strong>
+          <h1
+            style={{
+              margin: 0,
+              fontSize: "calc(var(--bd-font-size-document, 15px) * 1.8)",
+              fontWeight: 700,
+              lineHeight: 1.3,
+            }}
+          >
+            {date}
+          </h1>
           <span className="bd-pill">Read-Only</span>
         </div>
         <div className="bd-feature-controls">
           <button
             type="button"
             className="bd-btn"
+            aria-label="Previous Day"
+            title="Previous Day"
+            style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px" }}
             onClick={() => onNavigateDate(shiftIsoDate(date, -1))}
           >
-            &lt; Prev
+            <ThemeIcon name="chevronLeft" size={14} />
           </button>
           <button
             type="button"
             className="bd-btn"
+            aria-label="Today"
+            title="Today"
+            style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px" }}
             onClick={() => onNavigateDate(resolvedToday)}
           >
-            Today
+            <ThemeIcon name="calendar" size={14} />
           </button>
           <button
             type="button"
             className="bd-btn"
+            aria-label="Next Day"
+            title="Next Day"
+            style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px" }}
             onClick={() => onNavigateDate(shiftIsoDate(date, 1))}
           >
-            Next &gt;
+            <ThemeIcon name="chevronRight" size={14} />
           </button>
         </div>
       </header>
@@ -69,65 +88,15 @@ export function DailyNoteView({
         <p style={{ color: "#7f848e" }}>No events recorded for {date}.</p>
       ) : (
         sortedEvents.map((event) => (
-          <article
+          <EventCard
             key={event.id}
-            className="bd-daily-card"
-            data-testid="daily-event-card"
-          >
-            <div className="bd-daily-card-header">
-              <div className="bd-feature-controls">
-                <span className="bd-pill">{formatShortTime(event.createdAt)}</span>
-                <strong>{event.title}</strong>
-              </div>
-              <button
-                type="button"
-                className="bd-btn"
-                onClick={() => onOpenEvent(event.path)}
-              >
-                Open Event Tab
-              </button>
-            </div>
-
-            {event.body ? <p style={{ whiteSpace: "pre-wrap" }}>{event.body}</p> : null}
-
-            {event.links && event.links.length > 0 ? (
-              <div className="bd-feature-controls">
-                {event.links.map((link) => (
-                  <span key={link} className="bd-pill">
-                    {link}
-                  </span>
-                ))}
-              </div>
-            ) : null}
-
-            {event.todos && event.todos.length > 0 ? (
-              <div className="bd-todo-group">
-                {event.todos.map((todo) => {
-                  const completed = isCompleted(todo.id, todo.completed);
-                  return (
-                    <label
-                      key={todo.id}
-                      className={`bd-todo-main${completed ? " bd-todo-row--completed" : ""}`}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={completed}
-                        aria-label={`Toggle todo ${todo.text}`}
-                        onChange={(e) => {
-                          void handleToggle(todo.id, e.target.checked);
-                        }}
-                      />
-                      <span className="bd-todo-text">{todo.text}</span>
-                      {todo.category ? (
-                        <span className="bd-pill bd-pill-category">{todo.category}</span>
-                      ) : null}
-                      {todo.due ? <span className="bd-pill">due: {todo.due}</span> : null}
-                    </label>
-                  );
-                })}
-              </div>
-            ) : null}
-          </article>
+            event={event}
+            showDate={false}
+            testId="daily-event-card"
+            isCompleted={isCompleted}
+            onToggleTodo={handleToggle}
+            onOpenEvent={onOpenEvent}
+          />
         ))
       )}
     </section>
