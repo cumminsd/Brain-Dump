@@ -21,8 +21,8 @@ import (
 	"github.com/darin/braindump/internal/weblinks"
 )
 
-// AppVersion can be overridden at build time via -ldflags "-X github.com/darin/braindump/internal/bootstrap.AppVersion=...".
-var AppVersion = "0.1.0"
+// AppVersion is injected at build time via -ldflags "-X github.com/darin/braindump/internal/bootstrap.AppVersion=...".
+var AppVersion = "dev"
 
 // Dependencies groups all explicit external ports injected into the composition root.
 type Dependencies struct {
