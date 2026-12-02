@@ -1,5 +1,5 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { describe, expect, it, vi } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   WorkspaceLayout,
   type RefactorMovedPayload,
@@ -7,6 +7,10 @@ import {
 } from "./WorkspaceLayout";
 
 describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-Dock & Live Rename", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
   it("supports strict new-tab navigation, pinning (hiding close ×), splitting, undocking, and live refactor.moved updates", async () => {
     let moveListener: ((ev: RefactorMovedPayload) => void) | null = null;
     const gateway: WorkspaceSessionGateway = {
@@ -460,5 +464,130 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       expect(onRenameFile).toHaveBeenCalledWith("notes/idea.md", "notes/renamed-idea.md");
     });
     expect(screen.getByTestId("workspace-tab-notes/renamed-idea.md")).toBeInTheDocument();
+  });
+
+  it("remembers which side pane is open or whether it is closed across reloads", () => {
+    const statusBar = {
+      saveState: "saved" as const,
+      walActive: true,
+      syncStatus: { state: "synced" as const, label: "Synced" },
+      openTodoCount: 0,
+      assetTrashSummary: "Assets: Clean",
+      formatStatus: { ok: true, message: "Format OK" },
+    };
+    const { unmount } = render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Work Mind"
+        mindPath="/minds/persist-side"
+        files={[{ path: "notes/a.md", name: "a.md" }]}
+        statusBar={statusBar}
+      />,
+    );
+
+    // Default activeTool is calendar; switch to explorer
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    expect(screen.getByLabelText("explorer panel")).toBeInTheDocument();
+    unmount();
+
+    const second = render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Work Mind"
+        mindPath="/minds/persist-side"
+        files={[{ path: "notes/a.md", name: "a.md" }]}
+        statusBar={statusBar}
+      />,
+    );
+    expect(screen.getByLabelText("explorer panel")).toBeInTheDocument();
+
+    // Click Explorer again to close the side pane, then verify closed state persists
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    expect(screen.queryByLabelText("explorer panel")).not.toBeInTheDocument();
+    second.unmount();
+
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Work Mind"
+        mindPath="/minds/persist-side"
+        files={[{ path: "notes/a.md", name: "a.md" }]}
+        statusBar={statusBar}
+      />,
+    );
+    expect(screen.queryByLabelText("explorer panel")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("calendar panel")).not.toBeInTheDocument();
+  });
+
+  it("moves the active tab on Split Pane Right and Split Pane Down instead of duplicating it", () => {
+    render(
+      <WorkspaceLayout
+        mindName="Work Mind"
+        mindPath="/minds/split-move"
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "notes/First.md",
+                title: "First",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "t2",
+                uri: "notes/Second.md",
+                title: "Second",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "t3",
+                uri: "notes/Third.md",
+                title: "Third",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    // Split Pane Right moves active tab (Second.md) into pane-split-1 without duplicating it
+    fireEvent.click(screen.getByRole("button", { name: /Split Pane pane-main/i }));
+    const split1 = screen.getByTestId("workspace-pane-pane-split-1");
+    expect(split1).toBeInTheDocument();
+    expect(screen.getAllByTestId("workspace-tab-notes/Second.md")).toHaveLength(1);
+    expect(split1.querySelector('[data-testid="workspace-tab-notes/Second.md"]')).not.toBeNull();
+
+    // Split Pane Down on pane-main moves its now-active tab (Third.md) into a vertical split below pane-main
+    fireEvent.click(screen.getByRole("button", { name: /Split Pane Down pane-main/i }));
+    const split2 = screen.getByTestId("workspace-pane-pane-split-2");
+    expect(split2).toBeInTheDocument();
+    expect(screen.getAllByTestId("workspace-tab-notes/Third.md")).toHaveLength(1);
+    expect(split2.querySelector('[data-testid="workspace-tab-notes/Third.md"]')).not.toBeNull();
+    expect(split2.closest('[data-split-direction="vertical"]')).not.toBeNull();
   });
 });

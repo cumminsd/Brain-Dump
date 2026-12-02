@@ -28,6 +28,7 @@ import {
   Pencil,
   Pin,
   Plus,
+  Rows2,
   Presentation,
   Save,
   Search,
@@ -62,6 +63,7 @@ export type AppIconName =
   | "chevronRight"
   | "pin"
   | "splitPane"
+  | "splitPaneDown"
   | "closeUnpinned"
   | "link"
   | "undock"
@@ -104,6 +106,7 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   chevronRight: ChevronRight,
   pin: Pin,
   splitPane: Columns2,
+  splitPaneDown: Rows2,
   closeUnpinned: Eraser,
   link: Link2,
   undock: ExternalLink,

@@ -118,6 +118,31 @@ function getLayoutStorageKey(windowId: string, mindPath: string): string {
   return `braindump.workspaceLayout.${windowId}.${mindPath || "default"}`;
 }
 
+function getToolPanelStorageKey(windowId: string, mindPath: string): string {
+  return `braindump.toolPanel.${windowId}.${mindPath || "default"}`;
+}
+
+function loadSavedToolPanelState(
+  windowId: string,
+  mindPath: string,
+  initialToolPanel?: Partial<LeftToolPanelState>,
+): LeftToolPanelState {
+  if (!initialToolPanel) {
+    try {
+      const raw = globalThis.localStorage?.getItem(getToolPanelStorageKey(windowId, mindPath));
+      if (raw) {
+        const parsed: unknown = JSON.parse(raw);
+        if (parsed && typeof parsed === "object") {
+          return buildInitialToolPanel(parsed as Partial<LeftToolPanelState>);
+        }
+      }
+    } catch {
+      // ignore corrupted or unavailable localStorage
+    }
+  }
+  return buildInitialToolPanel(initialToolPanel);
+}
+
 function loadSavedWorkspaceTabState(
   windowId: string,
   mindPath: string,
@@ -177,7 +202,7 @@ export function WorkspaceLayout({
     loadSavedWorkspaceTabState(windowId, mindPath, initialPanes),
   );
   const [toolPanel, setToolPanel] = useState<LeftToolPanelState>(() =>
-    buildInitialToolPanel(initialToolPanel),
+    loadSavedToolPanelState(windowId, mindPath, initialToolPanel),
   );
   const [splitCounter, setSplitCounter] = useState(1);
   const [operationError, setOperationError] = useState<string | null>(null);
@@ -369,6 +394,19 @@ export function WorkspaceLayout({
     }
   }, [initialPanes, mindPath, tabState, windowId]);
 
+  // Persist side pane open/closed state and active tool across reloads.
+  useEffect(() => {
+    if (initialToolPanel) return;
+    try {
+      globalThis.localStorage?.setItem(
+        getToolPanelStorageKey(windowId, mindPath),
+        JSON.stringify(toolPanel),
+      );
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }, [initialToolPanel, mindPath, toolPanel, windowId]);
+
   // Debounced (300ms) session persistence whenever tabs or tool panel state changes.
   useEffect(() => {
     const saveFn = gateway?.saveWorkspaceSession;
@@ -427,15 +465,27 @@ export function WorkspaceLayout({
     }
   };
 
-  const handleSplitPane = (paneId: string) => {
+  const handleSplitPane = (paneId: string, direction: "horizontal" | "vertical" = "horizontal") => {
     const nextId = `pane-split-${splitCounter}`;
     setSplitCounter((n) => n + 1);
+    const pane = tabState.panes[paneId];
+    const paneActiveTab = pane?.tabs.find((t) => t.isActive) ?? pane?.tabs[pane.tabs.length - 1];
+    if (pane && pane.tabs.length > 1 && paneActiveTab) {
+      dispatch({
+        type: "SPLIT_AND_MOVE_TAB",
+        sourcePaneId: paneId,
+        tabId: paneActiveTab.tabId,
+        targetPaneId: paneId,
+        newPaneId: nextId,
+        zone: direction === "vertical" ? "bottom" : "right",
+      });
+      return;
+    }
     dispatch({
       type: "SPLIT_PANE",
       sourcePaneId: paneId,
       newPaneId: nextId,
-      initialUri: activeTab?.uri,
-      initialTitle: activeTab?.title,
+      direction,
     });
   };
 
@@ -672,7 +722,7 @@ export function WorkspaceLayout({
               title="Split Pane Right"
               onClick={(ev) => {
                 ev.stopPropagation();
-                handleSplitPane(paneId);
+                handleSplitPane(paneId, "horizontal");
               }}
               style={{
                 background: "transparent",
@@ -684,6 +734,26 @@ export function WorkspaceLayout({
               }}
             >
               <ThemeIcon name="splitPane" size={13} />
+            </button>
+
+            <button
+              type="button"
+              aria-label={`Split Pane Down ${paneId}`}
+              title="Split Pane Down"
+              onClick={(ev) => {
+                ev.stopPropagation();
+                handleSplitPane(paneId, "vertical");
+              }}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "#9da5b4",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+              }}
+            >
+              <ThemeIcon name="splitPaneDown" size={13} />
             </button>
 
             <button
@@ -870,6 +940,7 @@ export function WorkspaceLayout({
     return (
       <div
         key={node.splitId}
+        data-split-direction={node.direction}
         style={{
           display: "flex",
           flexDirection: isHorizontal ? "row" : "column",
