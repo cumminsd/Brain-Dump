@@ -1,7 +1,7 @@
 import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
-import { Annotation, Compartment, EditorState, Prec, StateField } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, keymap, lineNumbers } from "@codemirror/view";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, dropCursor, keymap, lineNumbers } from "@codemirror/view";
 import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { getDefaultHighlighter } from "../blocks/highlighter";
@@ -76,10 +76,19 @@ function buildEditorTheme(isDark: boolean) {
       "&": {
         color: "var(--bd-text, #dcdfe4)",
         backgroundColor: "transparent",
+        flex: "1",
+        display: "flex",
+        flexDirection: "column",
+        minHeight: "100%",
+      },
+      ".cm-scroller": {
+        flex: "1",
+        minHeight: "100%",
       },
       ".cm-content": {
         caretColor: "var(--bd-link-color, #61afef)",
         fontSize: "var(--bd-font-size-document, 15px)",
+        minHeight: "100%",
       },
       ".cm-cursor, .cm-dropCursor": {
         borderLeftColor: "var(--bd-link-color, #61afef)",
@@ -306,6 +315,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               ]),
             ),
             keymap.of([...defaultKeymap, ...historyKeymap]),
+            dropCursor(),
             EditorView.lineWrapping,
             themeCompartmentRef.current.of(
               initial.themeMode === "light" ? editorLightTheme : editorDarkTheme,
@@ -466,7 +476,27 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         }),
       });
       viewRef.current = view;
+      const onNativeFilesDropped = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ x: number; y: number; links: string[] }>).detail;
+        if (!detail?.links?.length) return;
+        const hasPoint = Number.isFinite(detail.x) && Number.isFinite(detail.y);
+        const contentBottom = view.contentDOM.getBoundingClientRect().bottom;
+        const pos =
+          hasPoint && contentBottom > 0 && detail.y > contentBottom
+            ? view.state.doc.length
+            : (hasPoint ? view.posAtCoords({ x: detail.x, y: detail.y }) : null) ??
+              view.state.selection.main.head;
+        const insert = detail.links.join("\n");
+        view.dispatch({
+          changes: { from: pos, to: pos, insert },
+          selection: EditorSelection.cursor(pos + insert.length),
+          userEvent: "input.paste",
+        });
+        view.focus();
+      };
+      parent.addEventListener("braindump:files-dropped", onNativeFilesDropped);
       return () => {
+        parent.removeEventListener("braindump:files-dropped", onNativeFilesDropped);
         view.destroy();
         viewRef.current = null;
       };
@@ -559,7 +589,15 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     };
 
     return (
-      <div className="bd-markdown-editor" style={{ position: "relative" }}>
+      <div
+        className="bd-markdown-editor"
+        style={{
+          position: "relative",
+          display: "flex",
+          flexDirection: "column",
+          minHeight: "100%",
+        }}
+      >
         <div style={{ marginBottom: "6px" }}>
           <button
             type="button"
@@ -584,7 +622,11 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             onRemove={() => runCommand(removeHighlightCommand)}
           />
         )}
-        <div ref={containerRef} />
+        <div
+          ref={containerRef}
+          data-file-drop-target="true"
+          style={{ flex: 1, display: "flex", flexDirection: "column", minHeight: 0 }}
+        />
       </div>
     );
   },

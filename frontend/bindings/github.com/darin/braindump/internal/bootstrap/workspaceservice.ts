@@ -154,6 +154,20 @@ export function GrantPluginCapabilities(pluginID: string, capabilities: plugins$
 }
 
 /**
+ * ImportAsset decodes base64 attachment bytes and routes them into the active Mind's assets/<category>/ folder.
+ */
+export function ImportAsset(filename: string, base64Data: string): $CancellablePromise<$models.ImportedAssetDTO> {
+    return $Call.ByID(4289613635, filename, base64Data);
+}
+
+/**
+ * ImportLocalFiles reads local OS file paths and routes them into the active Mind's assets/<category>/ folders.
+ */
+export function ImportLocalFiles(paths: string[] | null): $CancellablePromise<$models.ImportedAssetDTO[] | null> {
+    return $Call.ByID(46738143, paths);
+}
+
+/**
  * InvokePlugin executes an exported function on an enabled WASM plugin.
  */
 export function InvokePlugin(pluginID: string, fnName: string, payload: string): $CancellablePromise<plugins$0.InvokeResult> {
@@ -193,6 +207,13 @@ export function PreviewObsidianMigration(sourceDir: string, mindName: string): $
  */
 export function QuickCapture(text: string, linkedNotes: string[] | null): $CancellablePromise<events$0.EventRecord> {
     return $Call.ByID(455161839, text, linkedNotes);
+}
+
+/**
+ * ReadAssetBase64 reads an asset under assets/ and returns its base64-encoded contents.
+ */
+export function ReadAssetBase64(relPath: string): $CancellablePromise<string> {
+    return $Call.ByID(2341778267, relPath);
 }
 
 /**

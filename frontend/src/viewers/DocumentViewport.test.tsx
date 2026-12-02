@@ -102,7 +102,7 @@ describe("DocumentViewport header", () => {
 describe("images", () => {
   it("applies the width hint, zooms and emits state, and expands to a lightbox", async () => {
     const onState = vi.fn();
-    render(
+    const { container } = render(
       <DocumentViewport
         relPath="assets/images/a.png"
         width={480}
@@ -119,7 +119,10 @@ describe("images", () => {
     expect(img).toHaveStyle({ width: "600px" });
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ zoom: 1.25 }));
     fireEvent.click(screen.getByRole("button", { name: /expand/i }));
-    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog");
+    expect(dialog).toBeInTheDocument();
+    expect(dialog.parentElement).toBe(document.body);
+    expect(container.contains(dialog)).toBe(false);
     fireEvent.click(screen.getByRole("button", { name: /close/i }));
     expect(screen.queryByRole("dialog")).toBeNull();
   });

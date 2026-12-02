@@ -55,6 +55,7 @@ type wailsWindowDriver struct {
 	suppressSnapshot map[string]bool
 	persistTimers    map[string]*time.Timer
 	onGeometryChange func(session.WindowGeometry)
+	onFilesDropped   func(windowID string, files []string, x, y int)
 }
 
 func newWailsWindowDriver() *wailsWindowDriver {
@@ -76,6 +77,12 @@ func (d *wailsWindowDriver) setGeometryHandler(fn func(session.WindowGeometry)) 
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	d.onGeometryChange = fn
+}
+
+func (d *wailsWindowDriver) setFilesDroppedHandler(fn func(windowID string, files []string, x, y int)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onFilesDropped = fn
 }
 
 func (d *wailsWindowDriver) snapshotWindow(id string, win *application.WebviewWindow, immediate bool) {
@@ -178,6 +185,26 @@ func (d *wailsWindowDriver) registerWindow(id string, win *application.WebviewWi
 	win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
 		d.snapshotWindow(id, win, true)
 	})
+	win.OnWindowEvent(events.Common.WindowFilesDropped, func(ev *application.WindowEvent) {
+		if ev == nil || ev.Context() == nil {
+			return
+		}
+		files := ev.Context().DroppedFiles()
+		if len(files) == 0 {
+			return
+		}
+		details := ev.Context().DropTargetDetails()
+		x, y := 0, 0
+		if details != nil {
+			x, y = details.X, details.Y
+		}
+		d.mu.Lock()
+		fn := d.onFilesDropped
+		d.mu.Unlock()
+		if fn != nil {
+			go fn(id, files, x, y)
+		}
+	})
 }
 
 func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWindowOptions) error {
@@ -242,6 +269,7 @@ func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWin
 		Y:                opts.Geometry.Y,
 		Width:            opts.Geometry.Width,
 		Height:           opts.Geometry.Height,
+		EnableFileDrop:   true,
 		BackgroundColour: application.NewRGB(24, 26, 31),
 		URL:              opts.URL,
 	})
@@ -425,6 +453,30 @@ func main() {
 			logger.Warn("window geometry update failed", "windowId", geom.WindowID, "error", err)
 		}
 	})
+	winDriver.setFilesDroppedHandler(func(winID string, files []string, x, y int) {
+		imported, err := container.WorkspaceService.ImportLocalFiles(ctx, files)
+		if err != nil {
+			logger.Warn("file drop import failed", "windowId", winID, "error", err)
+			app.Event.Emit("editor.filesDropped", map[string]any{
+				"windowId": winID,
+				"x":        x,
+				"y":        y,
+				"links":    []string{},
+				"error":    err.Error(),
+			})
+			return
+		}
+		links := make([]string, 0, len(imported))
+		for _, item := range imported {
+			links = append(links, item.LinkMarkdown)
+		}
+		app.Event.Emit("editor.filesDropped", map[string]any{
+			"windowId": winID,
+			"x":        x,
+			"y":        y,
+			"links":    links,
+		})
+	})
 
 	mainWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             "main",
@@ -432,6 +484,7 @@ func main() {
 		Width:            1280,
 		Height:           820,
 		Hidden:           true,
+		EnableFileDrop:   true,
 		BackgroundColour: application.NewRGB(24, 26, 31),
 		URL:              "/",
 	})

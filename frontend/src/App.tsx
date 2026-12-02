@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { createRoot } from "react-dom/client";
 import { MarkdownLiveEditor } from "./editor";
 import {
   AIAssistantPanel,
@@ -40,7 +41,7 @@ import {
   type PluginInvokeResult,
 } from "./plugins";
 import type { CodeBlockRegistry } from "./blocks/registry";
-import { DocumentViewport, createViewerDeps, detectDocumentKind } from "./viewers";
+import { DocumentViewport, createViewerDeps, detectDocumentKind, parseDocumentTarget } from "./viewers";
 import {
   WorkspaceLayout,
   type ExplorerItem,
@@ -111,6 +112,14 @@ export interface BackendTodo {
   properties?: Record<string, string>;
 }
 
+export interface ImportedAssetResult {
+  relPath: string;
+  category: string;
+  created: boolean;
+  linkMarkdown: string;
+  embedMarkdown: string;
+}
+
 export interface WorkspaceGateway {
   getWorkspaceState(): Promise<WorkspaceState>;
   createMind(name: string): Promise<WorkspaceState>;
@@ -119,9 +128,20 @@ export interface WorkspaceGateway {
   readNote(relPath: string): Promise<NoteDocument>;
   createNote(relPath: string): Promise<NoteDocument>;
   saveNote(relPath: string, content: string): Promise<void>;
+  importAsset?: (filename: string, base64Data: string) => Promise<ImportedAssetResult>;
+  readAssetBase64?: (relPath: string) => Promise<string>;
   renameNote?: (oldPath: string, newPath: string) => Promise<void>;
   deleteFile?: (relPath: string) => Promise<void>;
   subscribeRefactorMoved?: (handler: (event: { oldPath: string; newPath: string }) => void) => () => void;
+  subscribeFilesDropped?: (
+    handler: (event: {
+      windowId: string;
+      x: number;
+      y: number;
+      links: string[];
+      error?: string;
+    }) => void,
+  ) => () => void;
   quickCapture(
     text: string,
     linkedNotes: string[],
@@ -540,13 +560,103 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     };
   }, [workspaceGateway]);
 
+function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
+  if (typeof file.arrayBuffer === "function") {
+    return file.arrayBuffer();
+  }
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("Failed to read file bytes"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("Failed to read file"));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function arrayBufferToBase64(buffer: ArrayBuffer): string {
+  const bytes = new Uint8Array(buffer);
+  const chunkSize = 0x8000;
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
+}
+
+function base64ToArrayBuffer(b64: string): ArrayBuffer {
+  const binary = atob(b64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes.buffer;
+}
+
   const viewerDeps = useMemo(
     () =>
-      createViewerDeps(async () => {
-        return new ArrayBuffer(0);
+      createViewerDeps(async (relPath) => {
+        if (!workspaceGateway?.readAssetBase64) {
+          return new ArrayBuffer(0);
+        }
+        const b64 = await workspaceGateway.readAssetBase64(relPath);
+        return base64ToArrayBuffer(b64);
       }),
-    [],
+    [workspaceGateway],
   );
+
+  useEffect(() => {
+    const preventFileNavigation = (ev: DragEvent) => {
+      if (ev.defaultPrevented) return;
+      const types = Array.from(ev.dataTransfer?.types ?? []);
+      if (!types.includes("Files") && (ev.dataTransfer?.files?.length ?? 0) === 0) return;
+      ev.preventDefault();
+      if (ev.type === "dragover" && ev.dataTransfer) {
+        ev.dataTransfer.dropEffect = "none";
+      }
+    };
+    window.addEventListener("dragover", preventFileNavigation);
+    window.addEventListener("drop", preventFileNavigation);
+    return () => {
+      window.removeEventListener("dragover", preventFileNavigation);
+      window.removeEventListener("drop", preventFileNavigation);
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeFilesDropped) {
+      return undefined;
+    }
+    return workspaceGateway.subscribeFilesDropped((ev) => {
+      const currentWindowId = new URLSearchParams(window.location.search).get("windowId") || "main";
+      if (ev.windowId !== currentWindowId) return;
+      if (ev.error) {
+        setError(ev.error);
+        return;
+      }
+      if (ev.links.length === 0) return;
+      void refreshWorkspaceFilesAndTodos();
+      const hit =
+        typeof document.elementFromPoint === "function"
+          ? document.elementFromPoint(ev.x, ev.y)
+          : null;
+      const paneHit = hit?.closest('[data-testid^="workspace-pane-"]');
+      const target =
+        hit?.closest('[data-file-drop-target="true"]') ??
+        paneHit?.querySelector('[data-file-drop-target="true"]') ??
+        document.querySelector('[data-file-drop-target="true"]');
+      target?.dispatchEvent(
+        new CustomEvent("braindump:files-dropped", {
+          bubbles: true,
+          detail: { x: ev.x, y: ev.y, links: ev.links },
+        }),
+      );
+    });
+  }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
 
   const ensureNoteLoaded = useCallback(
     (relPath: string) => {
@@ -931,8 +1041,29 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     [refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
 
+function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
+  const parsed = parseDocumentTarget(rawTarget);
+  const kind = detectDocumentKind(parsed.relPath);
+  if (kind === "unsupported") {
+    return { relPath: parsed.relPath, kind, page: parsed.page, width: parsed.width };
+  }
+  const exact = files.find((f) => !f.isDir && f.path === parsed.relPath);
+  const suffix = exact ?? files.find((f) => !f.isDir && f.path.endsWith(`/${parsed.relPath}`));
+  return {
+    relPath: suffix?.path ?? parsed.relPath,
+    kind,
+    page: parsed.page,
+    width: parsed.width,
+  };
+}
+
   const handleOpenWikiLink = useCallback(
     async (target: string) => {
+      const asset = resolveAssetTargetPath(target, workspace?.files ?? []);
+      if (asset.kind !== "unsupported") {
+        queueOpenUri(asset.relPath, formatTabTitle(asset.relPath));
+        return;
+      }
       if (!workspaceGateway) {
         queueOpenUri(target, target);
         return;
@@ -983,8 +1114,47 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     [workspaceGateway?.subscribeRefactorMoved],
   );
 
+  const handleImportClipboardAsset = useCallback(
+    async (file: File) => {
+      if (!workspaceGateway?.importAsset) {
+        throw new Error("Asset import is unavailable");
+      }
+      const buffer = await readFileAsArrayBuffer(file);
+      const base64 = arrayBufferToBase64(buffer);
+      const imported = await workspaceGateway.importAsset(file.name || "attachment", base64);
+      void refreshWorkspaceFilesAndTodos();
+      return { assetPath: imported.relPath, mode: "link" as const };
+    },
+    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
+  const handleClipboardError = useCallback((err: unknown) => {
+    setError(err instanceof Error ? err.message : String(err));
+  }, []);
+
   const renderInlineEmbed = useCallback(
-    (embed: { kind: string; target: string; title?: string }) => {
+    (embed: { kind: string; target: string; title?: string; width?: number }) => {
+      if (embed.kind === "internal-asset") {
+        const asset = resolveAssetTargetPath(embed.target, workspace?.files ?? []);
+        if (asset.kind !== "unsupported") {
+          const mount = document.createElement("div");
+          mount.style.margin = "4px 0";
+          createRoot(mount).render(
+            <DocumentViewport
+              relPath={asset.relPath}
+              mode="embed"
+              deps={viewerDeps}
+              width={embed.width ?? asset.width}
+              page={asset.page}
+              onOpenInNewTab={(p) => queueOpenUri(p, formatTabTitle(p))}
+              onOpenInExternalApp={() => undefined}
+              onViewerStateChange={() => undefined}
+            />,
+          );
+          return mount;
+        }
+      }
+
       const box = document.createElement("div");
       box.style.cssText =
         "border-left: 3px solid #61afef; background: #1e2127; padding: 8px 12px; border-radius: 4px; margin: 4px 0; white-space: pre-wrap; font-size: 13px;";
@@ -1027,7 +1197,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       }
       return box;
     },
-    [handleOpenWikiLink, workspaceGateway],
+    [handleOpenWikiLink, queueOpenUri, viewerDeps, workspace?.files, workspaceGateway],
   );
 
   const renderTabContent = useCallback(
@@ -1117,6 +1287,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
             codeBlockRegistry={codeBlockRegistry}
             slashCommands={pluginSlashCommands}
               renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
+              onImportClipboardAsset={workspaceGateway?.importAsset ? handleImportClipboardAsset : undefined}
+              onClipboardError={handleClipboardError}
               onChange={(next) => handleNoteChange(tab.uri, next)}
               onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
             />
@@ -1131,6 +1303,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           availableWikiTargets={availableWikiTargets}
           availableTodoCategories={availableTodoCategories}
           renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
+          onImportClipboardAsset={workspaceGateway?.importAsset ? handleImportClipboardAsset : undefined}
+          onClipboardError={handleClipboardError}
           onChange={(next) => handleNoteChange(tab.uri, next)}
           onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
         />
@@ -1141,6 +1315,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       availableWikiTargets,
       codeBlockRegistry,
       dailyNotesByDate,
+      handleClipboardError,
+      handleImportClipboardAsset,
       handleNoteChange,
       handleOpenWikiLink,
       handleToggleTodo,

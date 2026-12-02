@@ -94,6 +94,14 @@ describe("clipboardHandler — Smart Paste, Drop & Dual-Format Copy/Cut", () => 
       expect(view.state.doc.toString()).toBe("Spec: [[assets/pdfs/architecture.pdf]]");
     });
 
+    // Also test dragover prevents default and sets dropEffect="copy"
+    const dragOverEvent = new Event("dragover", { bubbles: true, cancelable: true }) as DragEvent;
+    const dragOverTransfer = { types: ["Files"], dropEffect: "none" };
+    Object.defineProperty(dragOverEvent, "dataTransfer", { value: dragOverTransfer });
+    view.contentDOM.dispatchEvent(dragOverEvent);
+    expect(dragOverEvent.defaultPrevented).toBe(true);
+    expect(dragOverTransfer.dropEffect).toBe("copy");
+
     // Also test drop with embed mode
     const pptxFile = new File(["pptx"], "deck.pptx", {
       type: "application/vnd.openxmlformats-officedocument.presentationml.presentation",

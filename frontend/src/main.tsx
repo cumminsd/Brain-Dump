@@ -25,6 +25,9 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   readNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadNote`, relPath),
   createNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.CreateNote`, relPath),
   saveNote: (relPath, content) => Call.ByName(`${WORKSPACE_SVC}.SaveNote`, relPath, content),
+  importAsset: (filename, base64Data) =>
+    Call.ByName(`${WORKSPACE_SVC}.ImportAsset`, filename, base64Data),
+  readAssetBase64: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadAssetBase64`, relPath),
   renameNote: (oldPath, newPath) => Call.ByName(`${WORKSPACE_SVC}.RenameNote`, oldPath, newPath),
   deleteFile: (relPath) => Call.ByName(`${WORKSPACE_SVC}.DeleteFile`, relPath),
   quickCapture: (text, linkedNotes) =>
@@ -94,6 +97,33 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
         const data = ev.data as { oldPath?: string; newPath?: string };
         if (data.oldPath && data.newPath) {
           handler({ oldPath: data.oldPath, newPath: data.newPath });
+        }
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
+  subscribeFilesDropped: (handler) => {
+    const cancel = Events.On("editor.filesDropped", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        const data = ev.data as {
+          windowId?: string;
+          x?: number;
+          y?: number;
+          links?: string[];
+          error?: string;
+        };
+        if (data.windowId && Array.isArray(data.links)) {
+          handler({
+            windowId: data.windowId,
+            x: typeof data.x === "number" ? data.x : 0,
+            y: typeof data.y === "number" ? data.y : 0,
+            links: data.links,
+            error: data.error,
+          });
         }
       }
     });

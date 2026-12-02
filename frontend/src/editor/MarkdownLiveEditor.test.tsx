@@ -363,4 +363,16 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     });
     expect(view.state.doc.toString()).toBe("> First quote line\n");
   });
+
+  it("fills pane height on editor and drop target so drops below the last line target the end of the document", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    const { container } = render(
+      <MarkdownLiveEditor ref={editorRef} value={"Line 1\nLine 2"} onImportClipboardAsset={vi.fn()} />,
+    );
+
+    const root = container.querySelector(".bd-markdown-editor") as HTMLElement;
+    const dropTarget = container.querySelector('[data-file-drop-target="true"]') as HTMLElement;
+    expect(root.style.minHeight).toBe("100%");
+    expect(dropTarget.style.flex).toContain("1");
+  });
 });

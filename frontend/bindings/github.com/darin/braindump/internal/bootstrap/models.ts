@@ -53,6 +53,17 @@ export interface HealthReport {
 }
 
 /**
+ * ImportedAssetDTO describes a saved attachment routed into assets/<category>/.
+ */
+export interface ImportedAssetDTO {
+    "relPath": string;
+    "category": string;
+    "created": boolean;
+    "linkMarkdown": string;
+    "embedMarkdown": string;
+}
+
+/**
  * MigrationExecutionResult is the JSON-friendly outcome of executing an Obsidian migration.
  */
 export interface MigrationExecutionResult {

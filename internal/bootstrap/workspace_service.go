@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -15,6 +16,7 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/ai"
+	"github.com/darin/braindump/internal/assets"
 	"github.com/darin/braindump/internal/events"
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
@@ -396,6 +398,93 @@ func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDo
 		Content: string(raw),
 		IsEvent: strings.HasPrefix(clean, "events/"),
 	}, nil
+}
+
+// ImportedAssetDTO describes a saved attachment routed into assets/<category>/.
+type ImportedAssetDTO struct {
+	RelPath       string `json:"relPath"`
+	Category      string `json:"category"`
+	Created       bool   `json:"created"`
+	LinkMarkdown  string `json:"linkMarkdown"`
+	EmbedMarkdown string `json:"embedMarkdown"`
+}
+
+// ImportAsset decodes base64 attachment bytes and routes them into the active Mind's assets/<category>/ folder.
+func (s *WorkspaceService) ImportAsset(ctx context.Context, filename string, base64Data string) (ImportedAssetDTO, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return ImportedAssetDTO{}, err
+	}
+	raw, err := base64.StdEncoding.DecodeString(base64Data)
+	if err != nil {
+		return ImportedAssetDTO{}, fmt.Errorf("invalid base64 asset data: %w", err)
+	}
+	router, err := assets.NewRouter(active.FS, s.clock)
+	if err != nil {
+		return ImportedAssetDTO{}, err
+	}
+	res, err := router.Route(ctx, filename, raw)
+	if err != nil {
+		return ImportedAssetDTO{}, err
+	}
+	return ImportedAssetDTO{
+		RelPath:       res.RelPath,
+		Category:      string(res.Category),
+		Created:       res.Created,
+		LinkMarkdown:  res.LinkMarkdown,
+		EmbedMarkdown: res.EmbedMarkdown,
+	}, nil
+}
+
+// ImportLocalFiles reads local OS file paths and routes them into the active Mind's assets/<category>/ folders.
+func (s *WorkspaceService) ImportLocalFiles(ctx context.Context, paths []string) ([]ImportedAssetDTO, error) {
+	if len(paths) == 0 {
+		return nil, nil
+	}
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	router, err := assets.NewRouter(active.FS, s.clock)
+	if err != nil {
+		return nil, err
+	}
+	results := make([]ImportedAssetDTO, 0, len(paths))
+	for _, localPath := range paths {
+		raw, err := os.ReadFile(localPath)
+		if err != nil {
+			return nil, fmt.Errorf("read dropped file %s: %w", filepath.Base(localPath), err)
+		}
+		res, err := router.Route(ctx, filepath.Base(localPath), raw)
+		if err != nil {
+			return nil, err
+		}
+		results = append(results, ImportedAssetDTO{
+			RelPath:       res.RelPath,
+			Category:      string(res.Category),
+			Created:       res.Created,
+			LinkMarkdown:  res.LinkMarkdown,
+			EmbedMarkdown: res.EmbedMarkdown,
+		})
+	}
+	return results, nil
+}
+
+// ReadAssetBase64 reads an asset under assets/ and returns its base64-encoded contents.
+func (s *WorkspaceService) ReadAssetBase64(ctx context.Context, relPath string) (string, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return "", err
+	}
+	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
+	if !strings.HasPrefix(clean, "assets/") || strings.Contains(clean, "..") {
+		return "", fmt.Errorf("invalid asset path %q", relPath)
+	}
+	raw, err := active.FS.ReadFile(ctx, clean)
+	if err != nil {
+		return "", err
+	}
+	return base64.StdEncoding.EncodeToString(raw), nil
 }
 
 // CreateNote creates a new Markdown note (if it does not already exist) and returns its document.

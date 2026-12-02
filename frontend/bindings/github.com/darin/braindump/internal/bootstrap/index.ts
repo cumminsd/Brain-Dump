@@ -13,6 +13,7 @@ export type {
     AISettingsDTO,
     ExplorerFile,
     HealthReport,
+    ImportedAssetDTO,
     MigrationExecutionResult,
     MigrationPreviewReport,
     NoteDocument,

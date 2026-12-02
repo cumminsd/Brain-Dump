@@ -975,3 +975,66 @@ func TestSaveNote_EventReconcilesTitleAndWikiLinks(t *testing.T) {
 		t.Fatalf("expected event removed from projects/alpha.md footer, got:\n%s", alphaAfter.Content)
 	}
 }
+
+func TestWorkspaceService_ImportAndReadAsset(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "Work"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+
+	pngBytes := []byte{0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a}
+	b64 := "iVBORw0KGgo="
+	res, err := ws.ImportAsset(ctx, "diagram.png", b64)
+	if err != nil {
+		t.Fatalf("ImportAsset png: %v", err)
+	}
+	if res.RelPath != "assets/images/diagram.png" {
+		t.Fatalf("expected assets/images/diagram.png, got %q", res.RelPath)
+	}
+	if res.Category != "images" || !res.Created || res.LinkMarkdown != "[[assets/images/diagram.png]]" {
+		t.Fatalf("unexpected ImportedAssetDTO: %+v", res)
+	}
+
+	readB64, err := ws.ReadAssetBase64(ctx, res.RelPath)
+	if err != nil {
+		t.Fatalf("ReadAssetBase64: %v", err)
+	}
+	if readB64 != b64 {
+		t.Fatalf("expected %q, got %q (raw len=%d)", b64, readB64, len(pngBytes))
+	}
+
+	pdfRes, err := ws.ImportAsset(ctx, "Spec.pdf", "JVBERi0xLjQK")
+	if err != nil {
+		t.Fatalf("ImportAsset pdf: %v", err)
+	}
+	if pdfRes.RelPath != "assets/pdfs/Spec.pdf" {
+		t.Fatalf("expected assets/pdfs/Spec.pdf, got %q", pdfRes.RelPath)
+	}
+}
+
+func TestWorkspaceService_ImportLocalFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "Work"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+
+	tmpDir := t.TempDir()
+	imgFile := filepath.Join(tmpDir, "snapshot.png")
+	if err := os.WriteFile(imgFile, []byte{0x89, 0x50, 0x4e, 0x47}, 0o644); err != nil {
+		t.Fatalf("WriteFile: %v", err)
+	}
+
+	results, err := ws.ImportLocalFiles(ctx, []string{imgFile})
+	if err != nil {
+		t.Fatalf("ImportLocalFiles: %v", err)
+	}
+	if len(results) != 1 || results[0].RelPath != "assets/images/snapshot.png" || results[0].LinkMarkdown != "[[assets/images/snapshot.png]]" {
+		t.Fatalf("unexpected ImportLocalFiles result: %+v", results)
+	}
+}

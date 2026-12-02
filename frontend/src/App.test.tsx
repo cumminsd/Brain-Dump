@@ -1025,4 +1025,305 @@ describe("Brain Dump Workspace Shell", () => {
     expect(readNote).toHaveBeenCalledWith("notes/Linker.md");
     expect(screen.queryByRole("alertdialog", { name: /Error/i })).not.toBeInTheDocument();
   });
+
+  it("imports dropped image files into assets and inserts a link at the drop location", async () => {
+    const importAsset = vi.fn().mockResolvedValue({
+      relPath: "assets/images/photo.png",
+      category: "images",
+      created: true,
+      linkMarkdown: "[[assets/images/photo.png]]",
+      embedMarkdown: "![[assets/images/photo.png]]",
+    });
+    const saveNote = vi.fn().mockResolvedValue(undefined);
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true },
+        minds: [{ mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true }],
+        files: [{ path: "Draft.md", name: "Draft.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "Draft.md", name: "Draft.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Draft.md",
+        title: "Draft",
+        content: "# Draft\n\nBody text",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote,
+      importAsset,
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-02", date: "2026-12-02", cards: [] }),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-02T09:50:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(await screen.findByText("Draft.md"));
+    const editorContent = await screen.findByText(/Body text/i);
+    const cmContent = editorContent.closest(".cm-content") as HTMLElement;
+    expect(cmContent).not.toBeNull();
+
+    const imgFile = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], "photo.png", {
+      type: "image/png",
+    });
+    const dropEvent = new Event("drop", { bubbles: true, cancelable: true }) as DragEvent;
+    Object.defineProperty(dropEvent, "dataTransfer", {
+      value: { files: [imgFile], types: ["Files"] },
+    });
+
+    await act(async () => {
+      cmContent.dispatchEvent(dropEvent);
+    });
+
+    expect(dropEvent.defaultPrevented).toBe(true);
+    await waitFor(() => {
+      expect(importAsset).toHaveBeenCalledWith("photo.png", "iVBORw==");
+      expect(cmContent.textContent).toContain("[[assets/images/photo.png]]");
+    });
+  });
+
+  it("handles native WindowFilesDropped events by inserting asset links into the editor", async () => {
+    let filesDroppedListener:
+      | ((ev: { windowId: string; x: number; y: number; links: string[]; error?: string }) => void)
+      | null = null;
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true },
+        minds: [{ mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true }],
+        files: [{ path: "Draft.md", name: "Draft.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "Draft.md", name: "Draft.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Draft.md",
+        title: "Draft",
+        content: "# Draft\n\nBody text",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-02", date: "2026-12-02", cards: [] }),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      subscribeFilesDropped: vi.fn((handler) => {
+        filesDroppedListener = handler;
+        return () => {
+          filesDroppedListener = null;
+        };
+      }),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-02T09:50:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(await screen.findByText("Draft.md"));
+    const editorContent = await screen.findByText(/Body text/i);
+    const cmContent = editorContent.closest(".cm-content") as HTMLElement;
+
+    act(() => {
+      filesDroppedListener?.({
+        windowId: "main",
+        x: 0,
+        y: 0,
+        links: ["[[assets/images/dropped.png]]"],
+      });
+    });
+
+    await waitFor(() => {
+      expect(cmContent.textContent).toContain("[[assets/images/dropped.png]]");
+    });
+  });
+
+  it("inserts dropped asset links on the last line when dropped below the bottom of the document", async () => {
+    let filesDroppedListener:
+      | ((ev: { windowId: string; x: number; y: number; links: string[]; error?: string }) => void)
+      | null = null;
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true },
+        minds: [{ mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true }],
+        files: [{ path: "Draft.md", name: "Draft.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "Draft.md", name: "Draft.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Draft.md",
+        title: "Draft",
+        content: "# Draft\n\nBody text",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-02", date: "2026-12-02", cards: [] }),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      subscribeFilesDropped: vi.fn((handler) => {
+        filesDroppedListener = handler;
+        return () => {
+          filesDroppedListener = null;
+        };
+      }),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-02T09:50:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(await screen.findByText("Draft.md"));
+    const editorContent = await screen.findByText(/Body text/i);
+    const cmContent = editorContent.closest(".cm-content") as HTMLElement;
+    const paneEl = screen.getByTestId("workspace-pane-pane-main");
+
+    const rectSpy = vi.spyOn(cmContent, "getBoundingClientRect").mockReturnValue({
+      top: 0,
+      left: 0,
+      right: 500,
+      bottom: 100,
+      width: 500,
+      height: 100,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+    const origElementFromPoint = document.elementFromPoint;
+    document.elementFromPoint = vi.fn().mockReturnValue(paneEl);
+    const origGetClientRects = Range.prototype.getClientRects;
+    Range.prototype.getClientRects = (() => []) as unknown as () => DOMRectList;
+
+    try {
+      act(() => {
+        filesDroppedListener?.({
+          windowId: "main",
+          x: 200,
+          y: 250,
+          links: ["[[assets/images/below.png]]"],
+        });
+      });
+
+      await waitFor(() => {
+        expect(cmContent.textContent).toContain("Body text[[assets/images/below.png]]");
+      });
+    } finally {
+      rectSpy.mockRestore();
+      document.elementFromPoint = origElementFromPoint;
+      Range.prototype.getClientRects = origGetClientRects;
+    }
+  });
+
+  it("renders ![[assets/images/...]] embeds inline using DocumentViewport and readAssetBase64", async () => {
+    const origCreateObjectURL = URL.createObjectURL;
+    const origRevokeObjectURL = URL.revokeObjectURL;
+    URL.createObjectURL = vi.fn().mockReturnValue("blob:mock-png");
+    URL.revokeObjectURL = vi.fn();
+
+    const readAssetBase64 = vi.fn().mockResolvedValue("iVBORw0KGgo=");
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true },
+        minds: [{ mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true }],
+        files: [
+          { path: "Gallery.md", name: "Gallery.md", isDir: false },
+          { path: "assets/images/pic.png", name: "pic.png", isDir: false },
+        ],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([
+        { path: "Gallery.md", name: "Gallery.md", isDir: false },
+        { path: "assets/images/pic.png", name: "pic.png", isDir: false },
+      ]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Gallery.md",
+        title: "Gallery",
+        content: "# Gallery\n\n![[assets/images/pic.png]]\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      readAssetBase64,
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-02", date: "2026-12-02", cards: [] }),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+    };
+
+    try {
+      render(
+        <App
+          gateway={{
+            getHealthStatus: vi.fn().mockResolvedValue({
+              appName: "Brain Dump",
+              version: "0.1.0",
+              ready: true,
+              checkedAt: "2026-12-02T11:00:00Z",
+            }),
+          }}
+          workspaceGateway={fakeWorkspace}
+        />,
+      );
+
+      await screen.findByRole("button", { name: /New Event/i });
+      fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+      fireEvent.click(await screen.findByText("Gallery.md"));
+
+      await waitFor(() => {
+        expect(readAssetBase64).toHaveBeenCalledWith("assets/images/pic.png");
+      });
+      const img = (await screen.findByRole("img", { name: /pic\.png/i })) as HTMLImageElement;
+      expect(img.src).toBe("blob:mock-png");
+    } finally {
+      URL.createObjectURL = origCreateObjectURL;
+      URL.revokeObjectURL = origRevokeObjectURL;
+    }
+  });
 });

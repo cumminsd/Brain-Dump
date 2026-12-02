@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { createPortal } from "react-dom";
 
 export interface ImageViewProps {
   url: string;
@@ -29,8 +30,21 @@ export interface LightboxProps {
 /** Full-window image overlay; panning is native scrolling of the overflow container. */
 export function Lightbox({ url, alt, initialZoom, zoomIn, zoomOut, onClose }: LightboxProps) {
   const [zoom, setZoom] = useState(initialZoom);
-  return (
-    <div role="dialog" aria-modal="true" aria-label={`${alt} expanded`} className="bd-lightbox">
+  const dialog = (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-label={`${alt} expanded`}
+      className="bd-lightbox"
+      style={{
+        position: "fixed",
+        inset: 0,
+        zIndex: 10000,
+        background: "rgba(17, 19, 23, 0.96)",
+        display: "flex",
+        flexDirection: "column",
+      }}
+    >
       <div className="bd-lightbox-bar">
         <button type="button" aria-label="Lightbox zoom out" onClick={() => setZoom(zoomOut)}>
           −
@@ -48,4 +62,5 @@ export function Lightbox({ url, alt, initialZoom, zoomIn, zoomOut, onClose }: Li
       </div>
     </div>
   );
+  return typeof document !== "undefined" ? createPortal(dialog, document.body) : dialog;
 }

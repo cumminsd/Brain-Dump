@@ -256,13 +256,30 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
     return true;
   };
 
+  const dragover = (event: DragEvent): boolean => {
+    if (!onImportClipboardAsset) return false;
+    const types = Array.from(event.dataTransfer?.types ?? []);
+    if (!types.includes("Files") && (event.dataTransfer?.files?.length ?? 0) === 0) {
+      return false;
+    }
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "copy";
+    }
+    // Return false so CodeMirror's dropCursor() handler also receives dragover.
+    return false;
+  };
+
   const drop = (event: DragEvent, view: EditorView): boolean => {
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (files.length === 0) return false;
     const hasPoint = Number.isFinite(event.clientX) && Number.isFinite(event.clientY);
+    const contentBottom = view.contentDOM.getBoundingClientRect().bottom;
     const pos =
-      (hasPoint ? view.posAtCoords({ x: event.clientX, y: event.clientY }) : null) ??
-      view.state.selection.main.head;
+      hasPoint && contentBottom > 0 && event.clientY > contentBottom
+        ? view.state.doc.length
+        : (hasPoint ? view.posAtCoords({ x: event.clientX, y: event.clientY }) : null) ??
+          view.state.selection.main.head;
     if (!importFiles(view, files, pos)) return false;
     event.preventDefault();
     return true;
@@ -289,6 +306,7 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
     destroyTracker,
     EditorView.domEventHandlers({
       paste,
+      dragover,
       drop,
       copy: (event, view) => copyOrCut(event, view, false),
       cut: (event, view) => copyOrCut(event, view, true),
