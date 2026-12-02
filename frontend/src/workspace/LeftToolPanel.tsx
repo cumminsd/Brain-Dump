@@ -39,6 +39,7 @@ export interface ExplorerItem {
   name: string;
   isDir?: boolean;
   isProtectedEvents?: boolean;
+  title?: string;
   aliases?: string[];
 }
 
@@ -63,6 +64,8 @@ export interface LeftToolPanelProps {
   onOpenPreferences?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
+  onNewNote?: () => void;
+  onNewEvent?: () => void;
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
   renderPluginsPanel?: () => ReactNode;
@@ -81,6 +84,9 @@ function buildVisibleExplorerTree(files: ExplorerItem[], expandedFolders: string
   for (const item of files) {
     const clean = item.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
     if (!clean) continue;
+    if (item.isProtectedEvents || clean === "events" || clean.startsWith("events/")) {
+      continue;
+    }
     byPath.set(clean, { ...item, path: clean });
     // Synthesize any missing parent folders so nested files always attach to a folder node.
     const parts = clean.split("/");
@@ -135,6 +141,79 @@ function localIsoDate(now: Date): string {
   return `${now.getFullYear()}-${pad(now.getMonth() + 1)}-${pad(now.getDate())}`;
 }
 
+interface CalendarEventEntry {
+  date: string;
+  time: string;
+  title: string;
+  name: string;
+  path: string;
+}
+
+const EVENT_PATH_RE = /^events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?(?:-[^/]+)?\.md$/i;
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December",
+] as const;
+const WEEKDAY_LABELS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
+
+function parseEventFileMetadata(item: ExplorerItem): CalendarEventEntry | null {
+  if (item.isDir) return null;
+  const clean = item.path.replace(/\\/g, "/").replace(/^\/+/, "");
+  const match = EVENT_PATH_RE.exec(clean);
+  if (!match) return null;
+  const [, date, hh, mm] = match;
+  const fallbackTitle = item.name.replace(/\.md$/i, "");
+  return {
+    date,
+    time: `${hh}:${mm}`,
+    title: item.title?.trim() || fallbackTitle,
+    name: clean.split("/").pop() || item.name,
+    path: clean,
+  };
+}
+
+function parseIsoDateParts(iso: string): { year: number; month: number; day: number } {
+  const [y, m, d] = iso.split("-").map((n) => Number.parseInt(n, 10));
+  if (!Number.isFinite(y) || !Number.isFinite(m) || !Number.isFinite(d)) {
+    const now = new Date();
+    return { year: now.getFullYear(), month: now.getMonth(), day: now.getDate() };
+  }
+  return { year: y, month: m - 1, day: d };
+}
+
+function buildCalendarMonthGrid(
+  year: number,
+  monthZeroBased: number,
+): Array<{ date: string; day: number; inMonth: boolean }> {
+  const firstOfMonth = new Date(year, monthZeroBased, 1);
+  const startWeekday = firstOfMonth.getDay(); // 0 = Sun
+  const gridStart = new Date(year, monthZeroBased, 1 - startWeekday);
+  const cells: Array<{ date: string; day: number; inMonth: boolean }> = [];
+  for (let i = 0; i < 42; i += 1) {
+    const cellDate = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+    cells.push({
+      date: localIsoDate(cellDate),
+      day: cellDate.getDate(),
+      inMonth: cellDate.getMonth() === monthZeroBased && cellDate.getFullYear() === year,
+    });
+  }
+  return cells;
+}
+
+function formatMonthYear(year: number, monthZeroBased: number): string {
+  return `${MONTH_NAMES[monthZeroBased] ?? ""} ${year}`;
+}
+
 interface ToolDefinition {
   id: ActivityToolId;
   label: string;
@@ -142,8 +221,8 @@ interface ToolDefinition {
 }
 
 const ACTIVITY_TOOLS: readonly ToolDefinition[] = [
-  { id: "explorer", label: "Explorer", icon: "explorer" },
   { id: "calendar", label: "Calendar", icon: "calendar" },
+  { id: "explorer", label: "Explorer", icon: "explorer" },
   { id: "todos", label: "Todos", icon: "todos" },
   { id: "search", label: "Search", icon: "search" },
   { id: "history", label: "History", icon: "history" },
@@ -179,6 +258,8 @@ export function LeftToolPanel({
   onOpenPreferences,
   onOpenMigrationWizard,
   onOpenSyncSettings,
+  onNewNote,
+  onNewEvent,
   renderRecorderPanel,
   renderAIPanel,
   renderPluginsPanel,
@@ -188,6 +269,33 @@ export function LeftToolPanel({
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<LeftPanelSearchHit[]>([]);
+  const resolvedToday = todayDate ?? localIsoDate(new Date());
+  const [selectedDate, setSelectedDate] = useState<string>(resolvedToday);
+  const [viewMonth, setViewMonth] = useState<{ year: number; month: number }>(() => {
+    const parts = parseIsoDateParts(resolvedToday);
+    return { year: parts.year, month: parts.month };
+  });
+
+  useEffect(() => {
+    if (!todayDate) return;
+    setSelectedDate(todayDate);
+    const parts = parseIsoDateParts(todayDate);
+    setViewMonth({ year: parts.year, month: parts.month });
+  }, [todayDate]);
+
+  const eventsByDate = new Map<string, CalendarEventEntry[]>();
+  for (const item of files) {
+    const parsed = parseEventFileMetadata(item);
+    if (!parsed) continue;
+    const list = eventsByDate.get(parsed.date) ?? [];
+    list.push(parsed);
+    eventsByDate.set(parsed.date, list);
+  }
+  for (const list of eventsByDate.values()) {
+    list.sort((a, b) => a.time.localeCompare(b.time) || a.path.localeCompare(b.path));
+  }
+  const selectedDayEvents = eventsByDate.get(selectedDate) ?? [];
+  const calendarCells = buildCalendarMonthGrid(viewMonth.year, viewMonth.month);
 
   const handleSearchSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -273,6 +381,63 @@ export function LeftToolPanel({
           flexShrink: 0,
         }}
       >
+        {(onNewNote || onNewEvent) && (
+          <>
+            {onNewNote && (
+              <button
+                type="button"
+                aria-label="New Note"
+                title="New Note"
+                onClick={onNewNote}
+                style={{
+                  width: "100%",
+                  height: "34px",
+                  background: "transparent",
+                  border: "none",
+                  borderLeft: "2px solid transparent",
+                  color: "#9da5b4",
+                  cursor: "pointer",
+                  fontSize: "16px",
+                }}
+              >
+                <span>
+                  <ThemeIcon name="filePlus" size={17} />
+                </span>
+              </button>
+            )}
+            {onNewEvent && (
+              <button
+                type="button"
+                aria-label="New Event"
+                title="New Event"
+                onClick={onNewEvent}
+                style={{
+                  width: "100%",
+                  height: "34px",
+                  background: "transparent",
+                  border: "none",
+                  borderLeft: "2px solid transparent",
+                  color: "#9da5b4",
+                  cursor: "pointer",
+                  fontSize: "16px",
+                }}
+              >
+                <span>
+                  <ThemeIcon name="calendarPlus" size={17} />
+                </span>
+              </button>
+            )}
+            <div
+              data-testid="rail-actions-spacer"
+              style={{
+                width: "22px",
+                height: "1px",
+                background: "var(--bd-border, #282c34)",
+                margin: "2px 0",
+              }}
+            />
+          </>
+        )}
         {ACTIVITY_TOOLS.map((tool) => {
           const isActive = state.activeTool === tool.id && state.expanded;
           const isBottomSettings = tool.id === "settings";
@@ -466,24 +631,248 @@ export function LeftToolPanel({
           )}
 
           {state.activeTool === "calendar" && (
-            <div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+              <div
+                style={{
+                  display: "flex",
+                  alignItems: "center",
+                  justifyContent: "space-between",
+                  gap: "4px",
+                }}
+              >
+                <button
+                  type="button"
+                  aria-label="Previous month"
+                  onClick={() =>
+                    setViewMonth((prev) =>
+                      prev.month === 0 ? { year: prev.year - 1, month: 11 } : { year: prev.year, month: prev.month - 1 },
+                    )
+                  }
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text-muted, #9da5b4)",
+                    border: "1px solid var(--bd-border, #282c34)",
+                    borderRadius: "4px",
+                    padding: "2px 7px",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  ‹
+                </button>
+                <span
+                  style={{
+                    fontWeight: 600,
+                    color: "var(--bd-text-strong, #e6e9ef)",
+                    fontSize: "inherit",
+                  }}
+                >
+                  {formatMonthYear(viewMonth.year, viewMonth.month)}
+                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                  <button
+                    type="button"
+                    aria-label="Jump to today"
+                    onClick={() => {
+                      const today = todayDate ?? localIsoDate(new Date());
+                      setSelectedDate(today);
+                      const parts = parseIsoDateParts(today);
+                      setViewMonth({ year: parts.year, month: parts.month });
+                    }}
+                    style={{
+                      background: "transparent",
+                      color: "var(--bd-link-color, #61afef)",
+                      border: "1px solid var(--bd-border, #282c34)",
+                      borderRadius: "4px",
+                      padding: "2px 6px",
+                      cursor: "pointer",
+                      fontSize: "0.85em",
+                    }}
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next month"
+                    onClick={() =>
+                      setViewMonth((prev) =>
+                        prev.month === 11 ? { year: prev.year + 1, month: 0 } : { year: prev.year, month: prev.month + 1 },
+                      )
+                    }
+                    style={{
+                      background: "transparent",
+                      color: "var(--bd-text-muted, #9da5b4)",
+                      border: "1px solid var(--bd-border, #282c34)",
+                      borderRadius: "4px",
+                      padding: "2px 7px",
+                      cursor: "pointer",
+                      fontSize: "inherit",
+                    }}
+                  >
+                    ›
+                  </button>
+                </div>
+              </div>
+
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
+                  gap: "2px",
+                  textAlign: "center",
+                }}
+              >
+                {WEEKDAY_LABELS.map((wd) => (
+                  <div
+                    key={wd}
+                    style={{
+                      fontSize: "0.78em",
+                      color: "var(--bd-text-muted, #7f848e)",
+                      padding: "2px 0",
+                      fontWeight: 600,
+                    }}
+                  >
+                    {wd}
+                  </div>
+                ))}
+                {calendarCells.map((cell) => {
+                  const isSelected = cell.date === selectedDate;
+                  const isToday = cell.date === resolvedToday;
+                  const hasEvents = eventsByDate.has(cell.date);
+                  return (
+                    <button
+                      key={cell.date}
+                      type="button"
+                      data-testid={`calendar-day-${cell.date}`}
+                      aria-pressed={isSelected}
+                      onClick={() => {
+                        setSelectedDate(cell.date);
+                        if (!cell.inMonth) {
+                          const parts = parseIsoDateParts(cell.date);
+                          setViewMonth({ year: parts.year, month: parts.month });
+                        }
+                      }}
+                      style={{
+                        display: "flex",
+                        flexDirection: "column",
+                        alignItems: "center",
+                        justifyContent: "center",
+                        padding: "4px 0",
+                        minHeight: "28px",
+                        borderRadius: "4px",
+                        cursor: "pointer",
+                        background: isSelected ? "var(--bd-bg-active, #2c313c)" : "transparent",
+                        color: isSelected
+                          ? "var(--bd-link-color, #61afef)"
+                          : cell.inMonth
+                            ? "var(--bd-text, #d7dae0)"
+                            : "var(--bd-text-muted, #7f848e)",
+                        opacity: cell.inMonth ? 1 : 0.45,
+                        border: isToday
+                          ? "1px solid var(--bd-link-color, #61afef)"
+                          : "1px solid transparent",
+                        fontWeight: isSelected || isToday ? 600 : 400,
+                        fontSize: "0.88em",
+                      }}
+                    >
+                      <span>{cell.day}</span>
+                      {hasEvents ? (
+                        <span
+                          data-testid={`calendar-dot-${cell.date}`}
+                          style={{
+                            width: "4px",
+                            height: "4px",
+                            borderRadius: "50%",
+                            background: "var(--bd-link-color, #61afef)",
+                            marginTop: "2px",
+                          }}
+                        />
+                      ) : (
+                        <span style={{ width: "4px", height: "4px", marginTop: "2px" }} />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
+
+              <div
+                style={{
+                  borderTop: "1px solid var(--bd-border, #282c34)",
+                  paddingTop: "8px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                }}
+              >
+                <div
+                  style={{
+                    fontSize: "0.85em",
+                    fontWeight: 600,
+                    color: "var(--bd-text-muted, #9da5b4)",
+                  }}
+                >
+                  {selectedDayEvents.length > 0 ? `Events · ${selectedDate}` : `No events · ${selectedDate}`}
+                </div>
+                {selectedDayEvents.map((ev) => (
+                  <button
+                    key={ev.path}
+                    type="button"
+                    data-testid="calendar-event-item"
+                    onClick={() => onOpenUri?.(ev.path, ev.name)}
+                    style={{
+                      display: "flex",
+                      alignItems: "baseline",
+                      gap: "8px",
+                      width: "100%",
+                      textAlign: "left",
+                      background: "var(--bd-bg-hover, #252932)",
+                      color: "var(--bd-text, #d7dae0)",
+                      border: "1px solid var(--bd-border, #282c34)",
+                      borderRadius: "4px",
+                      padding: "6px 8px",
+                      cursor: "pointer",
+                      fontSize: "inherit",
+                    }}
+                  >
+                    <span
+                      style={{
+                        color: "var(--bd-link-color, #61afef)",
+                        fontVariantNumeric: "tabular-nums",
+                        fontSize: "0.85em",
+                        flexShrink: 0,
+                      }}
+                    >
+                      {ev.time}
+                    </span>
+                    <span
+                      style={{
+                        overflow: "hidden",
+                        textOverflow: "ellipsis",
+                        whiteSpace: "nowrap",
+                      }}
+                    >
+                      {ev.title}
+                    </span>
+                  </button>
+                ))}
+              </div>
+
               <button
                 type="button"
                 onClick={() => {
-                  // Resolved at click time so an app left open past midnight still opens the right day.
-                  const today = todayDate ?? localIsoDate(new Date());
-                  onOpenUri?.(`daily://${today}`, today);
+                  onOpenUri?.(`daily://${selectedDate}`, selectedDate);
                 }}
                 style={{
-                  background: "#2c313c",
-                  color: "#61afef",
-                  border: "none",
+                  background: "var(--bd-bg-active, #2c313c)",
+                  color: "var(--bd-link-color, #61afef)",
+                  border: "1px solid var(--bd-border, #282c34)",
                   padding: "6px 10px",
                   borderRadius: "4px",
                   cursor: "pointer",
+                  fontSize: "inherit",
                 }}
               >
-                Open Today&apos;s Virtual Daily Note
+                Open Daily Note ({selectedDate})
               </button>
             </div>
           )}

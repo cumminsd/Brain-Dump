@@ -33,6 +33,7 @@ type ExplorerFile struct {
 	Name              string   `json:"name"`
 	IsDir             bool     `json:"isDir"`
 	IsProtectedEvents bool     `json:"isProtectedEvents,omitempty"`
+	Title             string   `json:"title,omitempty"`
 	Aliases           []string `json:"aliases,omitempty"`
 }
 
@@ -346,17 +347,23 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 			dir = path.Dir(dir)
 		}
 		var aliases []string
-		if strings.HasSuffix(strings.ToLower(clean), ".md") && !strings.HasPrefix(clean, "events/") {
+		var title string
+		if strings.HasSuffix(strings.ToLower(clean), ".md") {
 			if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
-				aliases = extractFrontmatterAliases(string(raw))
+				if strings.HasPrefix(clean, "events/") {
+					title = events.ExtractEventTitle(clean, string(raw))
+				} else {
+					aliases = extractFrontmatterAliases(string(raw))
+				}
 			} else {
-				s.logger.Warn("failed reading note for alias extraction", "relPath", clean, "error", readErr)
+				s.logger.Warn("failed reading note for metadata extraction", "relPath", clean, "error", readErr)
 			}
 		}
 		out = append(out, ExplorerFile{
 			Path:    clean,
 			Name:    path.Base(clean),
 			IsDir:   false,
+			Title:   title,
 			Aliases: aliases,
 		})
 	}

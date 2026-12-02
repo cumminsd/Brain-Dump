@@ -43,10 +43,12 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
 
     render(<Harness />);
 
-    // Verify all 8 Activity Rail icons exist
+    // Verify all 8 Activity Rail icons exist and Calendar is the top (first) item
+    const railButtons = screen.getByRole("navigation", { name: /Activity Rail/i }).querySelectorAll("button");
+    expect(railButtons[0]).toHaveAttribute("aria-label", "Calendar");
     for (const toolLabel of [
-      "Explorer",
       "Calendar",
+      "Explorer",
       "Todos",
       "Search",
       "History",
@@ -57,8 +59,10 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       expect(screen.getByRole("button", { name: new RegExp(toolLabel, "i") })).toBeInTheDocument();
     }
 
-    // Drawer initially expanded showing Explorer items
+    // Drawer initially expanded showing Explorer items (excluding protected events/)
     expect(screen.getByTestId("left-tool-drawer")).toBeInTheDocument();
+    expect(screen.queryByText("events/")).not.toBeInTheDocument();
+    expect(screen.queryByText("events")).not.toBeInTheDocument();
     fireEvent.click(screen.getByText("Project-Alpha.md"));
     expect(onOpenUri).toHaveBeenCalledWith("Projects/Project-Alpha.md", "Project-Alpha.md");
 
@@ -69,6 +73,42 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     // Clicking Explorer again re-expands the drawer
     fireEvent.click(screen.getByRole("button", { name: /Explorer/i }));
     expect(screen.getByTestId("left-tool-drawer")).toBeInTheDocument();
+  });
+
+  it("renders New Note and New Event at the top of the Activity Rail above a spacer without changing activeTool", () => {
+    const onChange = vi.fn();
+    const onNewNote = vi.fn();
+    const onNewEvent = vi.fn();
+    render(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "calendar",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        onChange={onChange}
+        onNewNote={onNewNote}
+        onNewEvent={onNewEvent}
+      />,
+    );
+
+    const rail = screen.getByRole("navigation", { name: /Activity Rail/i });
+    const railButtons = rail.querySelectorAll("button");
+    expect(railButtons[0]).toHaveAttribute("aria-label", "New Note");
+    expect(railButtons[1]).toHaveAttribute("aria-label", "New Event");
+    expect(railButtons[2]).toHaveAttribute("aria-label", "Calendar");
+    expect(screen.getByTestId("rail-actions-spacer")).toBeInTheDocument();
+
+    fireEvent.click(railButtons[0]);
+    expect(onNewNote).toHaveBeenCalledTimes(1);
+    fireEvent.click(railButtons[1]);
+    expect(onNewEvent).toHaveBeenCalledTimes(1);
+    expect(onChange).not.toHaveBeenCalled();
   });
 
   describe("calendar daily-note shortcut", () => {
@@ -85,7 +125,7 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     it("opens the daily note for the injected todayDate", () => {
       const onOpenUri = vi.fn();
       render(<LeftToolPanel mindName="M" state={baseState} todayDate="2031-02-03" onChange={vi.fn()} onOpenUri={onOpenUri} />);
-      fireEvent.click(screen.getByRole("button", { name: /2031-02-03|today/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Open Daily Note \(2031-02-03\)/i }));
       expect(onOpenUri).toHaveBeenCalledWith("daily://2031-02-03", "2031-02-03");
     });
 
@@ -95,11 +135,95 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
         vi.setSystemTime(new Date(2030, 0, 5, 23, 30)); // local Jan 5, 2030
         const onOpenUri = vi.fn();
         render(<LeftToolPanel mindName="M" state={baseState} onChange={vi.fn()} onOpenUri={onOpenUri} />);
-        fireEvent.click(screen.getByRole("button", { name: /2030-01-05|today/i }));
+        fireEvent.click(screen.getByRole("button", { name: /Open Daily Note \(2030-01-05\)/i }));
         expect(onOpenUri).toHaveBeenCalledWith("daily://2030-01-05", "2030-01-05");
       } finally {
         vi.useRealTimers();
       }
+    });
+
+    it("excludes events/ folder and event files from the Explorer tree", () => {
+      const state: LeftToolPanelState = {
+        expanded: true,
+        drawerWidth: 260,
+        activeTool: "explorer",
+        expandedFolders: ["events", "Projects"],
+        todoFilterState: {},
+        backlinksDrawerOpen: false,
+        historyDrawerOpen: false,
+      };
+      render(
+        <LeftToolPanel
+          mindName="Work Mind"
+          state={state}
+          files={[
+            { path: "events", name: "events", isDir: true, isProtectedEvents: true },
+            { path: "events/2026-12-01T09-00-00.md", name: "2026-12-01T09-00-00.md", title: "Standup" },
+            { path: "Projects", name: "Projects", isDir: true },
+            { path: "Projects/Roadmap.md", name: "Roadmap.md" },
+            { path: "Inbox.md", name: "Inbox.md" },
+          ]}
+          onChange={vi.fn()}
+        />,
+      );
+      expect(screen.queryByText("events")).not.toBeInTheDocument();
+      expect(screen.queryByText("2026-12-01T09-00-00.md")).not.toBeInTheDocument();
+      expect(screen.getByText("Projects")).toBeInTheDocument();
+      expect(screen.getByText("Roadmap.md")).toBeInTheDocument();
+      expect(screen.getByText("Inbox.md")).toBeInTheDocument();
+    });
+
+    it("renders an Obsidian-style monthly calendar with event dots, selected-day events, and daily note button", () => {
+      const onOpenUri = vi.fn();
+      render(
+        <LeftToolPanel
+          mindName="Work Mind"
+          state={baseState}
+          todayDate="2026-12-01"
+          files={[
+            { path: "events", name: "events", isDir: true, isProtectedEvents: true },
+            { path: "events/2026-12-01T08-00-00.md", name: "2026-12-01T08-00-00.md", title: "Coffee Sync" },
+            { path: "events/2026-12-15T14-15-00.md", name: "2026-12-15T14-15-00.md", title: "Design Review" },
+            { path: "events/2026-12-15T09-30-00.md", name: "2026-12-15T09-30-00.md", title: "Morning Standup" },
+            { path: "Projects/Alpha.md", name: "Alpha.md" },
+          ]}
+          onChange={vi.fn()}
+          onOpenUri={onOpenUri}
+        />,
+      );
+
+      // Month header & dots on days with events
+      expect(screen.getByText("December 2026")).toBeInTheDocument();
+      expect(screen.getByTestId("calendar-dot-2026-12-01")).toBeInTheDocument();
+      expect(screen.getByTestId("calendar-dot-2026-12-15")).toBeInTheDocument();
+      expect(screen.queryByTestId("calendar-dot-2026-12-02")).not.toBeInTheDocument();
+
+      // Default selected day is todayDate (2026-12-01)
+      expect(screen.getByText("08:00")).toBeInTheDocument();
+      expect(screen.getByText("Coffee Sync")).toBeInTheDocument();
+
+      // Select day 15 -> lists both events sorted chronologically with timestamp + title
+      fireEvent.click(screen.getByTestId("calendar-day-2026-12-15"));
+      const eventItems = screen.getAllByTestId("calendar-event-item");
+      expect(eventItems).toHaveLength(2);
+      expect(eventItems[0].textContent).toContain("09:30");
+      expect(eventItems[0].textContent).toContain("Morning Standup");
+      expect(eventItems[1].textContent).toContain("14:15");
+      expect(eventItems[1].textContent).toContain("Design Review");
+
+      // Clicking an individual event opens it with the filename as tab title
+      fireEvent.click(eventItems[0]);
+      expect(onOpenUri).toHaveBeenCalledWith("events/2026-12-15T09-30-00.md", "2026-12-15T09-30-00.md");
+
+      // Clicking Daily Note button opens daily:// for the selected day
+      fireEvent.click(screen.getByRole("button", { name: /Open Daily Note \(2026-12-15\)/i }));
+      expect(onOpenUri).toHaveBeenCalledWith("daily://2026-12-15", "2026-12-15");
+
+      // Month navigation
+      fireEvent.click(screen.getByRole("button", { name: /Previous month/i }));
+      expect(screen.getByText("November 2026")).toBeInTheDocument();
+      fireEvent.click(screen.getByRole("button", { name: /Next month/i }));
+      expect(screen.getByText("December 2026")).toBeInTheDocument();
     });
   });
 

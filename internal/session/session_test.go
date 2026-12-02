@@ -385,3 +385,11 @@ func TestWindowCoordinator_UndockRedockAndRefactorMoveSync(t *testing.T) {
 		t.Fatalf("expected pinned tabs ordered before unpinned tabs, got %+v", tabs)
 	}
 }
+
+func TestDefaultMindWorkspace_DefaultsToCalendarTool(t *testing.T) {
+	t.Parallel()
+	ws := session.DefaultMindWorkspace("work")
+	if ws.ToolPanel.ActiveTool != "calendar" {
+		t.Fatalf("expected default ActiveTool 'calendar', got %q", ws.ToolPanel.ActiveTool)
+	}
+}

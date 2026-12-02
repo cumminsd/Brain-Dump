@@ -37,6 +37,7 @@ export interface ExplorerFile {
     "name": string;
     "isDir": boolean;
     "isProtectedEvents"?: boolean;
+    "title"?: string;
     "aliases"?: string[] | null;
 }
 

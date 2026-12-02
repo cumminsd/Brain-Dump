@@ -41,7 +41,8 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       />,
     );
 
-    // Expand folders and open two files from Explorer -> both tabs remain open (strict new-tab rule)
+    // Switch to Explorer, expand folders, and open two files -> both tabs remain open (strict new-tab rule)
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     fireEvent.click(screen.getByRole("button", { name: /Projects/i }));
     fireEvent.click(screen.getByRole("button", { name: /People/i }));
     fireEvent.click(screen.getByText("Project-Alpha.md"));
@@ -139,6 +140,7 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
         redockWindowToMain: vi.fn().mockResolvedValue(undefined),
       };
       render(<WorkspaceLayout mindName="M" mindPath="/m" files={files} statusBar={statusBar} gateway={gateway} />);
+      fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
       fireEvent.click(screen.getByText("A.md"));
       fireEvent.click(screen.getAllByRole("button", { name: /Undock to New Window/i })[0]);
       expect(await screen.findByRole("alert")).toHaveTextContent(/undock.*window limit reached/i);
@@ -192,6 +194,7 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       />,
     );
 
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     fireEvent.click(screen.getByText("a.md"));
     fireEvent.click(screen.getByText("b.md"));
     fireEvent.click(screen.getByText("c.md"));

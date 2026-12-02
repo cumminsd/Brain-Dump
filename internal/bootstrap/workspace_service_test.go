@@ -218,6 +218,36 @@ func TestWorkspaceService_LifecycleNotesEventsTodosSearch(t *testing.T) {
 	}
 }
 
+func TestWorkspaceService_ListFilesIncludesEventTitle(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "EventsListMind"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+	ev, err := ws.CreateEvent(ctx, "Design Review", "2026-12-01T14:30:00Z", nil, "Agenda")
+	if err != nil {
+		t.Fatalf("CreateEvent: %v", err)
+	}
+	files, err := ws.ListFiles(ctx)
+	if err != nil {
+		t.Fatalf("ListFiles: %v", err)
+	}
+	found := false
+	for _, f := range files {
+		if f.Path == ev.RelPath {
+			found = true
+			if f.Title != "Design Review" {
+				t.Fatalf("expected event Title %q, got %q", "Design Review", f.Title)
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("expected %s in ListFiles, got %+v", ev.RelPath, files)
+	}
+}
+
 func TestWorkspaceService_SecurityGuardsAndValidation(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -130,6 +130,11 @@ func parseEventMarkdown(eventPath, raw string) parsedEvent {
 	return out
 }
 
+// ExtractEventTitle returns the resolved display title for an Event Markdown file.
+func ExtractEventTitle(eventPath, raw string) string {
+	return parseEventMarkdown(eventPath, raw).Title
+}
+
 func parseTimestamp(s string) (time.Time, error) {
 	layouts := []string{
 		time.RFC3339Nano,

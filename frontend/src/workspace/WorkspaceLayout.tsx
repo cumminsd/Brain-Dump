@@ -92,7 +92,7 @@ function buildInitialToolPanel(partial?: Partial<LeftToolPanelState>): LeftToolP
   return {
     expanded: partial?.expanded ?? true,
     drawerWidth: clampDrawerWidth(partial?.drawerWidth ?? DEFAULT_DRAWER_WIDTH),
-    activeTool: partial?.activeTool ?? "explorer",
+    activeTool: partial?.activeTool ?? "calendar",
     expandedFolders: partial?.expandedFolders ?? [],
     todoFilterState: partial?.todoFilterState ?? { groupBy: "category", filterMode: "open" },
     backlinksDrawerOpen: partial?.backlinksDrawerOpen ?? false,
@@ -951,6 +951,8 @@ export function WorkspaceLayout({
             onOpenPreferences={onOpenPreferences}
             onOpenMigrationWizard={onOpenMigrationWizard}
             onOpenSyncSettings={onOpenSyncSettings}
+            onNewNote={onCreateNote ? () => setCreatingNote((prev) => !prev) : undefined}
+            onNewEvent={onOpenQuickCapture}
             renderRecorderPanel={renderRecorderPanel}
             renderAIPanel={renderAIPanel}
             renderPluginsPanel={renderPluginsPanel}
@@ -968,7 +970,7 @@ export function WorkspaceLayout({
             position: "relative",
           }}
         >
-          {(onCreateNote || onOpenQuickCapture) && (
+          {onCreateNote && creatingNote && (
             <div
               role="toolbar"
               aria-label="Quick Actions"
@@ -982,83 +984,41 @@ export function WorkspaceLayout({
                 flexWrap: "wrap",
               }}
             >
-              {onCreateNote && (
-                <button
-                  type="button"
-                  onClick={() => setCreatingNote((prev) => !prev)}
+              <form
+                onSubmit={handleCreateNoteSubmit}
+                style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+              >
+                <input
+                  aria-label="Note path"
+                  type="text"
+                  placeholder="notes/idea.md"
+                  value={newNotePath}
+                  onChange={(e) => setNewNotePath(e.target.value)}
                   style={{
-                    background: "var(--bd-bg-control, #2c313c)",
-                    color: "var(--bd-text, #dcdfe4)",
-                    border: "1px solid var(--bd-border-strong, #3e4451)",
-                    padding: "3px 9px",
+                    width: "180px",
+                    background: "#111317",
+                    color: "#dcdfe4",
+                    border: "1px solid #3e4451",
                     borderRadius: "4px",
+                    padding: "3px 6px",
+                    fontSize: "12px",
+                  }}
+                />
+                <button
+                  type="submit"
+                  style={{
+                    background: "#2c313c",
+                    color: "#dcdfe4",
+                    border: "1px solid #3e4451",
+                    borderRadius: "4px",
+                    padding: "3px 8px",
                     cursor: "pointer",
-                    fontSize: "var(--bd-font-size-system, 12px)",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "4px",
+                    fontSize: "11px",
                   }}
                 >
-                  <ThemeIcon name="plus" size={12} /> + New Note
+                  Create
                 </button>
-              )}
-              {onOpenQuickCapture && (
-                <button
-                  type="button"
-                  onClick={onOpenQuickCapture}
-                  style={{
-                    background: "var(--bd-bg-control, #2c313c)",
-                    color: "var(--bd-text, #dcdfe4)",
-                    border: "1px solid var(--bd-border-strong, #3e4451)",
-                    padding: "3px 9px",
-                    borderRadius: "4px",
-                    cursor: "pointer",
-                    fontSize: "var(--bd-font-size-system, 12px)",
-                    display: "inline-flex",
-                    alignItems: "center",
-                    gap: "5px",
-                  }}
-                >
-                  <ThemeIcon name="calendar" size={12} /> New Event
-                </button>
-              )}
-              {creatingNote && (
-                <form
-                  onSubmit={handleCreateNoteSubmit}
-                  style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
-                >
-                  <input
-                    aria-label="Note path"
-                    type="text"
-                    placeholder="notes/idea.md"
-                    value={newNotePath}
-                    onChange={(e) => setNewNotePath(e.target.value)}
-                    style={{
-                      width: "180px",
-                      background: "#111317",
-                      color: "#dcdfe4",
-                      border: "1px solid #3e4451",
-                      borderRadius: "4px",
-                      padding: "3px 6px",
-                      fontSize: "12px",
-                    }}
-                  />
-                  <button
-                    type="submit"
-                    style={{
-                      background: "#2c313c",
-                      color: "#dcdfe4",
-                      border: "1px solid #3e4451",
-                      borderRadius: "4px",
-                      padding: "3px 8px",
-                      cursor: "pointer",
-                      fontSize: "11px",
-                    }}
-                  >
-                    Create
-                  </button>
-                </form>
-              )}
+              </form>
             </div>
           )}
           <div style={{ display: "flex", flex: 1, minHeight: 0 }}>

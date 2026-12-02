@@ -64,10 +64,8 @@ describe("Brain Dump Workspace Shell", () => {
     const { container } = render(<App gateway={fakeGateway} />);
     expect(await screen.findByText(/Format Verified/i)).toBeInTheDocument();
 
-    // Open Today's Virtual Daily Note via Activity Rail Calendar -> Open Today's Virtual Daily Note
-    const calendarBtn = screen.getByRole("button", { name: "Calendar" });
-    fireEvent.click(calendarBtn);
-    const openTodayBtn = await screen.findByRole("button", { name: /Open Today's Virtual Daily Note/i });
+    // Open Today's Virtual Daily Note via the default Calendar pane -> Open Daily Note
+    const openTodayBtn = await screen.findByRole("button", { name: /Open Daily Note/i });
     fireEvent.click(openTodayBtn);
     expect(await screen.findByText("Read-Only")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: /^Daily Note /i })).toBeInTheDocument();
@@ -220,10 +218,12 @@ describe("Brain Dump Workspace Shell", () => {
 
     render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
 
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
 
-    // Create a note via Explorer "+ New Note"
-    fireEvent.click(screen.getByRole("button", { name: /\+ New Note/i }));
+    // Create a note via Activity Rail "New Note"
+    fireEvent.click(screen.getByRole("button", { name: /^New Note$/i }));
     const noteInput = await screen.findByLabelText(/Note path/i);
     fireEvent.change(noteInput, { target: { value: "notes/idea.md" } });
     fireEvent.click(screen.getByRole("button", { name: /^Create$/i }));
@@ -285,6 +285,8 @@ describe("Brain Dump Workspace Shell", () => {
 
     const { unmount } = render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
 
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     fireEvent.click(await screen.findByRole("button", { name: /inbox\.md/i }));
     await waitFor(() => {
       expect(fakeWorkspace.readNote).toHaveBeenCalledWith("inbox.md");
@@ -364,6 +366,8 @@ describe("Brain Dump Workspace Shell", () => {
 
     render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
 
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     fireEvent.click(await screen.findByRole("button", { name: /inbox\.md/i }));
     await waitFor(() => {
       expect(screen.getByText(/transient read failure/i)).toBeInTheDocument();
@@ -460,6 +464,8 @@ describe("Brain Dump Workspace Shell", () => {
     render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
 
     // Wait for initial Mind state to finish loading before interacting with the sidebar.
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
@@ -549,6 +555,8 @@ describe("Brain Dump Workspace Shell", () => {
 
     render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
 
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
@@ -638,6 +646,8 @@ describe("Brain Dump Workspace Shell", () => {
     };
 
     render(<App gateway={mediaGateway} workspaceGateway={fakeWorkspace} />);
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     const inboxBtn = await screen.findByRole("button", { name: /inbox\.md/i });
     fireEvent.click(inboxBtn);
 
@@ -723,6 +733,8 @@ describe("Brain Dump Workspace Shell", () => {
     };
 
     render(<App gateway={pluginGateway} workspaceGateway={fakeWorkspace} pluginRegistry={registry} />);
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
 
     // Dynamic status bar registration updates App reactively via useSyncExternalStore.
@@ -782,6 +794,8 @@ describe("Brain Dump Workspace Shell", () => {
       />,
     );
 
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
 
     // Switch sidebar to Calendar — New Note and New Event must remain visible in the top bar
@@ -892,7 +906,7 @@ describe("Brain Dump Workspace Shell", () => {
     );
 
     // Wait for workspace to finish loading, then create/open the event tab via New Event
-    await screen.findByRole("button", { name: /events/i });
+    await screen.findByRole("button", { name: /New Event/i });
     fireEvent.click(screen.getByRole("button", { name: /New Event/i }));
     await waitFor(() => {
       expect(document.body.textContent).toContain("Ship fix");

@@ -3,6 +3,7 @@ import {
   AppWindow,
   Brain,
   Calendar,
+  CalendarPlus,
   Check,
   CheckSquare,
   ChevronDown,
@@ -13,6 +14,7 @@ import {
   Copy,
   Eraser,
   ExternalLink,
+  FilePlus,
   FileSpreadsheet,
   FileText,
   Folder,
@@ -71,6 +73,8 @@ export type AppIconName =
   | "error"
   | "trash"
   | "plus"
+  | "filePlus"
+  | "calendarPlus"
   | "fileImage"
   | "filePdf"
   | "fileDoc"
@@ -111,6 +115,8 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   error: XCircle,
   trash: Trash2,
   plus: Plus,
+  filePlus: FilePlus,
+  calendarPlus: CalendarPlus,
   fileImage: Image,
   filePdf: FileText,
   fileDoc: FileText,

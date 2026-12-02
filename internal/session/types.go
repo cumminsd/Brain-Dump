@@ -165,7 +165,7 @@ func DefaultMindWorkspace(nowRFC3339 string) MindWorkspace {
 		ToolPanel: LeftToolPanelState{
 			Expanded:    true,
 			DrawerWidth: DefaultDrawerWidth,
-			ActiveTool:  "explorer",
+			ActiveTool:  "calendar",
 		},
 	}
 }
@@ -309,7 +309,7 @@ func normalizeWorkspace(in MindWorkspace, nowRFC3339 string) MindWorkspace {
 	out.UpdatedAt = nowRFC3339
 	out.ToolPanel.DrawerWidth = ClampDrawerWidth(out.ToolPanel.DrawerWidth)
 	if strings.TrimSpace(out.ToolPanel.ActiveTool) == "" {
-		out.ToolPanel.ActiveTool = "explorer"
+		out.ToolPanel.ActiveTool = "calendar"
 	}
 	if out.Windows == nil {
 		out.Windows = make(map[string]WindowLayoutState)
