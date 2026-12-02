@@ -1,6 +1,6 @@
 import type { TodoPropertyRenderer } from "../plugins";
 
-export type TodoGroupBy = "category" | "due" | "source";
+export type TodoGroupBy = "category" | "priority" | "due" | "source";
 export type TodoStatusFilter = "open" | "completed" | "all";
 
 export interface TodoItem {

@@ -99,6 +99,7 @@ type GroupBy string
 
 const (
 	GroupByCategory GroupBy = "category"
+	GroupByPriority GroupBy = "priority"
 	GroupByDue      GroupBy = "due"
 	GroupBySource   GroupBy = "source"
 )

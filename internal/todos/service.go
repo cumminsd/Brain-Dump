@@ -313,6 +313,8 @@ func GroupTodos(items []Todo, by GroupBy) []TodoGroup {
 		switch by {
 		case GroupByCategory:
 			key = td.Category
+		case GroupByPriority:
+			key = td.Priority
 		case GroupByDue:
 			key = td.DueDate
 		case GroupBySource:

@@ -67,6 +67,7 @@ export interface LeftToolPanelProps {
   onOpenSyncSettings?: () => void;
   onNewNote?: () => void;
   onNewEvent?: () => void;
+  renderTodosPanel?: () => ReactNode;
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
   renderPluginsPanel?: () => ReactNode;
@@ -262,6 +263,7 @@ export function LeftToolPanel({
   onOpenSyncSettings,
   onNewNote,
   onNewEvent,
+  renderTodosPanel,
   renderRecorderPanel,
   renderAIPanel,
   renderPluginsPanel,
@@ -922,24 +924,7 @@ export function LeftToolPanel({
             </div>
           )}
 
-          {state.activeTool === "todos" && (
-            <div>
-              <button
-                type="button"
-                onClick={() => onOpenUri?.("todos://board", "Todo Board")}
-                style={{
-                  background: "#2c313c",
-                  color: "#61afef",
-                  border: "none",
-                  padding: "6px 10px",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                }}
-              >
-                Open Todo Board
-              </button>
-            </div>
-          )}
+          {state.activeTool === "todos" && (renderTodosPanel ? renderTodosPanel() : null)}
 
           {state.activeTool === "search" && (
             <div>

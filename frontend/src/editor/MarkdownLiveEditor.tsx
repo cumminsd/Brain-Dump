@@ -17,6 +17,7 @@ import {
   type ImportedAsset,
 } from "./clipboardHandler";
 import { emojiCompletionExtension } from "./emojiCompletion";
+import { createTodoPropertyCompletionSource } from "./todoPropertyCompletion";
 import { HighlightToolbar } from "./HighlightToolbar";
 import {
   highlightExtension,
@@ -58,6 +59,7 @@ export interface MarkdownLiveEditorProps {
   isEvent?: boolean;
   themeMode?: "dark" | "light";
   availableWikiTargets?: Array<string | { path: string; aliases?: string[] }>;
+  availableTodoCategories?: string[];
   codeBlockRegistry?: CodeBlockRegistry;
   slashCommands?: Array<{
     id: string;
@@ -376,8 +378,15 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               (context: CompletionContext): CompletionResult | null => {
                 const match = context.matchBefore(/\/[a-z0-9_-]*/i);
                 if (!match) return null;
-                const cmds = latest().slashCommands ?? [];
-                if (cmds.length === 0) return null;
+                const builtInCmds = [
+                  {
+                    id: "todo",
+                    label: "New Todo",
+                    description: "Insert a todo checkbox (- [ ])",
+                    insertText: "- [ ] ",
+                  },
+                ];
+                const cmds = [...builtInCmds, ...(latest().slashCommands ?? [])];
                 const query = match.text.slice(1).toLowerCase();
                 const options = cmds
                   .filter(
@@ -389,12 +398,17 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                     detail: c.description ?? c.label,
                     apply: (view: EditorView, _completion: unknown, from: number, to: number) => {
                       view.dispatch({ changes: { from, to, insert: c.insertText } });
-                      c.onExecute?.();
+                      if ("onExecute" in c && typeof c.onExecute === "function") {
+                        c.onExecute();
+                      }
                     },
                   }));
                 if (options.length === 0) return null;
                 return { from: match.from, options };
               },
+              createTodoPropertyCompletionSource({
+                getCategories: () => latest().availableTodoCategories ?? [],
+              }),
             ]),
             clipboardHandlerExtension({
               onImportClipboardAsset: initial.onImportClipboardAsset

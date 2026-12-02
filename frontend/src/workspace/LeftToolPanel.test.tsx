@@ -413,4 +413,51 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
     expect(onDeleteFile).toHaveBeenCalledWith("events/2026-12-15T09-30-00.md", "Morning Standup");
   });
+
+  it("switches to the todos pane and renders renderTodosPanel when clicking the Todos rail icon", () => {
+    const onChange = vi.fn();
+    const onOpenUri = vi.fn();
+    const { rerender } = render(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "calendar",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        onChange={onChange}
+        onOpenUri={onOpenUri}
+        renderTodosPanel={() => <div>Todo Board Sidebar</div>}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Todos$/i }));
+    expect(onOpenUri).not.toHaveBeenCalled();
+    expect(onChange).toHaveBeenCalledWith(
+      expect.objectContaining({ activeTool: "todos", expanded: true }),
+    );
+
+    rerender(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "todos",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        onChange={onChange}
+        onOpenUri={onOpenUri}
+        renderTodosPanel={() => <div>Todo Board Sidebar</div>}
+      />,
+    );
+    expect(screen.getByText("Todo Board Sidebar")).toBeInTheDocument();
+  });
 });

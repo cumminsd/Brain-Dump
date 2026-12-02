@@ -76,6 +76,7 @@ export interface WorkspaceLayoutProps {
   onOpenPreferences?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
+  renderTodosPanel?: () => ReactNode;
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
   renderPluginsPanel?: () => ReactNode;
@@ -160,6 +161,7 @@ export function WorkspaceLayout({
   onOpenPreferences,
   onOpenMigrationWizard,
   onOpenSyncSettings,
+  renderTodosPanel,
   renderRecorderPanel,
   renderAIPanel,
   renderPluginsPanel,
@@ -1002,6 +1004,7 @@ export function WorkspaceLayout({
             onOpenSyncSettings={onOpenSyncSettings}
             onNewNote={onCreateNote ? () => setCreatingNote((prev) => !prev) : undefined}
             onNewEvent={onOpenQuickCapture}
+            renderTodosPanel={renderTodosPanel}
             renderRecorderPanel={renderRecorderPanel}
             renderAIPanel={renderAIPanel}
             renderPluginsPanel={renderPluginsPanel}

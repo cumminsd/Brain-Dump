@@ -184,4 +184,62 @@ describe("TodoBoardView", () => {
     expect(screen.getByText("Effort:L")).toBeInTheDocument();
     expect(screen.getByText("owner: Darin")).toBeInTheDocument();
   });
+
+  it("supports grouping todos by priority in High -> Medium -> Low -> No Priority order", () => {
+    render(
+      <TodoBoardView
+        todos={[
+          {
+            id: "p-none",
+            text: "Unprioritized task",
+            completed: false,
+            sourcePath: "inbox.md",
+            sourceLabel: "inbox",
+            sourceType: "note",
+          },
+          {
+            id: "p-low",
+            text: "Low task",
+            completed: false,
+            priority: "Low",
+            sourcePath: "inbox.md",
+            sourceLabel: "inbox",
+            sourceType: "note",
+          },
+          {
+            id: "p-high",
+            text: "High task",
+            completed: false,
+            priority: "High",
+            sourcePath: "inbox.md",
+            sourceLabel: "inbox",
+            sourceType: "note",
+          },
+          {
+            id: "p-med",
+            text: "Medium task",
+            completed: false,
+            priority: "Medium",
+            sourcePath: "inbox.md",
+            sourceLabel: "inbox",
+            sourceType: "note",
+          },
+        ]}
+        onToggleTodo={vi.fn()}
+        onOpenSource={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Group todos by/i), {
+      target: { value: "priority" },
+    });
+
+    const groups = screen.getAllByTestId(/^todo-group-/);
+    expect(groups.map((g) => g.getAttribute("data-testid"))).toEqual([
+      "todo-group-High",
+      "todo-group-Medium",
+      "todo-group-Low",
+      "todo-group-No Priority",
+    ]);
+  });
 });

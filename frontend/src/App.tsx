@@ -838,6 +838,14 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     [workspace?.files],
   );
 
+  const availableTodoCategories = useMemo(
+    () =>
+      Array.from(
+        new Set(todos.map((t) => t.category?.trim()).filter((c): c is string => Boolean(c))),
+      ).sort((a, b) => a.localeCompare(b)),
+    [todos],
+  );
+
   const renderInlineEmbed = useCallback(
     (embed: { kind: string; target: string; title?: string }) => {
       const box = document.createElement("div");
@@ -968,6 +976,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
               isEvent={true}
               themeMode={preferences.themeMode}
               availableWikiTargets={availableWikiTargets}
+              availableTodoCategories={availableTodoCategories}
             codeBlockRegistry={codeBlockRegistry}
             slashCommands={pluginSlashCommands}
               renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
@@ -983,6 +992,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           showLineNumbers={showLineNumbers}
           themeMode={preferences.themeMode}
           availableWikiTargets={availableWikiTargets}
+          availableTodoCategories={availableTodoCategories}
           renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
           onChange={(next) => handleNoteChange(tab.uri, next)}
           onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
@@ -990,6 +1000,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       );
     },
     [
+      availableTodoCategories,
       availableWikiTargets,
       codeBlockRegistry,
       dailyNotesByDate,
@@ -1165,6 +1176,13 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
               }
             : undefined
         }
+        renderTodosPanel={() => (
+          <TodoBoardView
+            todos={todos.map(mapBackendTodoToItem)}
+            onToggleTodo={handleToggleTodo}
+            onOpenSource={(sourcePath) => queueOpenUri(sourcePath, formatTabTitle(sourcePath))}
+          />
+        )}
         renderRecorderPanel={
           workspaceGateway?.startRecording && workspaceGateway?.stopRecording
             ? () => (

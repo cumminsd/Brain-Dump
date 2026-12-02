@@ -14,6 +14,10 @@ function getGroupKeyAndLabel(todo: TodoItem, groupBy: TodoGroupBy): { key: strin
       const cat = todo.category?.trim() || "Uncategorized";
       return { key: cat, label: cat };
     }
+    case "priority": {
+      const pri = todo.priority?.trim() || "No Priority";
+      return { key: pri, label: pri };
+    }
     case "due": {
       const due = todo.due?.trim() || "No Due Date";
       return { key: due, label: due };
@@ -73,7 +77,28 @@ export function TodoBoardView({
       }
     }
 
-    return Array.from(map.values()).sort((a, b) => a.label.localeCompare(b.label));
+    const priorityRank = (label: string): number => {
+      switch (label.toLowerCase()) {
+        case "high":
+          return 0;
+        case "medium":
+          return 1;
+        case "low":
+          return 2;
+        case "no priority":
+          return 4;
+        default:
+          return 3;
+      }
+    };
+
+    return Array.from(map.values()).sort((a, b) => {
+      if (groupBy === "priority") {
+        const diff = priorityRank(a.label) - priorityRank(b.label);
+        if (diff !== 0) return diff;
+      }
+      return a.label.localeCompare(b.label);
+    });
   }, [todos, filter, search, groupBy, isCompleted]);
 
   return (
@@ -96,6 +121,7 @@ export function TodoBoardView({
             onChange={(e) => setGroupBy(e.target.value as TodoGroupBy)}
           >
             <option value="category">Group by: category</option>
+            <option value="priority">Group by: priority</option>
             <option value="due">Group by: due</option>
             <option value="source">Group by: source</option>
           </select>

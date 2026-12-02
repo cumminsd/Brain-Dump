@@ -373,9 +373,8 @@ describe("Brain Dump Workspace Shell", () => {
       expect(screen.getByText(/transient read failure/i)).toBeInTheDocument();
     });
 
-    // Switch to Todos tab, open Todo Board, toggle a todo, then switch back to Explorer -> inbox.md to trigger retry
+    // Switch to Todos left pane via Activity Rail, toggle a todo, then switch back to Explorer -> inbox.md to trigger retry
     fireEvent.click(screen.getByRole("button", { name: /^Todos$/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /Open Todo Board/i }));
     const checkbox = await screen.findByRole("checkbox");
     fireEvent.click(checkbox);
     await waitFor(() => {
@@ -912,10 +911,12 @@ describe("Brain Dump Workspace Shell", () => {
       expect(document.body.textContent).toContain("Ship fix");
     });
 
-    // Open Todo Board and check off the todo
-    fireEvent.click(screen.getByRole("button", { name: /^Todos$/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /Open Todo Board/i }));
-    const checkbox = await screen.findByRole("checkbox");
+    // Open Todo Board in left pane via Activity Rail and check off the todo (no main tab opened)
+    fireEvent.click(screen.getByTitle("Todos"));
+    expect(screen.queryByTestId("workspace-tab-todos://board")).not.toBeInTheDocument();
+    const drawer = screen.getByTestId("left-tool-drawer");
+    const checkbox = drawer.querySelector('input[type="checkbox"]')!;
+    expect(checkbox).not.toBeNull();
     fireEvent.click(checkbox);
 
     await waitFor(() => {

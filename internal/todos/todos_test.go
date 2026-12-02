@@ -375,6 +375,10 @@ func TestQueryTodosAndGrouping(t *testing.T) {
 	if len(bySrc) != 2 {
 		t.Fatalf("len(bySrc) = %d, want 2: %+v", len(bySrc), bySrc)
 	}
+	byPri := todos.GroupTodos(all, todos.GroupByPriority)
+	if len(byPri) != 1 {
+		t.Fatalf("len(byPri) = %d, want 1: %+v", len(byPri), byPri)
+	}
 }
 
 func TestService_UpdateTodoProperties_ErrorPathsAndProtectedDirs(t *testing.T) {
