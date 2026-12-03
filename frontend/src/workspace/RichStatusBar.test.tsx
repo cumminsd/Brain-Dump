@@ -22,6 +22,7 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
         assetTrashSummary="Assets: Clean (2 in 7d trash)"
         formatStatus={{ ok: true, message: "Format OK" }}
         undockedWindowCount={1}
+        appVersion="0.1.1-dev"
         signedUpdateReady={{ version: "0.2.0", verified: true }}
         onOpenConflictModal={onOpenConflictModal}
         onApplySignedUpdate={onApplySignedUpdate}
@@ -34,6 +35,7 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     expect(screen.getByText(/4 Open Todos/i)).toBeInTheDocument();
     expect(screen.getByText(/Assets: Clean \(2 in 7d trash\)/i)).toBeInTheDocument();
     expect(screen.getByText(/Format OK/i)).toBeInTheDocument();
+    expect(screen.getByTestId("status-app-version")).toHaveTextContent("v0.1.1-dev");
 
     fireEvent.click(screen.getByRole("button", { name: /1 Sync Conflict/i }));
     expect(onOpenConflictModal).toHaveBeenCalledTimes(1);

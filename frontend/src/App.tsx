@@ -1603,6 +1603,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         statusBar={{
           saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,
           walActive: true,
+          appVersion: health?.version,
           pluginItems: pluginStatusItems,
           recordingTimer: recorderStatus.recording
             ? formatDuration(recorderStatus.elapsedSeconds)

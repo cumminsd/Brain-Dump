@@ -23,6 +23,7 @@ export interface RichStatusBarProps {
   assetTrashSummary: string;
   formatStatus: { ok: boolean; message: string };
   undockedWindowCount?: number;
+  appVersion?: string;
   signedUpdateReady?: SignedUpdateBadge | null;
   onOpenConflictModal?: () => void;
   onTriggerSync?: () => void;
@@ -41,6 +42,7 @@ export function RichStatusBar({
   assetTrashSummary,
   formatStatus,
   undockedWindowCount = 0,
+  appVersion,
   signedUpdateReady,
   onOpenConflictModal,
   onTriggerSync,
@@ -239,6 +241,12 @@ export function RichStatusBar({
             {item.label}
           </button>
         ))}
+
+        {appVersion ? (
+          <span data-testid="status-app-version" style={{ opacity: 0.85 }}>
+            {appVersion.startsWith("v") ? appVersion : `v${appVersion}`}
+          </span>
+        ) : null}
       </div>
     </footer>
   );
