@@ -241,7 +241,7 @@ export function ReadAssetBase64(relPath: string): $CancellablePromise<string> {
 }
 
 /**
- * ReadNote loads a note or event file from the active Mind.
+ * ReadNote loads a note or event file from the active Mind, reconciling any stale ## Events footer on Notes.
  */
 export function ReadNote(relPath: string): $CancellablePromise<$models.NoteDocument> {
     return $Call.ByID(3910555968, relPath);

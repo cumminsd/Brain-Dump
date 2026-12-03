@@ -831,6 +831,10 @@ func (idx *Indexer) ListEventsForNote(ctx context.Context, notePath string) ([]E
 	if err != nil {
 		return nil, err
 	}
+	base := path.Base(norm)
+	if base == norm {
+		base = ""
+	}
 
 	const q = `
 SELECT
@@ -847,11 +851,12 @@ FROM events e
 JOIN files f ON f.path = e.path
 WHERE EXISTS (
 	SELECT 1 FROM links l
-	WHERE l.source_path = e.path AND l.target_path = ?
+	WHERE l.source_path = e.path
+	  AND (l.target_path = ? OR (? <> '' AND l.target_path = ?))
 )
 ORDER BY e.occurred_at_iso DESC, e.path DESC`
 
-	rows, err := idx.store.db.QueryContext(ctx, q, norm)
+	rows, err := idx.store.db.QueryContext(ctx, q, norm, base, base)
 	if err != nil {
 		return nil, err
 	}

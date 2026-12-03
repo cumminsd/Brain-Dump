@@ -85,37 +85,6 @@ CREATE TABLE IF NOT EXISTS file_tags (
 );
 CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag);
 
-CREATE TABLE IF NOT EXISTS trash_items (
-	trash_path TEXT PRIMARY KEY,
-	original_path TEXT NOT NULL,
-	item_kind TEXT NOT NULL CHECK (item_kind IN ('note', 'event', 'asset')),
-	sha256 TEXT NOT NULL,
-	trashed_at_unix INTEGER NOT NULL,
-	purge_after_unix INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_trash_items_original ON trash_items(original_path);
-CREATE INDEX IF NOT EXISTS idx_trash_items_purge_after ON trash_items(purge_after_unix);
-
-CREATE TABLE IF NOT EXISTS file_history (
-	snapshot_id TEXT PRIMARY KEY,
-	path TEXT NOT NULL,
-	sha256 TEXT NOT NULL,
-	blob_path TEXT NOT NULL,
-	created_at_unix INTEGER NOT NULL,
-	purge_after_unix INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_file_history_path ON file_history(path);
-CREATE INDEX IF NOT EXISTS idx_file_history_purge_after ON file_history(purge_after_unix);
-
-CREATE TABLE IF NOT EXISTS sync_ledger (
-	path TEXT PRIMARY KEY,
-	last_synced_sha256 TEXT NOT NULL DEFAULT '',
-	remote_etag TEXT NOT NULL DEFAULT '',
-	synced_at_unix INTEGER NOT NULL DEFAULT 0,
-	state TEXT NOT NULL CHECK (state IN ('clean', 'dirty', 'conflict', 'pending_delete'))
-);
-CREATE INDEX IF NOT EXISTS idx_sync_ledger_state ON sync_ledger(state);
-
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
 	path,
 	title,

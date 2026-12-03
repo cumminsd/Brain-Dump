@@ -18,6 +18,7 @@ import (
 	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/assets"
 	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/plugins"
@@ -100,6 +101,8 @@ type WorkspaceService struct {
 	webFetcher          weblinks.PageFetcher
 	transcriberServices map[string]*transcriber.Service
 	pluginServices      map[string]*plugins.Service
+	indexerMu           stdsync.Mutex
+	indexers            map[string]*index.Indexer
 	transcriberFactory  TranscriberFactory
 	aiProviderFactory   AIProviderFactory
 	prunerMu            stdsync.Mutex
@@ -206,6 +209,7 @@ func NewWorkspaceServiceWithMedia(
 		webFetcher:          media.WebFetcher,
 		transcriberServices: make(map[string]*transcriber.Service),
 		pluginServices:      make(map[string]*plugins.Service),
+		indexers:            make(map[string]*index.Indexer),
 		transcriberFactory:  media.TranscriberFactory,
 		aiProviderFactory:   media.AIProviderFactory,
 	}, nil
@@ -354,6 +358,7 @@ func (s *WorkspaceService) DeleteMind(ctx context.Context, mindID string) (Works
 	if err := s.mindSvc.DeleteMindByID(ctx, trimmedID); err != nil {
 		return WorkspaceState{}, err
 	}
+	s.closeIndexer(trimmedID)
 	if targetRoot != "" {
 		if rmErr := os.RemoveAll(targetRoot); rmErr != nil {
 			s.logger.Warn("failed removing deleted mind directory", "mindId", trimmedID, "rootDir", targetRoot, "err", rmErr)
@@ -432,7 +437,7 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 	return out, nil
 }
 
-// ReadNote loads a note or event file from the active Mind.
+// ReadNote loads a note or event file from the active Mind, reconciling any stale ## Events footer on Notes.
 func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDocument, error) {
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
@@ -442,6 +447,37 @@ func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDo
 	if err != nil {
 		return NoteDocument{}, err
 	}
+	isEvent := strings.HasPrefix(clean, "events/")
+	if !isEvent {
+		if idx, idxErr := s.ensureIndexer(ctx, active); idxErr == nil {
+			_, _ = idx.IndexAll(ctx)
+			if evRecs, listErr := idx.ListEventsForNote(ctx, clean); listErr == nil {
+				linkedRefs := make([]events.LinkedEventRef, 0, len(evRecs))
+				for _, rec := range evRecs {
+					occurredAt, parseErr := time.Parse(time.RFC3339, rec.OccurredAtISO)
+					if parseErr != nil {
+						occurredAt, _ = time.ParseInLocation("2006-01-02T15:04:05", rec.OccurredAtISO, time.Local)
+					}
+					linkedRefs = append(linkedRefs, events.LinkedEventRef{
+						RelPath:    rec.Path,
+						OccurredAt: occurredAt,
+						Title:      rec.Title,
+					})
+				}
+				if verified, vErr := s.eventSvc.VerifyOnOpen(ctx, active.FS, clean, linkedRefs); vErr == nil {
+					if verified.Repaired {
+						_, _ = idx.IndexFile(ctx, clean)
+					}
+					return NoteDocument{
+						RelPath: clean,
+						Title:   strings.TrimSuffix(path.Base(clean), ".md"),
+						Content: verified.Content,
+						IsEvent: false,
+					}, nil
+				}
+			}
+		}
+	}
 	raw, err := active.FS.ReadFile(ctx, clean)
 	if err != nil {
 		return NoteDocument{}, err
@@ -450,8 +486,71 @@ func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDo
 		RelPath: clean,
 		Title:   strings.TrimSuffix(path.Base(clean), ".md"),
 		Content: string(raw),
-		IsEvent: strings.HasPrefix(clean, "events/"),
+		IsEvent: isEvent,
 	}, nil
+}
+
+func (s *WorkspaceService) ensureIndexer(ctx context.Context, active *mind.Mind) (*index.Indexer, error) {
+	if active == nil {
+		return nil, errors.New("active mind is required")
+	}
+	mindID := active.Manifest.MindID
+	s.indexerMu.Lock()
+	if s.indexers == nil {
+		s.indexers = make(map[string]*index.Indexer)
+	}
+	if existing, ok := s.indexers[mindID]; ok {
+		s.indexerMu.Unlock()
+		return existing, nil
+	}
+	s.indexerMu.Unlock()
+
+	dbPath := ":memory:"
+	if active.RootDir != "" {
+		if st, err := os.Stat(active.RootDir); err == nil && st.IsDir() {
+			dbPath = filepath.Join(active.RootDir, ".braindump", "index.sqlite")
+		}
+	}
+	store, err := index.OpenStore(ctx, dbPath)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := index.NewIndexer(index.IndexerDeps{
+		Store:    store,
+		MindFS:   active.FS,
+		Clock:    s.clock,
+		EventBus: s.bus,
+	})
+	if err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		_ = store.Close()
+		return nil, err
+	}
+
+	s.indexerMu.Lock()
+	if existing, ok := s.indexers[mindID]; ok {
+		s.indexerMu.Unlock()
+		_ = store.Close()
+		return existing, nil
+	}
+	s.indexers[mindID] = idx
+	s.indexerMu.Unlock()
+	return idx, nil
+}
+
+func (s *WorkspaceService) closeIndexer(mindID string) {
+	s.indexerMu.Lock()
+	idx, ok := s.indexers[mindID]
+	if ok {
+		delete(s.indexers, mindID)
+	}
+	s.indexerMu.Unlock()
+	if ok && idx != nil && idx.Store() != nil {
+		_ = idx.Store().Close()
+	}
 }
 
 // ImportedAssetDTO describes a saved attachment routed into assets/<category>/.
@@ -887,6 +986,21 @@ func (s *WorkspaceService) SearchNotes(ctx context.Context, query string) ([]Sea
 	q := strings.ToLower(strings.TrimSpace(query))
 	if q == "" {
 		return nil, nil
+	}
+	if idx, idxErr := s.ensureIndexer(ctx, active); idxErr == nil {
+		_, _ = idx.IndexAll(ctx)
+		if ftsHits, ftsErr := idx.SearchFTS(ctx, query, 50); ftsErr == nil && len(ftsHits) > 0 {
+			out := make([]SearchHit, 0, len(ftsHits))
+			for _, h := range ftsHits {
+				out = append(out, SearchHit{
+					Path:       h.Path,
+					Title:      h.Title,
+					LineNumber: 1,
+					Snippet:    h.Snippet,
+				})
+			}
+			return out, nil
+		}
 	}
 	entries, err := active.FS.ListFiles(ctx)
 	if err != nil {

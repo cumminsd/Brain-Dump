@@ -174,7 +174,7 @@ func TestSQLiteIndexer_SchemaQueriesAndWatcher(t *testing.T) {
 	}
 	defer store.Close()
 
-	// Verify all required tables from Section 7 exist.
+	// Verify only derived/rebuildable tables exist (no source-of-truth ledger/trash/history tables).
 	requiredTables := []string{
 		"files",
 		"events",
@@ -182,15 +182,18 @@ func TestSQLiteIndexer_SchemaQueriesAndWatcher(t *testing.T) {
 		"external_links",
 		"todos",
 		"file_tags",
-		"trash_items",
-		"file_history",
-		"sync_ledger",
 		"files_fts",
 	}
 	for _, tbl := range requiredTables {
 		var name string
 		if err := store.DB().QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE name = ?`, tbl).Scan(&name); err != nil {
 			t.Errorf("required SQLite table %q missing: %v", tbl, err)
+		}
+	}
+	for _, removedTbl := range []string{"trash_items", "file_history", "sync_ledger"} {
+		var name string
+		if err := store.DB().QueryRowContext(ctx, `SELECT name FROM sqlite_master WHERE name = ?`, removedTbl).Scan(&name); err == nil {
+			t.Errorf("unused table %q should not exist in index.sqlite", removedTbl)
 		}
 	}
 

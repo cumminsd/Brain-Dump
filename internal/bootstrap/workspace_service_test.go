@@ -599,6 +599,60 @@ func TestWorkspaceService_RenameAndDeleteMind(t *testing.T) {
 	}
 }
 
+func TestWorkspaceService_ReadNoteRepairsStaleEventFooterAndRebuildsIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+
+	if _, err := ws.CreateMind(ctx, "FooterRepairMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "Projects/Alpha.md"); err != nil {
+		t.Fatal(err)
+	}
+	ev1, err := ws.CreateEvent(ctx, "First Meeting", "2026-11-29T10:00:00Z", []string{"Projects/Alpha"}, "Body 1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ev2, err := ws.CreateEvent(ctx, "Second Meeting", "2026-11-29T11:00:00Z", []string{"Projects/Alpha"}, "Body 2")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate deleting ev1 directly on disk outside Brain Dump.
+	active := container.MindService.ActiveMind()
+	if active == nil {
+		t.Fatal("expected active mind")
+	}
+	if err := active.FS.Remove(ctx, ev1.RelPath, ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+
+	// Opening Projects/Alpha.md must automatically reconcile/prune the deleted event from its ## Events footer.
+	doc, err := ws.ReadNote(ctx, "Projects/Alpha.md")
+	if err != nil {
+		t.Fatalf("ReadNote failed: %v", err)
+	}
+	ev1Stem := strings.TrimSuffix(ev1.RelPath, ".md")
+	ev2Stem := strings.TrimSuffix(ev2.RelPath, ".md")
+	if strings.Contains(doc.Content, ev1Stem) {
+		t.Fatalf("expected stale deleted event %q removed from footer, got:\n%s", ev1Stem, doc.Content)
+	}
+	if !strings.Contains(doc.Content, ev2Stem) {
+		t.Fatalf("expected surviving event %q kept in footer, got:\n%s", ev2Stem, doc.Content)
+	}
+
+	// SearchNotes must still work accurately via the rebuildable index.
+	hits, err := ws.SearchNotes(ctx, "Second Meeting")
+	if err != nil {
+		t.Fatalf("SearchNotes failed: %v", err)
+	}
+	if len(hits) == 0 {
+		t.Fatalf("expected SearchNotes to find Second Meeting")
+	}
+}
+
 func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

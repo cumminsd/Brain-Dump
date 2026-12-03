@@ -99,6 +99,17 @@ func (s *WorkspaceService) Close(ctx context.Context) error {
 	s.pluginServices = nil
 	s.pluginMu.Unlock()
 
+	s.indexerMu.Lock()
+	for mindID, idx := range s.indexers {
+		if idx != nil && idx.Store() != nil {
+			if err := idx.Store().Close(); err != nil {
+				errs = append(errs, fmt.Errorf("close index store %s: %w", mindID, err))
+			}
+		}
+	}
+	s.indexers = nil
+	s.indexerMu.Unlock()
+
 	return errors.Join(errs...)
 }
 
