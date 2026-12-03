@@ -243,6 +243,11 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 
 		deps := makeDeps(nil)
 		var appliedPath string
+		restarted := make(chan bool, 1)
+		deps.RestartApp = func() error {
+			restarted <- true
+			return nil
+		}
 		deps.Updater = &bootstrap.UpdaterDeps{
 			ManifestClient: fakeManifestClient{signed: signed},
 			Downloader:     fakeArtifactDownloader{data: binaryBytes},
@@ -282,6 +287,11 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 		after := container.SystemService.GetUpdateStatus()
 		if after.State != updater.StateUpToDate || after.CurrentVersion != "v0.2.0" {
 			t.Fatalf("unexpected GetUpdateStatus after apply: %+v", after)
+		}
+		select {
+		case <-restarted:
+		case <-time.After(2 * time.Second):
+			t.Fatal("expected RestartApp to be invoked after ApplySignedUpdate")
 		}
 	})
 

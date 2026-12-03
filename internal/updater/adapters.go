@@ -91,19 +91,30 @@ func (d *HTTPArtifactDownloader) DownloadArtifact(ctx context.Context, artifactU
 // AtomicFileBinaryApplier atomically replaces a target executable file via same-directory temp + fsync + rename.
 type AtomicFileBinaryApplier struct {
 	targetExecutablePath string
+	renameFn             func(oldPath, newPath string) error
 }
 
 // NewAtomicFileBinaryApplier constructs an atomic binary applier targeting targetExecutablePath.
 func NewAtomicFileBinaryApplier(targetExecutablePath string) (*AtomicFileBinaryApplier, error) {
+	return NewAtomicFileBinaryApplierWithRename(targetExecutablePath, os.Rename)
+}
+
+// NewAtomicFileBinaryApplierWithRename constructs an atomic binary applier with an injectable rename function.
+func NewAtomicFileBinaryApplierWithRename(targetExecutablePath string, renameFn func(oldPath, newPath string) error) (*AtomicFileBinaryApplier, error) {
 	trimmed := strings.TrimSpace(targetExecutablePath)
 	if trimmed == "" {
 		return nil, fmt.Errorf("%w: targetExecutablePath is required", ErrInvalidConfig)
+	}
+	if renameFn == nil {
+		renameFn = os.Rename
 	}
 	absPath, err := filepath.Abs(trimmed)
 	if err != nil {
 		return nil, fmt.Errorf("resolve targetExecutablePath: %w", err)
 	}
-	return &AtomicFileBinaryApplier{targetExecutablePath: absPath}, nil
+	// Best-effort cleanup of any previous Windows .old backup from an earlier update.
+	_ = os.Remove(absPath + ".old")
+	return &AtomicFileBinaryApplier{targetExecutablePath: absPath, renameFn: renameFn}, nil
 }
 
 // ApplyStagedBinary writes stagedPath into a sibling temporary file, fsyncs, and atomically renames over the target executable.
@@ -144,7 +155,22 @@ func (a *AtomicFileBinaryApplier) ApplyStagedBinary(_ context.Context, stagedPat
 		cleanup()
 		return err
 	}
-	if err := os.Rename(tmpPath, a.targetExecutablePath); err != nil {
+	if err := a.renameFn(tmpPath, a.targetExecutablePath); err != nil {
+		// On Windows, renaming over a running .exe fails with Access is denied,
+		// whereas renaming the running .exe aside to .old succeeds.
+		oldPath := a.targetExecutablePath + ".old"
+		_ = os.Remove(oldPath)
+		if _, statErr := os.Stat(a.targetExecutablePath); statErr == nil {
+			if mvErr := a.renameFn(a.targetExecutablePath, oldPath); mvErr == nil {
+				if retryErr := a.renameFn(tmpPath, a.targetExecutablePath); retryErr == nil {
+					return nil
+				} else {
+					_ = a.renameFn(oldPath, a.targetExecutablePath)
+					cleanup()
+					return retryErr
+				}
+			}
+		}
 		cleanup()
 		return err
 	}

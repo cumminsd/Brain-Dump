@@ -400,3 +400,46 @@ func newTestUpdater(t *testing.T, currentVer string, pub ed25519.PublicKey, sign
 	}
 	return svc
 }
+
+func TestAtomicFileBinaryApplier_RenameAsideOnLockedTarget(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "braindump-windows-amd64.exe")
+	staged := filepath.Join(dir, "staged.exe")
+	if err := os.WriteFile(target, []byte("OLD-BINARY"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("NEW-BINARY"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate Windows: renaming over an existing running .exe fails with Access is denied,
+	// whereas renaming the running .exe aside to .old succeeds and then renaming tmp -> target succeeds.
+	simulatedWindowsRename := func(oldPath, newPath string) error {
+		if newPath == target {
+			if _, statErr := os.Stat(target); statErr == nil {
+				return errors.New("Access is denied")
+			}
+		}
+		return os.Rename(oldPath, newPath)
+	}
+
+	applier, err := updater.NewAtomicFileBinaryApplierWithRename(target, simulatedWindowsRename)
+	if err != nil {
+		t.Fatalf("NewAtomicFileBinaryApplierWithRename: %v", err)
+	}
+	if err := applier.ApplyStagedBinary(context.Background(), staged); err != nil {
+		t.Fatalf("ApplyStagedBinary failed: %v", err)
+	}
+
+	got, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatalf("read updated target: %v", err)
+	}
+	if string(got) != "NEW-BINARY" {
+		t.Fatalf("expected NEW-BINARY at %s, got %q", target, string(got))
+	}
+	if _, err := os.Stat(target + ".old"); err != nil {
+		t.Fatalf("expected old binary moved aside to %s.old: %v", target, err)
+	}
+}

@@ -61,6 +61,7 @@ type Dependencies struct {
 	WebPageFetcher     weblinks.PageFetcher
 	Updater            *UpdaterDeps
 	Dialog             DialogDriver
+	RestartApp         func() error
 	Logger             *slog.Logger
 }
 
@@ -109,11 +110,13 @@ type HealthReport struct {
 
 // SystemService exposes application lifecycle and health endpoints to Wails v3 bindings.
 type SystemService struct {
-	clock    ports.Clock
-	registry mind.RegistryStore
-	sessions session.GlobalSessionStore
-	updater  *updater.Service
-	dialog   DialogDriver
+	clock      ports.Clock
+	registry   mind.RegistryStore
+	sessions   session.GlobalSessionStore
+	updater    *updater.Service
+	dialog     DialogDriver
+	restartApp func() error
+	logger     *slog.Logger
 }
 
 func NewSystemService(clock ports.Clock, registry mind.RegistryStore, sessions session.GlobalSessionStore) *SystemService {
@@ -146,12 +149,23 @@ func (s *SystemService) CheckForUpdates(ctx context.Context) (updater.StatusEven
 	return s.updater.CurrentStatus(), nil
 }
 
-// ApplySignedUpdate re-verifies and atomically applies the staged update binary.
+// ApplySignedUpdate re-verifies and atomically applies the staged update binary, then restarts the app if configured.
 func (s *SystemService) ApplySignedUpdate(ctx context.Context) error {
 	if s.updater == nil {
 		return updater.ErrUpdateNotReady
 	}
-	return s.updater.ApplyUpdate(ctx)
+	if err := s.updater.ApplyUpdate(ctx); err != nil {
+		return err
+	}
+	if s.restartApp != nil {
+		go func() {
+			time.Sleep(150 * time.Millisecond)
+			if err := s.restartApp(); err != nil && s.logger != nil {
+				s.logger.Error("failed restarting application after update", "error", err)
+			}
+		}()
+	}
+	return nil
 }
 
 // SelectDirectory opens a native directory selection dialog and returns the chosen path (empty if cancelled).
@@ -356,6 +370,8 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 	sysSvc := NewSystemService(deps.Clock, deps.MindRegistry, deps.GlobalSessionStore)
 	sysSvc.updater = updaterSvc
 	sysSvc.dialog = deps.Dialog
+	sysSvc.restartApp = deps.RestartApp
+	sysSvc.logger = logger
 
 	return &Container{
 		Config:            cfg,

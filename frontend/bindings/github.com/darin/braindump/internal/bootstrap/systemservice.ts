@@ -19,7 +19,7 @@ import * as updater$0 from "../updater/models.js";
 import * as $models from "./models.js";
 
 /**
- * ApplySignedUpdate re-verifies and atomically applies the staged update binary.
+ * ApplySignedUpdate re-verifies and atomically applies the staged update binary, then restarts the app if configured.
  */
 export function ApplySignedUpdate(): $CancellablePromise<void> {
     return $Call.ByID(2409680677);

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
@@ -411,6 +412,7 @@ func main() {
 		os.Exit(1)
 	}
 
+	var app *application.App
 	container, err := bootstrap.BuildContainer(ctx, cfg, bootstrap.Dependencies{
 		Clock:              system.NewRealClock(),
 		SecretStore:        secretStore,
@@ -424,14 +426,29 @@ func main() {
 		WebPageFetcher:     webPageFetcher,
 		Updater:            buildUpdaterDeps(cfg, logger),
 		Dialog:             dialogDriver,
-		Logger:             logger,
+		RestartApp: func() error {
+			exePath, exeErr := os.Executable()
+			if exeErr != nil {
+				return exeErr
+			}
+			cmd := exec.Command(exePath, os.Args[1:]...)
+			cmd.Stdout = os.Stdout
+			cmd.Stderr = os.Stderr
+			if startErr := cmd.Start(); startErr != nil {
+				return startErr
+			}
+			if app != nil {
+				app.Quit()
+			}
+			return nil
+		},
+		Logger: logger,
 	})
 	if err != nil {
 		logger.Error("composition root wiring failed", "error", err)
 		os.Exit(1)
 	}
 
-	var app *application.App
 	app = application.New(application.Options{
 		Name:        "Brain Dump",
 		Description: "Local-first Markdown knowledge, event, and task workspace",
