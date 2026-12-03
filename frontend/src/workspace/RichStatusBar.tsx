@@ -77,14 +77,14 @@ export function RichStatusBar({
       <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
         <span
           data-testid="status-mind-name"
-          style={{ color: "#e5c07b", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}
+          style={{ color: "var(--bd-pill-text, #e5c07b)", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}
         >
           <ThemeIcon name="brain" size={12} /> {mindName}
         </span>
 
         <span
           style={{
-            color: saveState === "saved" ? "#98c379" : "#e5c07b",
+            color: saveState === "saved" ? "var(--bd-success-text, #98c379)" : "var(--bd-pill-text, #e5c07b)",
             display: "inline-flex",
             alignItems: "center",
             gap: "4px",
@@ -98,9 +98,9 @@ export function RichStatusBar({
             type="button"
             onClick={onOpenConflictModal}
             style={{
-              background: "#3e2723",
-              color: "#e5c07b",
-              border: "1px solid #e5c07b",
+              background: "var(--bd-pill-bg, #3e2723)",
+              color: "var(--bd-pill-text, #e5c07b)",
+              border: "1px solid var(--bd-pill-text, #e5c07b)",
               borderRadius: "3px",
               padding: "1px 6px",
               fontSize: "inherit",
@@ -119,9 +119,9 @@ export function RichStatusBar({
             data-sync-alert="true"
             title={syncStatus.errorMessage || syncStatus.label}
             style={{
-              background: syncStatus.state === "error" ? "#3b1d20" : "#3a2f1a",
-              color: syncStatus.state === "error" ? "#e06c75" : "#e5c07b",
-              border: `1px solid ${syncStatus.state === "error" ? "#e06c75" : "#e5c07b"}`,
+              background: syncStatus.state === "error" ? "var(--bd-danger-bg, #3b1d20)" : "var(--bd-pill-bg, #3a2f1a)",
+              color: syncStatus.state === "error" ? "var(--bd-danger-text, #e06c75)" : "var(--bd-pill-text, #e5c07b)",
+              border: `1px solid ${syncStatus.state === "error" ? "var(--bd-danger-border, #e06c75)" : "var(--bd-pill-text, #e5c07b)"}`,
               borderRadius: "3px",
               padding: "1px 6px",
               fontWeight: 600,

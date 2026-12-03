@@ -806,12 +806,12 @@ export function LeftToolPanel({
                           : cell.inMonth
                             ? "var(--bd-text, #d7dae0)"
                             : "var(--bd-text-muted, #7f848e)",
-                        opacity: cell.inMonth ? 1 : 0.45,
+                        opacity: cell.inMonth ? 1 : 0.55,
                         border: isToday
                           ? "1px solid var(--bd-link-color, #61afef)"
                           : "1px solid transparent",
-                        fontWeight: isSelected || isToday ? 600 : 400,
-                        fontSize: "0.88em",
+                        fontWeight: isSelected || isToday ? 700 : 600,
+                        fontSize: "1em",
                       }}
                     >
                       <span>{cell.day}</span>
@@ -941,9 +941,9 @@ export function LeftToolPanel({
                   style={{
                     flex: 1,
                     minWidth: 0,
-                    background: "#181a1f",
-                    color: "#dcdfe4",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-app, #181a1f)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     borderRadius: "4px",
                     padding: "4px 6px",
                     fontSize: "12px",
@@ -952,9 +952,9 @@ export function LeftToolPanel({
                 <button
                   type="submit"
                   style={{
-                    background: "#2c313c",
-                    color: "#dcdfe4",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     borderRadius: "4px",
                     padding: "4px 8px",
                     cursor: "pointer",
@@ -975,13 +975,13 @@ export function LeftToolPanel({
                         textAlign: "left",
                         background: "transparent",
                         border: "none",
-                        color: "#dcdfe4",
+                        color: "var(--bd-text, #dcdfe4)",
                         padding: "4px 6px",
                         cursor: "pointer",
                       }}
                     >
                       <div style={{ fontWeight: 600 }}>{hit.path}</div>
-                      <div style={{ fontSize: "11px", color: "#7f848e" }}>{hit.snippet}</div>
+                      <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)" }}>{hit.snippet}</div>
                     </button>
                   </li>
                 ))}
@@ -990,15 +990,15 @@ export function LeftToolPanel({
           )}
 
           {state.activeTool === "settings" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px", color: "#dcdfe4" }}>
+            <div style={{ display: "flex", flexDirection: "column", gap: "10px", color: "var(--bd-text, #dcdfe4)" }}>
               {onOpenPreferences && (
                 <button
                   type="button"
                   onClick={onOpenPreferences}
                   style={{
-                    background: "#2c313c",
-                    color: "#dcdfe4",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     padding: "6px 10px",
                     borderRadius: "4px",
                     cursor: "pointer",

@@ -127,6 +127,9 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       render(<LeftToolPanel mindName="M" state={baseState} todayDate="2031-02-03" onChange={vi.fn()} onOpenUri={onOpenUri} />);
       fireEvent.click(screen.getByRole("button", { name: /Open Daily Note \(2031-02-03\)/i }));
       expect(onOpenUri).toHaveBeenCalledWith("daily://2031-02-03", "2031-02-03");
+      const dayCell = screen.getByTestId("calendar-day-2031-02-10");
+      expect(dayCell.style.fontWeight).toBe("600");
+      expect(dayCell.style.fontSize).toBe("1em");
     });
 
     it("defaults to today's local date, zero-padded", () => {

@@ -37,6 +37,9 @@ describe("NoteEventsFooter", () => {
       />,
     );
 
+    const footer = screen.getByRole("region", { name: /Linked Events Footer/i });
+    expect(footer.style.marginTop).toBe("32px");
+
     expect(screen.getByRole("heading", { level: 2, name: /^Events$/i })).toBeInTheDocument();
     expect(screen.queryByText(/## Events/i)).not.toBeInTheDocument();
     expect(screen.getByText(/● Live Updating/i)).toBeInTheDocument();

@@ -1,5 +1,5 @@
-.bd-block { margin: 0.75rem 0; border: 1px solid var(--bd-border, #3c4048); border-radius: 8px; overflow: hidden; background: var(--bd-surface, #1e2127); color: inherit; }
-.bd-block-header { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.6rem; font-size: 0.75rem; background: var(--bd-header, #272b33); }
+.bd-block { margin: 0.75rem 0; border: 1px solid var(--bd-border, #3c4048); border-radius: 8px; overflow: hidden; background: var(--bd-bg-elevated, #1e2127); color: var(--bd-text, inherit); }
+.bd-block-header { display: flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.6rem; font-size: 0.75rem; background: var(--bd-bg-control, #272b33); color: var(--bd-text-muted, inherit); }
 .bd-block-label { text-transform: uppercase; letter-spacing: 0.04em; opacity: 0.8; }
 .bd-block-actions { margin-left: auto; display: inline-flex; align-items: center; gap: 0.35rem; }
 .bd-block button { font: inherit; font-size: 0.75rem; cursor: pointer; }
@@ -22,8 +22,8 @@
 .bd-mermaid-viewport svg .edgeLabel tspan,
 .bd-mermaid-viewport svg .edgeLabel span,
 .bd-mermaid-viewport svg .edgeLabel p {
-  fill: #f3f4f6 !important;
-  color: #f3f4f6 !important;
+  fill: var(--bd-text, #f3f4f6) !important;
+  color: var(--bd-text, #f3f4f6) !important;
 }
 .bd-json-panes { display: grid; grid-template-columns: 1fr 1fr; }
 .bd-json-tree, .bd-json-children { margin: 0; padding-left: 1rem; list-style: none; font-family: ui-monospace, monospace; font-size: 0.85rem; }

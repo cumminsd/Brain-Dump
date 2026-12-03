@@ -77,4 +77,25 @@ describe("createMermaidAdapter", () => {
     expect(clean).not.toContain("@import");
     expect(clean).not.toContain("evil.test");
   });
+
+  it("re-initializes Mermaid with light themeVariables when data-theme is light", async () => {
+    const mermaid = fakeMermaid();
+    const adapter = createMermaidAdapter((async () => mermaid) as never);
+    document.documentElement.dataset.theme = "dark";
+    await adapter.render("a", "graph TD");
+    expect(mermaid.initialize).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        themeVariables: expect.objectContaining({ darkMode: true }),
+      }),
+    );
+
+    document.documentElement.dataset.theme = "light";
+    await adapter.render("b", "graph TD");
+    expect(mermaid.initialize).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        themeVariables: expect.objectContaining({ darkMode: false }),
+      }),
+    );
+    delete document.documentElement.dataset.theme;
+  });
 });

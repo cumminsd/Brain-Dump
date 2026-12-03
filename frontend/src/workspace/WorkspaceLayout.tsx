@@ -546,7 +546,7 @@ export function WorkspaceLayout({
           flex: 1,
           display: "flex",
           flexDirection: "column",
-          borderRight: "1px solid #282c34",
+          borderRight: "1px solid var(--bd-border, #282c34)",
           minWidth: 0,
           minHeight: 0,
         }}
@@ -690,7 +690,7 @@ export function WorkspaceLayout({
                   style={{
                     background: "transparent",
                     border: "none",
-                    color: "#e5c07b",
+                    color: "var(--bd-pill-text, #e5c07b)",
                     cursor: "pointer",
                     display: "inline-flex",
                     alignItems: "center",
@@ -930,10 +930,10 @@ export function WorkspaceLayout({
               })
             ) : (
               <div data-testid={`active-editor-${paneActiveTab.uri}`}>
-                <h2 style={{ fontSize: "16px", color: "#e5c07b", marginBottom: "6px" }}>
+                <h2 style={{ fontSize: "16px", color: "var(--bd-pill-text, #e5c07b)", marginBottom: "6px" }}>
                   {paneActiveTab.title}
                 </h2>
-                <div style={{ fontSize: "12px", color: "#9da5b4" }}>
+                <div style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
                   URI: {paneActiveTab.uri} • Ln {paneActiveTab.cursor.line}, Col{" "}
                   {paneActiveTab.cursor.column}
                 </div>
@@ -987,7 +987,7 @@ export function WorkspaceLayout({
           style={{
             width: isHorizontal ? "5px" : "100%",
             height: isHorizontal ? "100%" : "5px",
-            background: "#282c34",
+            background: "var(--bd-border, #282c34)",
             cursor: isHorizontal ? "col-resize" : "row-resize",
             flexShrink: 0,
           }}
@@ -1095,8 +1095,8 @@ export function WorkspaceLayout({
           role="region"
           aria-label="Detached Window Controls"
           style={{
-            background: "#21252b",
-            borderBottom: "1px solid #282c34",
+            background: "var(--bd-bg-elevated, #21252b)",
+            borderBottom: "1px solid var(--bd-border, #282c34)",
             padding: "6px 12px",
             display: "flex",
             justifyContent: "space-between",
@@ -1201,9 +1201,9 @@ export function WorkspaceLayout({
                   onChange={(e) => setNewNotePath(e.target.value)}
                   style={{
                     width: "180px",
-                    background: "#111317",
-                    color: "#dcdfe4",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-app, #111317)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     borderRadius: "4px",
                     padding: "3px 6px",
                     fontSize: "12px",
@@ -1212,9 +1212,9 @@ export function WorkspaceLayout({
                 <button
                   type="submit"
                   style={{
-                    background: "#2c313c",
-                    color: "#dcdfe4",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     borderRadius: "4px",
                     padding: "3px 8px",
                     cursor: "pointer",

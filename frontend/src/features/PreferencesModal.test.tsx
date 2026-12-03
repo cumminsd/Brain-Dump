@@ -4,6 +4,8 @@ import {
   DEFAULT_PREFERENCES,
   PreferencesModal,
   applyPreferencesToDocument,
+  loadPreferences,
+  resolveThemeMode,
   roundDateToMinutes,
 } from "./PreferencesModal";
 
@@ -49,7 +51,9 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     );
 
     // Max event card lines (default 20)
+    expect(DEFAULT_PREFERENCES.themeMode).toBe("system");
     expect(DEFAULT_PREFERENCES.eventCardMaxLines).toBe(20);
+    expect(screen.getByRole("option", { name: /System/i })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Max event card lines/i), { target: { value: "12" } });
     expect(onChangePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ eventCardMaxLines: 12 }),
@@ -137,6 +141,8 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     const root = document.documentElement;
     expect(root.dataset.theme).toBe("light");
     expect(root.style.getPropertyValue("--bd-link-color")).toBe("#e06c75");
+    expect(root.style.getPropertyValue("--bd-pill-bg")).not.toBe("");
+    expect(root.style.getPropertyValue("--bd-pill-text")).not.toBe("");
     expect(root.style.getPropertyValue("--bd-event-card-max-lines")).toBe("25");
     expect(root.style.getPropertyValue("--bd-font-size-tabs")).toBe("14px");
     expect(root.style.getPropertyValue("--bd-font-size-document")).toBe("18px");
@@ -145,5 +151,12 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     expect(root.style.getPropertyValue("--bd-font-size-status")).toBe("12px");
 
     applyPreferencesToDocument(DEFAULT_PREFERENCES);
+  });
+
+  it("defaults themeMode to system and resolves system preference via matchMedia", () => {
+    localStorage.removeItem("braindump.preferences");
+    expect(loadPreferences().themeMode).toBe("system");
+    expect(resolveThemeMode("light")).toBe("light");
+    expect(resolveThemeMode("dark")).toBe("dark");
   });
 });

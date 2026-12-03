@@ -318,7 +318,7 @@ func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallba
 				warnings = append(warnings, fmt.Sprintf("%s:%d: %s", relPath, sec.lineNum, warn))
 			}
 			if !hasExplicitTime {
-				occurredAt = time.Date(occurredAt.Year(), occurredAt.Month(), occurredAt.Day(), 9, nextSeqMinute, 0, 0, loc)
+				occurredAt = time.Date(occurredAt.Year(), occurredAt.Month(), occurredAt.Day(), 0, nextSeqMinute, 0, 0, loc)
 				nextSeqMinute++
 			}
 			title := extractMeetingTitle(sec.headingText)
@@ -455,9 +455,9 @@ func parseDateAndOptionalTime(dateStr, heading string, loc *time.Location, fallb
 		if h >= 0 && h <= 23 && m >= 0 && m <= 59 && s >= 0 && s <= 59 {
 			return time.Date(d.Year(), d.Month(), d.Day(), h, m, s, 0, loc), true, warn
 		}
-		warn = fmt.Sprintf("out-of-range time %q; defaulting to 09:00", tm[0])
+		warn = fmt.Sprintf("out-of-range time %q; defaulting to 00:00", tm[0])
 	}
-	return time.Date(d.Year(), d.Month(), d.Day(), 9, 0, 0, 0, loc), false, warn
+	return time.Date(d.Year(), d.Month(), d.Day(), 0, 0, 0, 0, loc), false, warn
 }
 
 func extractWikiTargetsFromText(s string) []string {

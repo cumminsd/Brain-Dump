@@ -26,6 +26,19 @@ export function MermaidBlock({ code, adapter, hideHeader = false, onEditSource }
   const isEmpty = code.trim() === "";
   const [result, setResult] = useState<{ code: string; state: RenderState } | null>(null);
   const [zoom, setZoom] = useState(ZOOM_DEFAULT);
+  const [themeTick, setThemeTick] = useState(0);
+
+  useEffect(() => {
+    if (typeof document === "undefined" || typeof MutationObserver === "undefined") return;
+    const observer = new MutationObserver(() => {
+      setThemeTick((t) => t + 1);
+    });
+    observer.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: ["data-theme"],
+    });
+    return () => observer.disconnect();
+  }, []);
 
   useEffect(() => {
     if (isEmpty) return;
@@ -43,7 +56,7 @@ export function MermaidBlock({ code, adapter, hideHeader = false, onEditSource }
     return () => {
       cancelled = true;
     };
-  }, [port, renderId, code, isEmpty]);
+  }, [port, renderId, code, isEmpty, themeTick]);
 
   const state: RenderState = isEmpty
     ? { status: "error", message: "Mermaid diagram is empty." }

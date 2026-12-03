@@ -269,6 +269,7 @@ interface NoteEventsFooterCallbacks {
   loadEventCard?: (eventPath: string) => Promise<DailyEventEntry | null>;
   onOpenEvent: (eventPath: string) => void;
   onToggleTodo?: (todoId: string, completed: boolean) => Promise<void> | void;
+  subscribeRefresh?: (cb: () => void) => () => void;
 }
 
 function NoteEventsFooterHost({
@@ -279,11 +280,20 @@ function NoteEventsFooterHost({
   getCallbacks: () => NoteEventsFooterCallbacks;
 }) {
   const [events, setEvents] = useState<LinkedEventEntry[]>(initialEvents);
+  const [refreshTick, setRefreshTick] = useState(0);
 
   useEffect(() => {
-    setEvents(initialEvents);
+    const sub = getCallbacks().subscribeRefresh;
+    if (!sub) return;
+    return sub(() => setRefreshTick((t) => t + 1));
+  }, [getCallbacks]);
+
+  useEffect(() => {
     const load = getCallbacks().loadEventCard;
-    if (!load || initialEvents.length === 0) return;
+    if (!load || initialEvents.length === 0) {
+      setEvents(initialEvents);
+      return;
+    }
     let cancelled = false;
     void Promise.all(
       initialEvents.map(async (ev) => {
@@ -302,7 +312,7 @@ function NoteEventsFooterHost({
     return () => {
       cancelled = true;
     };
-  }, [initialEvents, getCallbacks]);
+  }, [initialEvents, getCallbacks, refreshTick]);
 
   return (
     <NoteEventsFooter
@@ -423,6 +433,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const todoPillCompartmentRef = useRef(new Compartment());
     const sourceModeCompartmentRef = useRef(new Compartment());
     const noteEventsCompartmentRef = useRef(new Compartment());
+    const footerRefreshListenersRef = useRef(new Set<() => void>());
     const propsRef = useRef(props);
     // Last text the editor itself reported; lets the value effect skip re-serializing on echo.
     const lastEmittedRef = useRef<string | null>(null);
@@ -550,6 +561,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                       latest().onOpenOrCreateWikiLink?.(eventPath, { newTab: true }),
                     onToggleTodo: (todoId, completed) =>
                       latest().onToggleEventTodo?.(todoId, completed),
+                    subscribeRefresh: (cb) => {
+                      footerRefreshListenersRef.current.add(cb);
+                      return () => {
+                        footerRefreshListenersRef.current.delete(cb);
+                      };
+                    },
                   }))
                 : [],
             ),
@@ -784,12 +801,24 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                     propsRef.current.onOpenOrCreateWikiLink?.(eventPath, { newTab: true }),
                   onToggleTodo: (todoId, completed) =>
                     propsRef.current.onToggleEventTodo?.(todoId, completed),
+                  subscribeRefresh: (cb) => {
+                    footerRefreshListenersRef.current.add(cb);
+                    return () => {
+                      footerRefreshListenersRef.current.delete(cb);
+                    };
+                  },
                 }))
               : [],
           ),
         ],
       });
     }, [isSourceMode, props.isEvent, props.themeMode, props.timeFormat]);
+
+    useEffect(() => {
+      for (const cb of footerRefreshListenersRef.current) {
+        cb();
+      }
+    }, [props.loadEventCard]);
 
     const runCommand = (command: (view: EditorView) => boolean) => {
       const view = viewRef.current;

@@ -593,7 +593,7 @@ const livePreviewTheme = EditorView.theme({
   ".cm-line.cm-bd-blockquote": {
     borderLeft: "3px solid var(--bd-link-color, #61afef)",
     paddingLeft: "12px",
-    color: "#9da5b4",
+    color: "var(--bd-text-muted, #9da5b4)",
     fontStyle: "italic",
   },
   ".cm-bd-bullet": { color: "var(--bd-link-color, #61afef)", fontWeight: "700" },
@@ -606,7 +606,7 @@ const livePreviewTheme = EditorView.theme({
   },
   ".cm-bd-hr": {
     border: "none",
-    borderTop: "1px solid #3e4451",
+    borderTop: "1px solid var(--bd-border-strong, #3e4451)",
     margin: "6px 0",
   },
   ".cm-line.cm-bd-codeblock-open": {

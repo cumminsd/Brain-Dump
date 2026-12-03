@@ -20,7 +20,11 @@ export function NoteEventsFooter({
   }, [events]);
 
   return (
-    <section className="bd-note-events-footer" aria-label="Linked Events Footer">
+    <section
+      className="bd-note-events-footer"
+      aria-label="Linked Events Footer"
+      style={{ marginTop: "32px" }}
+    >
       <div className="bd-daily-card-header">
         <h2
           style={{

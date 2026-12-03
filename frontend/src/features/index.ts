@@ -21,6 +21,7 @@ export {
   PreferencesModal,
   applyPreferencesToDocument,
   loadPreferences,
+  resolveThemeMode,
   roundDateToMinutes,
   savePreferences,
   type EventTimeRoundingMinutes,

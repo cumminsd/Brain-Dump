@@ -4,7 +4,16 @@ import type { TimeFormat } from "./dateHelpers";
 
 export type { TimeFormat };
 export type EventTimeRoundingMinutes = 0 | 5 | 10 | 15 | 30 | 60;
-export type ThemeMode = "dark" | "light";
+export type ThemeMode = "system" | "dark" | "light";
+
+export function resolveThemeMode(mode: ThemeMode): "dark" | "light" {
+  if (mode === "light") return "light";
+  if (mode === "dark") return "dark";
+  if (typeof window !== "undefined" && typeof window.matchMedia === "function") {
+    return window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  }
+  return "dark";
+}
 
 export interface FontSizePreferences {
   tabs: number;
@@ -29,7 +38,7 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
   timeFormat: "24h",
   eventCardMaxLines: 20,
   showLineNumbers: false,
-  themeMode: "dark",
+  themeMode: "system",
   linkColor: "#61afef",
   fontSizes: {
     tabs: 12,
@@ -80,7 +89,10 @@ export function loadPreferences(): UserPreferences {
           DEFAULT_PREFERENCES.eventCardMaxLines,
         ),
         showLineNumbers: Boolean(parsed.showLineNumbers),
-        themeMode: parsed.themeMode === "light" ? "light" : "dark",
+        themeMode:
+          parsed.themeMode === "light" || parsed.themeMode === "dark" || parsed.themeMode === "system"
+            ? parsed.themeMode
+            : DEFAULT_PREFERENCES.themeMode,
         linkColor:
           typeof parsed.linkColor === "string" && /^#[0-9a-fA-F]{6}$/.test(parsed.linkColor)
             ? parsed.linkColor
@@ -136,9 +148,10 @@ export function savePreferences(prefs: UserPreferences): void {
 export function applyPreferencesToDocument(prefs: UserPreferences): void {
   if (typeof document === "undefined") return;
   const root = document.documentElement;
-  root.dataset.theme = prefs.themeMode;
+  const effectiveTheme = resolveThemeMode(prefs.themeMode);
+  root.dataset.theme = effectiveTheme;
   root.dataset.timeFormat = prefs.timeFormat;
-  root.style.colorScheme = prefs.themeMode;
+  root.style.colorScheme = effectiveTheme;
   root.style.setProperty("--bd-font-size-tabs", `${prefs.fontSizes.tabs}px`);
   root.style.setProperty("--bd-font-size-document", `${prefs.fontSizes.document}px`);
   root.style.setProperty("--bd-font-size-code", `${prefs.fontSizes.codeBlock}px`);
@@ -147,18 +160,32 @@ export function applyPreferencesToDocument(prefs: UserPreferences): void {
   root.style.setProperty("--bd-link-color", prefs.linkColor);
   root.style.setProperty("--bd-event-card-max-lines", String(prefs.eventCardMaxLines));
 
-  const isLight = prefs.themeMode === "light";
+  const isLight = effectiveTheme === "light";
   root.style.setProperty("--bd-bg-app", isLight ? "#ffffff" : "#181a1f");
-  root.style.setProperty("--bd-bg-rail", isLight ? "#f3f4f6" : "#111317");
+  root.style.setProperty("--bd-bg-rail", isLight ? "#f1f5f9" : "#111317");
   root.style.setProperty("--bd-bg-surface", isLight ? "#f8fafc" : "#14161a");
   root.style.setProperty("--bd-bg-elevated", isLight ? "#ffffff" : "#21252b");
-  root.style.setProperty("--bd-bg-control", isLight ? "#e5e7eb" : "#2c313c");
+  root.style.setProperty("--bd-bg-panel", isLight ? "#ffffff" : "#21252b");
+  root.style.setProperty("--bd-bg-control", isLight ? "#e2e8f0" : "#2c313c");
+  root.style.setProperty("--bd-bg-active", isLight ? "#dbeafe" : "#2c313c");
   root.style.setProperty("--bd-bg-code", isLight ? "#f6f8fa" : "#111317");
-  root.style.setProperty("--bd-border", isLight ? "#d1d5db" : "#282c34");
-  root.style.setProperty("--bd-border-strong", isLight ? "#9ca3af" : "#3e4451");
-  root.style.setProperty("--bd-text", isLight ? "#1f2937" : "#dcdfe4");
-  root.style.setProperty("--bd-text-muted", isLight ? "#4b5563" : "#9da5b4");
-  root.style.setProperty("--bd-text-faint", isLight ? "#6b7280" : "#5c6370");
+  root.style.setProperty("--bd-border", isLight ? "#cbd5e1" : "#282c34");
+  root.style.setProperty("--bd-border-strong", isLight ? "#94a3b8" : "#3e4451");
+  root.style.setProperty("--bd-text", isLight ? "#0f172a" : "#dcdfe4");
+  root.style.setProperty("--bd-text-muted", isLight ? "#475569" : "#9da5b4");
+  root.style.setProperty("--bd-text-faint", isLight ? "#64748b" : "#5c6370");
+  root.style.setProperty("--bd-pill-bg", isLight ? "#e2e8f0" : "#2c313c");
+  root.style.setProperty("--bd-pill-text", isLight ? "#92400e" : "#e5c07b");
+  root.style.setProperty("--bd-pill-cat-bg", isLight ? "#f3e8ff" : "#3b2842");
+  root.style.setProperty("--bd-pill-cat-text", isLight ? "#6b21a8" : "#c678dd");
+  root.style.setProperty("--bd-pill-prio-bg", isLight ? "#fee2e2" : "#3e2723");
+  root.style.setProperty("--bd-pill-prio-text", isLight ? "#991b1b" : "#e06c75");
+  root.style.setProperty("--bd-danger-bg", isLight ? "#fef2f2" : "#3b1f24");
+  root.style.setProperty("--bd-danger-border", isLight ? "#dc2626" : "#e06c75");
+  root.style.setProperty("--bd-danger-text", isLight ? "#991b1b" : "#f4b6bc");
+  root.style.setProperty("--bd-todo-group-text", isLight ? "#7e22ce" : "#c678dd");
+  root.style.setProperty("--bd-btn-primary-text", isLight ? "#ffffff" : "#111317");
+  root.style.setProperty("--bd-success-text", isLight ? "#15803d" : "#98c379");
 }
 
 export function roundDateToMinutes(date: Date, minutes: EventTimeRoundingMinutes): Date {
@@ -283,12 +310,13 @@ export function PreferencesModal({
           <select
             aria-label="Theme mode"
             value={preferences.themeMode}
-            onChange={(e) =>
+            onChange={(e) => {
+              const v = e.target.value;
               onChangePreferences({
                 ...preferences,
-                themeMode: e.target.value === "light" ? "light" : "dark",
-              })
-            }
+                themeMode: v === "light" || v === "dark" ? v : "system",
+              });
+            }}
             style={{
               background: "var(--bd-bg-app, #181a1f)",
               color: "var(--bd-text, #dcdfe4)",
@@ -298,6 +326,7 @@ export function PreferencesModal({
               fontSize: "inherit",
             }}
           >
+            <option value="system">System (Auto)</option>
             <option value="dark">Dark</option>
             <option value="light">Light</option>
           </select>

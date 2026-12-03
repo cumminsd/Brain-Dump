@@ -13,6 +13,7 @@ import {
   TodoBoardView,
   applyPreferencesToDocument,
   loadPreferences,
+  resolveThemeMode,
   roundDateToMinutes,
   savePreferences,
   type ConflictResolutionChoice,
@@ -341,12 +342,31 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [openTabUris, setOpenTabUris] = useState<string[]>([]);
   const [activeNoteUri, setActiveNoteUri] = useState<string | undefined>(undefined);
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
+  const [systemThemeTick, setSystemThemeTick] = useState(0);
+  const effectiveTheme = useMemo(() => {
+    void systemThemeTick;
+    return resolveThemeMode(preferences.themeMode);
+  }, [preferences.themeMode, systemThemeTick]);
+
+  useEffect(() => {
+    if (
+      preferences.themeMode !== "system" ||
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    const mq = window.matchMedia("(prefers-color-scheme: light)");
+    const onChange = () => setSystemThemeTick((t) => t + 1);
+    mq.addEventListener?.("change", onChange);
+    return () => mq.removeEventListener?.("change", onChange);
+  }, [preferences.themeMode]);
   const [editingPropertiesUri, setEditingPropertiesUri] = useState<string | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
 
   useEffect(() => {
     applyPreferencesToDocument(preferences);
-  }, [preferences]);
+  }, [preferences, effectiveTheme]);
 
   const handleChangePreferences = useCallback((next: UserPreferences) => {
     setPreferences(next);
@@ -757,35 +777,40 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 
   const loadEventCard = useCallback(
     async (eventPath: string): Promise<DailyEventEntry | null> => {
-      if (!workspaceGateway) {
-        return null;
-      }
-      try {
-        const doc = await workspaceGateway.readNote(eventPath);
-        if (!doc || typeof doc.content !== "string") {
+      const liveContent = noteBuffers[eventPath];
+      let content = typeof liveContent === "string" ? liveContent : undefined;
+      if (content === undefined) {
+        if (!workspaceGateway) {
           return null;
         }
-        const withoutFrontmatter = doc.content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
-        const titleMatch = /^#\s+(.+)$/m.exec(withoutFrontmatter);
-        const body = withoutFrontmatter.replace(/^#\s+.+(?:\r?\n)?/, "").trim();
-        const tsMatch = /events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/.exec(eventPath);
-        const createdAt = tsMatch ? `${tsMatch[1]}T${tsMatch[2]}:${tsMatch[3]}:${tsMatch[4] ?? "00"}` : "";
-        const eventTodos = todos
-          .filter((t) => t.sourcePath === eventPath)
-          .map(mapBackendTodoToItem);
-        return {
-          id: eventPath,
-          path: eventPath,
-          title: titleMatch?.[1]?.trim() || eventPath,
-          createdAt,
-          body,
-          todos: eventTodos.length > 0 ? eventTodos : undefined,
-        };
-      } catch {
-        return null;
+        try {
+          const doc = await workspaceGateway.readNote(eventPath);
+          if (!doc || typeof doc.content !== "string") {
+            return null;
+          }
+          content = doc.content;
+        } catch {
+          return null;
+        }
       }
+      const withoutFrontmatter = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
+      const titleMatch = /^#\s+(.+)$/m.exec(withoutFrontmatter);
+      const body = withoutFrontmatter.replace(/^#\s+.+(?:\r?\n)?/, "").trim();
+      const tsMatch = /events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/.exec(eventPath);
+      const createdAt = tsMatch ? `${tsMatch[1]}T${tsMatch[2]}:${tsMatch[3]}:${tsMatch[4] ?? "00"}` : "";
+      const eventTodos = todos
+        .filter((t) => t.sourcePath === eventPath)
+        .map(mapBackendTodoToItem);
+      return {
+        id: eventPath,
+        path: eventPath,
+        title: titleMatch?.[1]?.trim() || eventPath,
+        createdAt,
+        body,
+        todos: eventTodos.length > 0 ? eventTodos : undefined,
+      };
     },
-    [todos, workspaceGateway],
+    [noteBuffers, todos, workspaceGateway],
   );
 
   useEffect(() => {
@@ -1255,7 +1280,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
 
       const box = document.createElement("div");
       box.style.cssText =
-        "border-left: 3px solid #61afef; background: #1e2127; padding: 8px 12px; border-radius: 4px; margin: 4px 0; white-space: pre-wrap; font-size: 13px;";
+        "border-left: 3px solid var(--bd-link-color, #61afef); background: var(--bd-bg-elevated, #1e2127); border: 1px solid var(--bd-border, #282c34); padding: 8px 12px; border-radius: 4px; margin: 4px 0; white-space: pre-wrap; font-size: 13px;";
 
       const header = document.createElement("button");
       header.type = "button";
@@ -1264,11 +1289,11 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         document.createTextNode(` ${embed.title || embed.target}`),
       );
       header.style.cssText =
-        "background: transparent; border: none; color: #61afef; font-weight: 600; cursor: pointer; padding: 0 0 4px 0; font-size: 12px; display: block;";
+        "background: transparent; border: none; color: var(--bd-link-color, #61afef); font-weight: 600; cursor: pointer; padding: 0 0 4px 0; font-size: 12px; display: block;";
       header.onclick = () => void handleOpenWikiLink(embed.target);
 
       const body = document.createElement("div");
-      body.style.cssText = "color: #dcdfe4;";
+      body.style.cssText = "color: var(--bd-text, #dcdfe4);";
       body.textContent = "Loading...";
 
       box.appendChild(header);
@@ -1306,10 +1331,24 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         const date = /^\d{4}-\d{2}-\d{2}$/.test(rawDate)
           ? rawDate
           : new Date().toISOString().slice(0, 10);
+        const liveDailyEvents = (dailyNotesByDate[date] ?? []).map((ev) => {
+          const liveContent = noteBuffers[ev.path];
+          if (typeof liveContent !== "string") {
+            return ev;
+          }
+          const withoutFrontmatter = liveContent.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
+          const titleMatch = /^#\s+(.+)$/m.exec(withoutFrontmatter);
+          const body = withoutFrontmatter.replace(/^#\s+.+(?:\r?\n)?/, "").trim();
+          return {
+            ...ev,
+            title: titleMatch?.[1]?.trim() || ev.title,
+            body,
+          };
+        });
   return (
           <DailyNoteView
             date={date}
-            events={dailyNotesByDate[date] ?? []}
+            events={liveDailyEvents}
             onNavigateDate={(nextDate) => openUri(`daily://${nextDate}`, nextDate)}
             onOpenEvent={(eventPath) => openUri(eventPath, eventPath.split("/").pop())}
             onToggleTodo={handleToggleTodo}
@@ -1349,7 +1388,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           timeFormat={preferences.timeFormat}
           onOpenProperties={() => setEditingPropertiesUri(tab.uri)}
           isEvent={tab.uri.startsWith("events/")}
-          themeMode={preferences.themeMode}
+          themeMode={effectiveTheme}
           availableWikiTargets={availableWikiTargets}
           availableTodoCategories={availableTodoCategories}
           codeBlockRegistry={codeBlockRegistry}
@@ -1376,7 +1415,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       handleToggleTodo,
       loadEventCard,
       noteBuffers,
-      preferences.themeMode,
+      effectiveTheme,
       preferences.timeFormat,
       pluginRegistry,
       pluginSlashCommands,
@@ -1399,15 +1438,15 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           justifyContent: "center",
           height: "100vh",
           width: "100vw",
-          background: "#181a1f",
-          color: "#dcdfe4",
+          background: "var(--bd-bg-app, #181a1f)",
+          color: "var(--bd-text, #dcdfe4)",
         }}
       >
         <form
           onSubmit={handleCreateMind}
           style={{
-            background: "#21252b",
-            border: "1px solid #282c34",
+            background: "var(--bd-bg-elevated, #21252b)",
+            border: "1px solid var(--bd-border, #282c34)",
             borderRadius: "8px",
             padding: "24px",
             width: "360px",
@@ -1416,13 +1455,13 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             gap: "12px",
           }}
         >
-          <h1 style={{ margin: 0, fontSize: "18px", color: "#e5c07b" }}>
+          <h1 style={{ margin: 0, fontSize: "18px", color: "var(--bd-pill-text, #e5c07b)" }}>
             Create your first Mind
           </h1>
-          <p style={{ margin: 0, fontSize: "13px", color: "#9da5b4" }}>
+          <p style={{ margin: 0, fontSize: "13px", color: "var(--bd-text-muted, #9da5b4)" }}>
             A Mind is an isolated local workspace for your notes, events, and todos.
           </p>
-          <label htmlFor="mind-name-input" style={{ fontSize: "12px", color: "#abb2bf" }}>
+          <label htmlFor="mind-name-input" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
             Mind Name
           </label>
           <input
@@ -1431,21 +1470,21 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             value={newMindName}
             onChange={(e) => setNewMindName(e.target.value)}
             style={{
-              background: "#181a1f",
-              color: "#dcdfe4",
-              border: "1px solid #3e4451",
+              background: "var(--bd-bg-app, #181a1f)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
               borderRadius: "4px",
               padding: "8px 10px",
               fontSize: "14px",
             }}
           />
-          {error && <div style={{ color: "#e06c75", fontSize: "12px" }}>{error}</div>}
+          {error && <div style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "12px" }}>{error}</div>}
           <button
             type="submit"
             disabled={creatingMind}
             style={{
-              background: "#61afef",
-              color: "#181a1f",
+              background: "var(--bd-link-color, #61afef)",
+              color: "var(--bd-btn-primary-text, #181a1f)",
               border: "none",
               borderRadius: "4px",
               padding: "8px 12px",

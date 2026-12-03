@@ -1416,4 +1416,220 @@ describe("Brain Dump Workspace Shell", () => {
       expect(applySignedUpdate).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("live-updates Note Events footer cards when an open Event tab is edited", async () => {
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work", rootDir: "/minds/Work", active: true },
+        minds: [{ mindId: "m1", name: "Work", rootDir: "/minds/Work", active: true }],
+        files: [
+          { path: "Notes/Alpha.md", name: "Alpha.md", isDir: false },
+          { path: "events/2026-12-03T10-00.md", name: "2026-12-03T10-00.md", isDir: false },
+        ],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn().mockImplementation(async (relPath: string) => {
+        if (relPath === "Notes/Alpha.md") {
+          return {
+            relPath,
+            title: "Alpha",
+            content:
+              "# Alpha\n\nBody\n\n<!-- braindump:events:start -->\n## Events\n\n- [[events/2026-12-03T10-00|2026-12-03 10:00 — Sync]]\n<!-- braindump:events:end -->\n",
+          };
+        }
+        return {
+          relPath,
+          title: "Sync",
+          content: "---\ntype: event\ntitle: Sync\n---\n\n# Sync\n\nInitial notes\n",
+        };
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      renameNote: vi.fn(),
+      deleteFile: vi.fn(),
+      quickCapture: vi.fn(),
+      createEvent: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-03", date: "2026-12-03", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      rescheduleEvent: vi.fn(),
+      resolveWikiLink: vi.fn(),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-03T10:00:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-left",
+            tabs: [
+              {
+                tabId: "tab-note",
+                uri: "Notes/Alpha.md",
+                title: "Alpha",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+          {
+            paneId: "pane-right",
+            tabs: [
+              {
+                tabId: "tab-event",
+                uri: "events/2026-12-03T10-00.md",
+                title: "2026-12-03T10-00",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/Initial notes/i)).toBeInTheDocument();
+
+    // Edit the Event editor (second CodeMirror .cm-content)
+    const editors = document.querySelectorAll(".cm-content");
+    expect(editors.length).toBeGreaterThanOrEqual(2);
+    const eventEditorView = EditorView.findFromDOM(editors[1] as HTMLElement);
+    expect(eventEditorView).not.toBeNull();
+    act(() => {
+      eventEditorView!.dispatch({
+        changes: {
+          from: 0,
+          to: eventEditorView!.state.doc.length,
+          insert: "---\ntype: event\ntitle: Sync\n---\n\n# Sync\n\nLive updated line\n",
+        },
+      });
+    });
+
+    expect(await screen.findByText(/Live updated line/i)).toBeInTheDocument();
+  });
+
+  it("live-updates DailyNoteView cards when an open Event tab is edited", async () => {
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work", rootDir: "/minds/Work", active: true },
+        minds: [{ mindId: "m1", name: "Work", rootDir: "/minds/Work", active: true }],
+        files: [{ path: "events/2026-12-03T10-00.md", name: "2026-12-03T10-00.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "events/2026-12-03T10-00.md",
+        title: "Sync",
+        content: "---\ntype: event\ntitle: Sync\n---\n\n# Sync\n\nInitial daily notes\n",
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      renameNote: vi.fn(),
+      deleteFile: vi.fn(),
+      quickCapture: vi.fn(),
+      createEvent: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({
+        uri: "daily://2026-12-03",
+        date: "2026-12-03",
+        cards: [
+          {
+            eventId: "events/2026-12-03T10-00.md",
+            eventPath: "events/2026-12-03T10-00.md",
+            title: "Sync",
+            occurredAt: "2026-12-03T10:00:00",
+            body: "Initial daily notes",
+          },
+        ],
+      }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      rescheduleEvent: vi.fn(),
+      resolveWikiLink: vi.fn(),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-03T10:00:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-left",
+            tabs: [
+              {
+                tabId: "tab-daily",
+                uri: "daily://2026-12-03",
+                title: "2026-12-03",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+          {
+            paneId: "pane-right",
+            tabs: [
+              {
+                tabId: "tab-event",
+                uri: "events/2026-12-03T10-00.md",
+                title: "2026-12-03T10-00",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/Initial daily notes/i)).toBeInTheDocument();
+    const cmContent = document.querySelector(".cm-content") as HTMLElement;
+    const eventEditorView = EditorView.findFromDOM(cmContent);
+    expect(eventEditorView).not.toBeNull();
+    act(() => {
+      eventEditorView!.dispatch({
+        changes: {
+          from: 0,
+          to: eventEditorView!.state.doc.length,
+          insert: "---\ntype: event\ntitle: Sync\n---\n\n# Sync\n\nLive daily update\n",
+        },
+      });
+    });
+
+    expect(await screen.findByText(/Live daily update/i)).toBeInTheDocument();
+  });
 });

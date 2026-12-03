@@ -42,7 +42,7 @@ func buildSampleObsidianVault(t *testing.T) string {
 	write("Attachments/orphan-old.png", []byte("ORPHAN-PNG"))
 
 	// Unprocessed daily note with:
-	// 1. Raw meeting linking to two notes without explicit time (should get 09:00)
+	// 1. Raw meeting linking to two notes without explicit time (should get 00:00)
 	// 2. Raw meeting with explicit time 14:30 and an attachment + inline todo
 	// 3. Unlinked scratch section (should appear in ScratchItems)
 	// 4. Fenced code block that must NOT be parsed as a meeting heading
@@ -229,11 +229,11 @@ func TestService_ScanExecuteVerify_NonDestructiveAndComplete(t *testing.T) {
 	if !strings.Contains(alphaStr, "## Events") {
 		t.Fatalf("expected ## Events footer in Projects/Alpha.md:\n%s", alphaStr)
 	}
-	// 2026-11-12 14:30 should appear above 2026-11-12 09:00 and 2026-11-10 10:15.
+	// 2026-11-12 14:30 should appear above 2026-11-12 00:00 and 2026-11-10 10:15.
 	idx1430 := strings.Index(alphaStr, "2026-11-12T14-30")
-	idx0900 := strings.Index(alphaStr, "2026-11-12T09-00")
+	idx0000 := strings.Index(alphaStr, "2026-11-12T00-00")
 	idx1015 := strings.Index(alphaStr, "2026-11-10T10-15")
-	if !(idx1430 > 0 && idx1430 < idx0900 && idx0900 < idx1015) {
+	if !(idx1430 > 0 && idx1430 < idx0000 && idx0000 < idx1015) {
 		t.Fatalf("expected newest-first event ordering in Alpha.md footer, got:\n%s", alphaStr)
 	}
 

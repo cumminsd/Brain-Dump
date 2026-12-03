@@ -19,35 +19,60 @@ const loadMermaid = (): Promise<MermaidModule> => import("mermaid").then((m) => 
  */
 export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMermaid): MermaidAdapter {
   let mermaid: Promise<MermaidModule> | undefined;
+  let initializedLight: boolean | undefined;
+
+  const initForTheme = (m: MermaidModule, isLight: boolean) => {
+    m.initialize({
+      startOnLoad: false,
+      theme: "base",
+      themeVariables: isLight
+        ? {
+            darkMode: false,
+            background: "#ffffff",
+            primaryColor: "#e2e8f0",
+            primaryTextColor: "#0f172a",
+            primaryBorderColor: "#64748b",
+            secondaryColor: "#f1f5f9",
+            secondaryTextColor: "#0f172a",
+            tertiaryColor: "#e2e8f0",
+            tertiaryTextColor: "#0f172a",
+            lineColor: "#334155",
+            textColor: "#0f172a",
+            nodeTextColor: "#0f172a",
+            edgeLabelBackground: "#ffffff",
+          }
+        : {
+            darkMode: true,
+            background: "#1e2127",
+            primaryColor: "#d1d5db",
+            primaryTextColor: "#111827",
+            primaryBorderColor: "#9ca3af",
+            secondaryColor: "#e5e7eb",
+            secondaryTextColor: "#111827",
+            tertiaryColor: "#374151",
+            tertiaryTextColor: "#f3f4f6",
+            lineColor: "#cbd5e1",
+            textColor: "#f3f4f6",
+            nodeTextColor: "#111827",
+            edgeLabelBackground: "#282c34",
+          },
+      themeCSS: isLight
+        ? ".edgeLabel, .edgeLabel text, .edgeLabel tspan, .edgeLabel span, .edgeLabel p { fill: #0f172a !important; color: #0f172a !important; }"
+        : ".edgeLabel, .edgeLabel text, .edgeLabel tspan, .edgeLabel span, .edgeLabel p { fill: #f3f4f6 !important; color: #f3f4f6 !important; }",
+      securityLevel: "strict",
+      htmlLabels: false,
+      flowchart: { htmlLabels: false },
+    });
+    initializedLight = isLight;
+  };
 
   return {
     async render(id, definition) {
+      const isLight =
+        typeof document !== "undefined" && document.documentElement?.dataset?.theme === "light";
       if (!mermaid) {
         const loading = load().then((m) => {
-          m.initialize({
-            startOnLoad: false,
-            theme: "base",
-            themeVariables: {
-              darkMode: true,
-              background: "#1e2127",
-              primaryColor: "#d1d5db",
-              primaryTextColor: "#111827",
-              primaryBorderColor: "#9ca3af",
-              secondaryColor: "#e5e7eb",
-              secondaryTextColor: "#111827",
-              tertiaryColor: "#374151",
-              tertiaryTextColor: "#f3f4f6",
-              lineColor: "#cbd5e1",
-              textColor: "#f3f4f6",
-              nodeTextColor: "#111827",
-              edgeLabelBackground: "#282c34",
-            },
-            themeCSS:
-              ".edgeLabel, .edgeLabel text, .edgeLabel tspan, .edgeLabel span, .edgeLabel p { fill: #f3f4f6 !important; color: #f3f4f6 !important; }",
-            securityLevel: "strict",
-            htmlLabels: false,
-            flowchart: { htmlLabels: false },
-          });
+          initForTheme(m, isLight);
           return m;
         });
         // A failed import must not poison the session: let the next render retry.
@@ -56,7 +81,11 @@ export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMe
         });
         mermaid = loading;
       }
-      const { svg } = await (await mermaid).render(id, definition);
+      const m = await mermaid;
+      if (initializedLight !== isLight) {
+        initForTheme(m, isLight);
+      }
+      const { svg } = await m.render(id, definition);
       return { svg };
     },
   };
