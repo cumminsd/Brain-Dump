@@ -114,6 +114,20 @@ jobs:
           ARCH: ${{ matrix.arch }}
         run: task package
 
+      - name: Azure CLI login for Trusted Signing
+        if: matrix.goos == 'windows'
+        shell: pwsh
+        env:
+          AZURE_CLIENT_ID: ${{ secrets.AZURE_CLIENT_ID }}
+          AZURE_TENANT_ID: ${{ secrets.AZURE_TENANT_ID }}
+          AZURE_CLIENT_SECRET: ${{ secrets.AZURE_CLIENT_SECRET }}
+        run: |
+          az login --service-principal `
+            -u $env:AZURE_CLIENT_ID.Trim() `
+            -p $env:AZURE_CLIENT_SECRET.Trim() `
+            --tenant $env:AZURE_TENANT_ID.Trim() `
+            --allow-no-subscriptions
+
       - name: Sign Windows binary with Microsoft Trusted Signing
         if: matrix.goos == 'windows'
         uses: azure/trusted-signing-action@v0
