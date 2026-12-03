@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/ed25519"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -18,11 +19,27 @@ import (
 	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/templates"
 	"github.com/darin/braindump/internal/transcriber"
+	"github.com/darin/braindump/internal/updater"
 	"github.com/darin/braindump/internal/weblinks"
 )
 
 // AppVersion is injected at build time via -ldflags "-X github.com/darin/braindump/internal/bootstrap.AppVersion=...".
 var AppVersion = "dev"
+
+// AppUpdatePublicKey is an optional base64-encoded 32-byte Ed25519 public key injected at build time for signed GitHub Release updates.
+var AppUpdatePublicKey = ""
+
+// UpdaterDeps wires the signed GitHub Releases auto-updater when configured in the composition root.
+type UpdaterDeps struct {
+	ManifestClient updater.ReleaseManifestClient
+	Downloader     updater.ArtifactDownloader
+	Applier        updater.BinaryApplier
+	PublicKey      ed25519.PublicKey
+	StagingDir     string
+	CurrentVersion string
+	TargetOS       string
+	TargetArch     string
+}
 
 // Dependencies groups all explicit external ports injected into the composition root.
 type Dependencies struct {
@@ -36,6 +53,7 @@ type Dependencies struct {
 	GlobalSessionStore session.GlobalSessionStore
 	WindowDriver       session.NativeWindowDriver
 	WebPageFetcher     weblinks.PageFetcher
+	Updater            *UpdaterDeps
 	Logger             *slog.Logger
 }
 
@@ -87,6 +105,7 @@ type SystemService struct {
 	clock    ports.Clock
 	registry mind.RegistryStore
 	sessions session.GlobalSessionStore
+	updater  *updater.Service
 }
 
 func NewSystemService(clock ports.Clock, registry mind.RegistryStore, sessions session.GlobalSessionStore) *SystemService {
@@ -95,6 +114,36 @@ func NewSystemService(clock ports.Clock, registry mind.RegistryStore, sessions s
 		registry: registry,
 		sessions: sessions,
 	}
+}
+
+// GetUpdateStatus returns the latest cached auto-updater state.
+func (s *SystemService) GetUpdateStatus() updater.StatusEvent {
+	if s.updater == nil {
+		return updater.StatusEvent{
+			State:          updater.StateUpToDate,
+			CurrentVersion: AppVersion,
+		}
+	}
+	return s.updater.CurrentStatus()
+}
+
+// CheckForUpdates checks GitHub Releases for a newer signed update and stages it if available.
+func (s *SystemService) CheckForUpdates(ctx context.Context) (updater.StatusEvent, error) {
+	if s.updater == nil {
+		return s.GetUpdateStatus(), nil
+	}
+	if _, err := s.updater.CheckAndStage(ctx); err != nil {
+		return s.updater.CurrentStatus(), err
+	}
+	return s.updater.CurrentStatus(), nil
+}
+
+// ApplySignedUpdate re-verifies and atomically applies the staged update binary.
+func (s *SystemService) ApplySignedUpdate(ctx context.Context) error {
+	if s.updater == nil {
+		return updater.ErrUpdateNotReady
+	}
+	return s.updater.ApplyUpdate(ctx)
 }
 
 // HealthStatus checks core subsystem readiness instead of returning a hardcoded stub.
@@ -136,6 +185,7 @@ type Container struct {
 	TemplateService   *templates.Service
 	SessionManager    *session.SessionManager
 	WindowCoordinator *session.WindowCoordinator
+	UpdaterService    *updater.Service
 }
 
 // Close flushes pending session/window state cleanly on application shutdown.
@@ -257,6 +307,31 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		return nil, fmt.Errorf("wire WorkspaceService: %w", err)
 	}
 
+	var updaterSvc *updater.Service
+	if deps.Updater != nil {
+		updaterSvc, err = updater.NewService(
+			updater.Config{
+				CurrentVersion: deps.Updater.CurrentVersion,
+				PublicKey:      deps.Updater.PublicKey,
+				StagingDir:     deps.Updater.StagingDir,
+				TargetOS:       deps.Updater.TargetOS,
+				TargetArch:     deps.Updater.TargetArch,
+			},
+			updater.Dependencies{
+				ManifestClient: deps.Updater.ManifestClient,
+				Downloader:     deps.Updater.Downloader,
+				Applier:        deps.Updater.Applier,
+				EventBus:       deps.EventBus,
+			},
+		)
+		if err != nil {
+			return nil, fmt.Errorf("wire UpdaterService: %w", err)
+		}
+	}
+
+	sysSvc := NewSystemService(deps.Clock, deps.MindRegistry, deps.GlobalSessionStore)
+	sysSvc.updater = updaterSvc
+
 	return &Container{
 		Config:            cfg,
 		Logger:            logger,
@@ -266,7 +341,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		BrowserOpener:     deps.BrowserOpener,
 		MindFSFactory:     deps.MindFSFactory,
 		WebPageFetcher:    deps.WebPageFetcher,
-		SystemService:     NewSystemService(deps.Clock, deps.MindRegistry, deps.GlobalSessionStore),
+		SystemService:     sysSvc,
 		WorkspaceService:  workspaceSvc,
 		MindService:       mindSvc,
 		EventService:      eventSvc,
@@ -274,5 +349,6 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		TemplateService:   templateSvc,
 		SessionManager:    sessionMgr,
 		WindowCoordinator: winCoord,
+		UpdaterService:    updaterSvc,
 	}, nil
 }

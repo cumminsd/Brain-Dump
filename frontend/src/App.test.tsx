@@ -1388,4 +1388,32 @@ describe("Brain Dump Workspace Shell", () => {
     const cmContent = document.querySelector(".cm-content");
     expect(cmContent?.textContent).toContain("# Spec");
   });
+
+  it("surfaces signed GitHub Release update badge in status bar and invokes applySignedUpdate", async () => {
+    const applySignedUpdate = vi.fn().mockResolvedValue(undefined);
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-03T08:00:00Z",
+          }),
+          getUpdateStatus: vi.fn().mockResolvedValue({
+            state: "ready_to_apply",
+            currentVersion: "v0.1.0",
+            latestVersion: "v0.2.0",
+          }),
+          applySignedUpdate,
+        }}
+      />,
+    );
+
+    const updateBtn = await screen.findByRole("button", { name: /Update v0\.2\.0 Ready/i });
+    fireEvent.click(updateBtn);
+    await waitFor(() => {
+      expect(applySignedUpdate).toHaveBeenCalledTimes(1);
+    });
+  });
 });

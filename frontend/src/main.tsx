@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Call, Events } from "@wailsio/runtime";
-import { App, type HealthReport, type SystemGateway, type WorkspaceGateway } from "./App";
+import { App, type HealthReport, type SystemGateway, type UpdateStatusEvent, type WorkspaceGateway } from "./App";
 import { createDefaultCodeBlockRegistry } from "./blocks/registry";
 import "./blocks/blocks.css";
 import { PluginRegistry } from "./plugins";
@@ -9,11 +9,26 @@ import "./styles.css";
 
 const WORKSPACE_SVC = "github.com/darin/braindump/internal/bootstrap.WorkspaceService";
 
+const SYSTEM_SVC = "github.com/darin/braindump/internal/bootstrap.SystemService";
+
 const wailsSystemGateway: SystemGateway = {
   async getHealthStatus(): Promise<HealthReport> {
-    return await Call.ByName(
-      "github.com/darin/braindump/internal/bootstrap.SystemService.HealthStatus",
-    );
+    return await Call.ByName(`${SYSTEM_SVC}.HealthStatus`);
+  },
+  getUpdateStatus: () => Call.ByName(`${SYSTEM_SVC}.GetUpdateStatus`),
+  checkForUpdates: () => Call.ByName(`${SYSTEM_SVC}.CheckForUpdates`),
+  applySignedUpdate: () => Call.ByName(`${SYSTEM_SVC}.ApplySignedUpdate`),
+  subscribeUpdateStatus: (handler: (status: UpdateStatusEvent) => void) => {
+    const cancel = Events.On("updater.status", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(ev.data as UpdateStatusEvent);
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
   },
 };
 

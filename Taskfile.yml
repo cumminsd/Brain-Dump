@@ -9,7 +9,7 @@ vars:
   BASE_VERSION:
     sh: tr -d '[:space:]' < VERSION
   BUILD_VERSION: '{{if eq .RELEASE "true"}}{{.BASE_VERSION}}{{else}}{{.BASE_VERSION}}-dev{{end}}'
-  VERSION_LDFLAGS: '-X github.com/darin/braindump/internal/bootstrap.AppVersion={{.BUILD_VERSION}}'
+  VERSION_LDFLAGS: '-X github.com/darin/braindump/internal/bootstrap.AppVersion={{.BUILD_VERSION}}{{if .UPDATER_PUBLIC_KEY}} -X github.com/darin/braindump/internal/bootstrap.AppUpdatePublicKey={{.UPDATER_PUBLIC_KEY}}{{end}}'
 
 includes:
   common: ./build/Taskfile.yml
@@ -107,6 +107,12 @@ tasks:
     silent: true
     cmds:
       - echo "{{.BUILD_VERSION}}"
+
+  updater:keygen:
+    desc: Generate an Ed25519 keypair for signed GitHub Release auto-updates
+    silent: true
+    cmds:
+      - go run ./cmd/release-manifest --keygen
 
   release:
     desc: Trigger atomic GitHub Actions release from clean up-to-date main branch

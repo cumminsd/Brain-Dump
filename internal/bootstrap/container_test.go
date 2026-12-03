@@ -2,6 +2,11 @@ package bootstrap_test
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"path"
 	"path/filepath"
@@ -17,6 +22,7 @@ import (
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/testkit"
+	"github.com/darin/braindump/internal/updater"
 	"github.com/darin/braindump/internal/weblinks"
 )
 
@@ -206,4 +212,103 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 			t.Fatalf("unexpected container.Close error: %v", err)
 		}
 	})
+
+	t.Run("wires updater service through SystemService and applies verified update", func(t *testing.T) {
+		t.Parallel()
+		pub, priv, err := ed25519.GenerateKey(rand.Reader)
+		if err != nil {
+			t.Fatalf("GenerateKey: %v", err)
+		}
+		binaryBytes := []byte("signed-release-binary-v0.2.0")
+		sum := sha256.Sum256(binaryBytes)
+		manifest := updater.ReleaseManifest{
+			Version:     "0.2.0",
+			PublishedAt: fixedNow.Format(time.RFC3339),
+			Artifacts: []updater.PlatformArtifact{
+				{
+					OS:        "linux",
+					Arch:      "amd64",
+					URL:       "https://github.com/cumminsd/Brain-Dump/releases/download/v0.2.0/braindump-linux-amd64",
+					SHA256:    hex.EncodeToString(sum[:]),
+					Signature: ed25519.Sign(priv, binaryBytes),
+					SizeBytes: int64(len(binaryBytes)),
+				},
+			},
+		}
+		rawManifest, _ := json.Marshal(manifest)
+		signed := updater.SignedManifest{
+			RawManifest: rawManifest,
+			Signature:   ed25519.Sign(priv, rawManifest),
+		}
+
+		deps := makeDeps(nil)
+		var appliedPath string
+		deps.Updater = &bootstrap.UpdaterDeps{
+			ManifestClient: fakeManifestClient{signed: signed},
+			Downloader:     fakeArtifactDownloader{data: binaryBytes},
+			Applier:        fakeBinaryApplier{onApply: func(p string) { appliedPath = p }},
+			PublicKey:      pub,
+			StagingDir:     t.TempDir(),
+			CurrentVersion: "0.1.0",
+			TargetOS:       "linux",
+			TargetArch:     "amd64",
+		}
+
+		cfg := config.AppConfig{
+			AppDataDir:      "/data",
+			DefaultMindsDir: "/minds",
+			LogLevel:        "info",
+		}
+		container, err := bootstrap.BuildContainer(ctx, cfg, deps)
+		if err != nil {
+			t.Fatalf("BuildContainer: %v", err)
+		}
+		defer func() { _ = container.Close(ctx) }()
+
+		status, err := container.SystemService.CheckForUpdates(ctx)
+		if err != nil {
+			t.Fatalf("CheckForUpdates: %v", err)
+		}
+		if status.State != updater.StateReadyToApply || status.LatestVersion != "v0.2.0" {
+			t.Fatalf("unexpected CheckForUpdates status: %+v", status)
+		}
+
+		if err := container.SystemService.ApplySignedUpdate(ctx); err != nil {
+			t.Fatalf("ApplySignedUpdate: %v", err)
+		}
+		if appliedPath == "" {
+			t.Fatalf("expected BinaryApplier to be called")
+		}
+		after := container.SystemService.GetUpdateStatus()
+		if after.State != updater.StateUpToDate || after.CurrentVersion != "v0.2.0" {
+			t.Fatalf("unexpected GetUpdateStatus after apply: %+v", after)
+		}
+	})
+}
+
+type fakeManifestClient struct {
+	signed updater.SignedManifest
+}
+
+func (f fakeManifestClient) FetchLatestManifest(context.Context) (updater.SignedManifest, error) {
+	return f.signed, nil
+}
+
+type fakeArtifactDownloader struct {
+	data []byte
+}
+
+func (f fakeArtifactDownloader) DownloadArtifact(context.Context, string) ([]byte, error) {
+	return f.data, nil
+}
+
+type fakeBinaryApplier struct {
+	onApply func(string)
+}
+
+func (f fakeBinaryApplier) ApplyStagedBinary(_ context.Context, stagedPath string) error {
+	if f.onApply != nil {
+		f.onApply(stagedPath)
+	}
+	return nil
 }

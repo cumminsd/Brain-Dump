@@ -2,10 +2,16 @@ package main
 
 import (
 	"context"
+	"crypto/ed25519"
 	"embed"
+	"encoding/base64"
 	"errors"
 	"log/slog"
+	"net/http"
 	"os"
+	"path/filepath"
+	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -15,6 +21,7 @@ import (
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/session"
+	"github.com/darin/braindump/internal/updater"
 	"github.com/darin/braindump/internal/weblinks"
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -414,6 +421,7 @@ func main() {
 		GlobalSessionStore: globalSessionStore,
 		WindowDriver:       winDriver,
 		WebPageFetcher:     webPageFetcher,
+		Updater:            buildUpdaterDeps(cfg, logger),
 		Logger:             logger,
 	})
 	if err != nil {
@@ -496,10 +504,66 @@ func main() {
 			mainWin.Show()
 			mainWin.Focus()
 		}
+		if container.UpdaterService != nil && bootstrap.AppVersion != "dev" && !strings.HasSuffix(bootstrap.AppVersion, "-dev") {
+			go func() {
+				checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+				defer cancel()
+				if _, err := container.UpdaterService.CheckAndStage(checkCtx); err != nil {
+					logger.Warn("background update check failed", "error", err)
+				}
+			}()
+		}
 	})
 
 	if err := app.Run(); err != nil {
 		logger.Error("application run failed", "error", err)
 		os.Exit(1)
+	}
+}
+
+func buildUpdaterDeps(cfg config.AppConfig, logger *slog.Logger) *bootstrap.UpdaterDeps {
+	encodedKey := strings.TrimSpace(bootstrap.AppUpdatePublicKey)
+	if encodedKey == "" {
+		return nil
+	}
+	pubBytes, err := base64.StdEncoding.DecodeString(encodedKey)
+	if err != nil || len(pubBytes) != ed25519.PublicKeySize {
+		logger.Error("invalid AppUpdatePublicKey configuration", "error", err)
+		os.Exit(1)
+	}
+	httpClient := &http.Client{Timeout: 60 * time.Second}
+	manifestClient, err := updater.NewGitHubReleaseManifestClient(
+		httpClient,
+		"https://github.com/cumminsd/Brain-Dump/releases/latest/download/manifest.json",
+		"https://github.com/cumminsd/Brain-Dump/releases/latest/download/manifest.json.sig",
+	)
+	if err != nil {
+		logger.Error("updater manifest client init failed", "error", err)
+		os.Exit(1)
+	}
+	downloader, err := updater.NewHTTPArtifactDownloader(httpClient, 0)
+	if err != nil {
+		logger.Error("updater artifact downloader init failed", "error", err)
+		os.Exit(1)
+	}
+	exePath, err := os.Executable()
+	if err != nil {
+		logger.Error("resolve executable path for updater failed", "error", err)
+		os.Exit(1)
+	}
+	applier, err := updater.NewAtomicFileBinaryApplier(exePath)
+	if err != nil {
+		logger.Error("updater binary applier init failed", "error", err)
+		os.Exit(1)
+	}
+	return &bootstrap.UpdaterDeps{
+		ManifestClient: manifestClient,
+		Downloader:     downloader,
+		Applier:        applier,
+		PublicKey:      ed25519.PublicKey(pubBytes),
+		StagingDir:     filepath.Join(cfg.AppDataDir, "updates"),
+		CurrentVersion: bootstrap.AppVersion,
+		TargetOS:       runtime.GOOS,
+		TargetArch:     runtime.GOARCH,
 	}
 }

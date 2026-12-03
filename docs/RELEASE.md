@@ -59,6 +59,8 @@ Configure these repository secrets in **Settings → Secrets and variables → A
 | `AZURE_SIGNING_ENDPOINT` | Regional Trusted Signing endpoint (for example, `https://eus.codesigning.azure.net/`) |
 | `AZURE_SIGNING_ACCOUNT_NAME` | Trusted Signing account name |
 | `AZURE_SIGNING_CERT_PROFILE_NAME` | Certificate profile name |
+| `UPDATER_SIGNING_KEY` | Ed25519 private key (base64, generated via `task updater:keygen`) for signing `manifest.json` and release binaries |
+| `UPDATER_PUBLIC_KEY` | Matching Ed25519 public key (base64) embedded into release binaries to verify auto-updates |
 
 ## Cutting a Release
 

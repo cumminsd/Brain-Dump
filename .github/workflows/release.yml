@@ -103,6 +103,7 @@ jobs:
           RELEASE: "true"
           GOOS: ${{ matrix.goos }}
           ARCH: ${{ matrix.arch }}
+          UPDATER_PUBLIC_KEY: ${{ secrets.UPDATER_PUBLIC_KEY }}
         run: task build
 
       - name: Build and package macOS app bundle
@@ -112,6 +113,7 @@ jobs:
           RELEASE: "true"
           GOOS: ${{ matrix.goos }}
           ARCH: ${{ matrix.arch }}
+          UPDATER_PUBLIC_KEY: ${{ secrets.UPDATER_PUBLIC_KEY }}
         run: task package
 
       - name: Azure CLI login for Trusted Signing
@@ -179,11 +181,26 @@ jobs:
         with:
           fetch-depth: 0
 
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+
       - name: Download release artifacts
         uses: actions/download-artifact@v4
         with:
           path: release-assets
           merge-multiple: true
+
+      - name: Generate signed auto-update manifest
+        shell: bash
+        env:
+          UPDATER_SIGNING_KEY: ${{ secrets.UPDATER_SIGNING_KEY }}
+        run: |
+          go run ./cmd/release-manifest \
+            --version "${{ needs.validate.outputs.version }}" \
+            --base-url "https://github.com/${{ github.repository }}/releases/download/${{ needs.validate.outputs.tag }}" \
+            --out-dir release-assets
 
       - name: Generate SHA256SUMS.txt
         shell: bash

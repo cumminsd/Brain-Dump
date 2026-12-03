@@ -12,7 +12,32 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as updater$0 from "../updater/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
+
+/**
+ * ApplySignedUpdate re-verifies and atomically applies the staged update binary.
+ */
+export function ApplySignedUpdate(): $CancellablePromise<void> {
+    return $Call.ByID(2409680677);
+}
+
+/**
+ * CheckForUpdates checks GitHub Releases for a newer signed update and stages it if available.
+ */
+export function CheckForUpdates(): $CancellablePromise<updater$0.StatusEvent> {
+    return $Call.ByID(449874743);
+}
+
+/**
+ * GetUpdateStatus returns the latest cached auto-updater state.
+ */
+export function GetUpdateStatus(): $CancellablePromise<updater$0.StatusEvent> {
+    return $Call.ByID(3698174415);
+}
 
 /**
  * HealthStatus checks core subsystem readiness instead of returning a hardcoded stub.

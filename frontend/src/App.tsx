@@ -58,8 +58,21 @@ export interface HealthReport {
   checkedAt: string;
 }
 
+export interface UpdateStatusEvent {
+  state: string;
+  currentVersion: string;
+  latestVersion?: string;
+  stagedPath?: string;
+  badgeText?: string;
+  error?: string;
+}
+
 export interface SystemGateway {
   getHealthStatus(): Promise<HealthReport>;
+  getUpdateStatus?: () => Promise<UpdateStatusEvent>;
+  checkForUpdates?: () => Promise<UpdateStatusEvent>;
+  applySignedUpdate?: () => Promise<void>;
+  subscribeUpdateStatus?: (handler: (status: UpdateStatusEvent) => void) => () => void;
 }
 
 export interface MindSummary {
@@ -264,6 +277,7 @@ function mapBackendSyncStatus(s: {
 
 export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, codeBlockRegistry }: AppProps) {
   const [health, setHealth] = useState<HealthReport | null>(null);
+  const [signedUpdateReady, setSignedUpdateReady] = useState<{ version: string; verified: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(!workspaceGateway);
@@ -401,6 +415,32 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       });
   return () => {
       active = false;
+    };
+  }, [gateway]);
+
+  useEffect(() => {
+    let active = true;
+    const applyStatus = (status: UpdateStatusEvent | null | undefined) => {
+      if (!active || !status) return;
+      if (status.state === "ready_to_apply" && status.latestVersion) {
+        setSignedUpdateReady({
+          version: status.latestVersion.replace(/^v/, ""),
+          verified: true,
+        });
+      } else if (status.state === "up_to_date") {
+        setSignedUpdateReady(null);
+      }
+    };
+    if (gateway.getUpdateStatus) {
+      void gateway
+        .getUpdateStatus()
+        .then(applyStatus)
+        .catch(() => undefined);
+    }
+    const unsubscribe = gateway.subscribeUpdateStatus?.(applyStatus);
+    return () => {
+      active = false;
+      unsubscribe?.();
     };
   }, [gateway]);
 
@@ -1604,6 +1644,19 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,
           walActive: true,
           appVersion: health?.version,
+          signedUpdateReady,
+          onApplySignedUpdate: gateway.applySignedUpdate
+            ? () => {
+                void gateway
+                  .applySignedUpdate!()
+                  .then(() => {
+                    setSignedUpdateReady(null);
+                  })
+                  .catch((err: unknown) => {
+                    setError(err instanceof Error ? err.message : "Failed to apply update");
+                  });
+              }
+            : undefined,
           pluginItems: pluginStatusItems,
           recordingTimer: recorderStatus.recording
             ? formatDuration(recorderStatus.elapsedSeconds)
