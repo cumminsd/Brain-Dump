@@ -353,6 +353,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [requestOpenUri, setRequestOpenUri] = useState<{ uri: string; title?: string; seq: number } | null>(null);
   const [requestRenameTab, setRequestRenameTab] = useState<{ oldPath: string; newPath: string; seq: number } | null>(null);
   const [openTabUris, setOpenTabUris] = useState<string[]>([]);
+  const openTabUrisRef = useRef<string[]>([]);
+  openTabUrisRef.current = openTabUris;
   const [activeNoteUri, setActiveNoteUri] = useState<string | undefined>(undefined);
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
   const [systemThemeTick, setSystemThemeTick] = useState(0);
@@ -426,16 +428,52 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       return;
     }
     try {
-      const [files, todoList] = await Promise.all([
+      const openDailyDates = openTabUrisRef.current
+        .filter((uri) => uri.startsWith("daily://"))
+        .map((uri) => uri.slice("daily://".length))
+        .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date));
+      const [files, todoList, ...dailyResults] = await Promise.all([
         workspaceGateway.listFiles(),
         workspaceGateway.listTodos("all"),
+        ...openDailyDates.map((date) => workspaceGateway.getDailyNote(date).catch(() => null)),
       ]);
       setWorkspace((prev) => (prev ? { ...prev, files: files ?? [] } : prev));
       setTodos(todoList ?? []);
+      if (openDailyDates.length > 0) {
+        setDailyNotesByDate((prev) => {
+          const next = { ...prev };
+          openDailyDates.forEach((date, idx) => {
+            const daily = dailyResults[idx];
+            if (daily) {
+              next[date] = (daily.cards ?? []).map((c) => ({
+                id: c.eventId,
+                path: c.eventPath,
+                title: c.title,
+                createdAt: c.occurredAt,
+                body: c.body,
+              }));
+            }
+          });
+          return next;
+        });
+      }
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to refresh workspace");
     }
   }, [workspaceGateway]);
+
+  useEffect(() => {
+    if (!workspaceGateway || !workspace?.activeMind?.mindId || typeof window === "undefined") {
+      return;
+    }
+    const handleFocus = () => {
+      void refreshWorkspaceFilesAndTodos();
+    };
+    window.addEventListener("focus", handleFocus);
+    return () => {
+      window.removeEventListener("focus", handleFocus);
+    };
+  }, [refreshWorkspaceFilesAndTodos, workspace?.activeMind?.mindId, workspaceGateway]);
 
   useEffect(() => {
     let active = true;
@@ -1732,6 +1770,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         timeFormat={preferences.timeFormat}
         onToggleLineNumbers={handleToggleLineNumbers}
         onOpenPreferences={() => setPreferencesOpen(true)}
+        onRefreshCalendar={workspaceGateway ? () => void refreshWorkspaceFilesAndTodos() : undefined}
         onOpenMigrationWizard={
           workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
             ? () => setMigrationOpen(true)

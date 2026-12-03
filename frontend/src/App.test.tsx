@@ -1633,7 +1633,7 @@ describe("Brain Dump Workspace Shell", () => {
       });
     });
 
-    expect(await screen.findByText(/Live daily update/i)).toBeInTheDocument();
+    expect((await screen.findAllByText(/Live daily update/i)).length).toBeGreaterThanOrEqual(2);
   });
 
   it("switches Minds from the Mind selector and clears open tabs and buffers from the previous Mind", async () => {
@@ -1953,5 +1953,95 @@ describe("Brain Dump Workspace Shell", () => {
     });
     expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Mind B");
     expect(screen.queryByText(/From Mind A/i)).not.toBeInTheDocument();
+  });
+
+  it("refreshes calendar files and open daily note from filesystem when window regains focus", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-03T13:00:00Z",
+      }),
+    };
+    const listFiles = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValue([
+        {
+          path: "events/2026-12-03T11-00.md",
+          name: "2026-12-03T11-00.md",
+          title: "External Event",
+          isDir: false,
+        },
+      ]);
+    const getDailyNote = vi
+      .fn()
+      .mockResolvedValueOnce({ uri: "daily://2026-12-03", date: "2026-12-03", cards: [] })
+      .mockResolvedValue({
+        uri: "daily://2026-12-03",
+        date: "2026-12-03",
+        cards: [
+          {
+            eventId: "2026-12-03T11-00",
+            eventPath: "events/2026-12-03T11-00.md",
+            title: "External Event",
+            occurredAt: "2026-12-03T11:00:00Z",
+            body: "Synced from disk",
+          },
+        ],
+      });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles,
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote,
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-daily",
+                uri: "daily://2026-12-03",
+                title: "2026-12-03",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    await screen.findByTestId("status-mind-name");
+    expect(await screen.findByText(/No events recorded for 2026-12-03/i)).toBeInTheDocument();
+
+    act(() => {
+      window.dispatchEvent(new Event("focus"));
+    });
+
+    expect(await screen.findByText(/Synced from disk/i)).toBeInTheDocument();
+    expect(listFiles).toHaveBeenCalled();
   });
 });

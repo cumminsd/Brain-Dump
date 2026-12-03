@@ -195,10 +195,15 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
         />,
       );
 
-      // Month header & dots on days with events
-      expect(screen.getByText("December 2026")).toBeInTheDocument();
+      // Month/Year selectors & dots on days with events
+      const monthSelect = screen.getByLabelText(/Select month/i) as HTMLSelectElement;
+      const yearSelect = screen.getByLabelText(/Select year/i) as HTMLSelectElement;
+      expect(monthSelect.value).toBe("11");
+      expect(yearSelect.value).toBe("2026");
       expect(screen.getByTestId("calendar-dot-2026-12-01")).toBeInTheDocument();
+      expect(screen.getAllByTestId("calendar-dot-item-2026-12-01")).toHaveLength(1);
       expect(screen.getByTestId("calendar-dot-2026-12-15")).toBeInTheDocument();
+      expect(screen.getAllByTestId("calendar-dot-item-2026-12-15")).toHaveLength(2);
       expect(screen.queryByTestId("calendar-dot-2026-12-02")).not.toBeInTheDocument();
 
       // Default selected day is todayDate (2026-12-01)
@@ -222,11 +227,71 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       fireEvent.click(screen.getByRole("button", { name: /Open Daily Note \(2026-12-15\)/i }));
       expect(onOpenUri).toHaveBeenCalledWith("daily://2026-12-15", "2026-12-15");
 
-      // Month navigation
+      // Month navigation & big jumps via Month/Year selectors
       fireEvent.click(screen.getByRole("button", { name: /Previous month/i }));
-      expect(screen.getByText("November 2026")).toBeInTheDocument();
+      expect(monthSelect.value).toBe("10");
+      expect(yearSelect.value).toBe("2026");
       fireEvent.click(screen.getByRole("button", { name: /Next month/i }));
-      expect(screen.getByText("December 2026")).toBeInTheDocument();
+      expect(monthSelect.value).toBe("11");
+      expect(yearSelect.value).toBe("2026");
+
+      fireEvent.change(yearSelect, { target: { value: "2024" } });
+      fireEvent.change(monthSelect, { target: { value: "0" } });
+      expect(yearSelect.value).toBe("2024");
+      expect(monthSelect.value).toBe("0");
+      expect(screen.getByTestId("calendar-day-2024-01-15")).toBeInTheDocument();
+    });
+
+    it("caps calendar event dots at 5 for busy days and calls onRefreshCalendar when opened", () => {
+      const onRefreshCalendar = vi.fn();
+      const busyEvents = Array.from({ length: 7 }, (_, i) => ({
+        path: `events/2026-12-10T0${i + 1}-00-00.md`,
+        name: `2026-12-10T0${i + 1}-00-00.md`,
+        title: `Meeting ${i + 1}`,
+      }));
+
+      const { rerender } = render(
+        <LeftToolPanel
+          mindName="Work"
+          todayDate="2026-12-10"
+          state={{
+            expanded: true,
+            drawerWidth: 260,
+            activeTool: "explorer",
+            expandedFolders: [],
+            todoFilterState: {},
+            backlinksDrawerOpen: false,
+            historyDrawerOpen: false,
+          }}
+          files={busyEvents}
+          onChange={vi.fn()}
+          onRefreshCalendar={onRefreshCalendar}
+        />,
+      );
+
+      fireEvent.click(screen.getByRole("button", { name: /^Calendar$/i }));
+      expect(onRefreshCalendar).toHaveBeenCalledTimes(1);
+
+      rerender(
+        <LeftToolPanel
+          mindName="Work"
+          todayDate="2026-12-10"
+          state={{
+            expanded: true,
+            drawerWidth: 260,
+            activeTool: "calendar",
+            expandedFolders: [],
+            todoFilterState: {},
+            backlinksDrawerOpen: false,
+            historyDrawerOpen: false,
+          }}
+          files={busyEvents}
+          onChange={vi.fn()}
+          onRefreshCalendar={onRefreshCalendar}
+        />,
+      );
+
+      expect(screen.getAllByTestId("calendar-dot-item-2026-12-10")).toHaveLength(5);
     });
   });
 

@@ -75,6 +75,7 @@ export interface LeftToolPanelProps {
   renderAIPanel?: () => ReactNode;
   renderPluginsPanel?: () => ReactNode;
   pluginRailPanels?: RailPanelExtension[];
+  onRefreshCalendar?: () => void;
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;
 }
@@ -215,9 +216,20 @@ function buildCalendarMonthGrid(
   return cells;
 }
 
-function formatMonthYear(year: number, monthZeroBased: number): string {
-  return `${MONTH_NAMES[monthZeroBased] ?? ""} ${year}`;
-}
+const MONTH_SHORT_NAMES = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec",
+] as const;
 
 interface ToolDefinition {
   id: ActivityToolId;
@@ -273,6 +285,7 @@ export function LeftToolPanel({
   renderAIPanel,
   renderPluginsPanel,
   pluginRailPanels = [],
+  onRefreshCalendar,
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
@@ -326,6 +339,20 @@ export function LeftToolPanel({
   }
   const selectedDayEvents = eventsByDate.get(selectedDate) ?? [];
   const calendarCells = buildCalendarMonthGrid(viewMonth.year, viewMonth.month);
+  const baseYear = parseIsoDateParts(resolvedToday).year;
+  let minYear = Math.min(baseYear - 15, viewMonth.year);
+  let maxYear = Math.max(baseYear + 5, viewMonth.year);
+  for (const dateKey of eventsByDate.keys()) {
+    const yr = Number(dateKey.slice(0, 4));
+    if (Number.isFinite(yr)) {
+      if (yr < minYear) minYear = yr;
+      if (yr > maxYear) maxYear = yr;
+    }
+  }
+  const calendarYears: number[] = [];
+  for (let y = minYear; y <= maxYear; y++) {
+    calendarYears.push(y);
+  }
 
   const handleSearchSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -342,12 +369,19 @@ export function LeftToolPanel({
       return;
     }
     if (state.activeTool === toolId) {
+      const nextExpanded = !state.expanded;
+      if (toolId === "calendar" && nextExpanded) {
+        onRefreshCalendar?.();
+      }
       onChange({
         ...state,
         drawerWidth: effectiveWidth,
-        expanded: !state.expanded,
+        expanded: nextExpanded,
       });
       return;
+    }
+    if (toolId === "calendar") {
+      onRefreshCalendar?.();
     }
     onChange({
       ...state,
@@ -723,15 +757,38 @@ export function LeftToolPanel({
                 >
                   ‹
                 </button>
-                <span
-                  style={{
-                    fontWeight: 600,
-                    color: "var(--bd-text-strong, #e6e9ef)",
-                    fontSize: "inherit",
-                  }}
-                >
-                  {formatMonthYear(viewMonth.year, viewMonth.month)}
-                </span>
+                <div style={{ display: "flex", alignItems: "center", gap: "4px", minWidth: 0 }}>
+                  <select
+                    aria-label="Select month"
+                    className="bd-select"
+                    value={viewMonth.month}
+                    onChange={(e) =>
+                      setViewMonth((prev) => ({ ...prev, month: Number(e.target.value) }))
+                    }
+                    style={{ fontSize: "0.85em", fontWeight: 600, padding: "2px 4px" }}
+                  >
+                    {MONTH_SHORT_NAMES.map((label, idx) => (
+                      <option key={label} value={idx} title={MONTH_NAMES[idx]}>
+                        {label}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Select year"
+                    className="bd-select"
+                    value={viewMonth.year}
+                    onChange={(e) =>
+                      setViewMonth((prev) => ({ ...prev, year: Number(e.target.value) }))
+                    }
+                    style={{ fontSize: "0.85em", fontWeight: 600, padding: "2px 4px" }}
+                  >
+                    {calendarYears.map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
+                  </select>
+                </div>
                 <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
                   <button
                     type="button"
@@ -801,13 +858,15 @@ export function LeftToolPanel({
                 {calendarCells.map((cell) => {
                   const isSelected = cell.date === selectedDate;
                   const isToday = cell.date === resolvedToday;
-                  const hasEvents = eventsByDate.has(cell.date);
+                  const dayEventCount = eventsByDate.get(cell.date)?.length ?? 0;
+                  const dotCount = Math.min(dayEventCount, 5);
                   return (
                     <button
                       key={cell.date}
                       type="button"
                       data-testid={`calendar-day-${cell.date}`}
                       aria-pressed={isSelected}
+                      title={dayEventCount > 0 ? `${dayEventCount} event${dayEventCount === 1 ? "" : "s"}` : undefined}
                       onClick={() => {
                         setSelectedDate(cell.date);
                         if (!cell.inMonth) {
@@ -839,19 +898,33 @@ export function LeftToolPanel({
                       }}
                     >
                       <span>{cell.day}</span>
-                      {hasEvents ? (
+                      {dotCount > 0 ? (
                         <span
                           data-testid={`calendar-dot-${cell.date}`}
                           style={{
-                            width: "4px",
-                            height: "4px",
-                            borderRadius: "50%",
-                            background: "var(--bd-link-color, #61afef)",
+                            display: "flex",
+                            justifyContent: "center",
+                            alignItems: "center",
+                            gap: "2px",
+                            height: "6px",
                             marginTop: "2px",
                           }}
-                        />
+                        >
+                          {Array.from({ length: dotCount }, (_, dotIdx) => (
+                            <span
+                              key={dotIdx}
+                              data-testid={`calendar-dot-item-${cell.date}`}
+                              style={{
+                                width: "3.5px",
+                                height: "3.5px",
+                                borderRadius: "50%",
+                                background: "var(--bd-link-color, #61afef)",
+                              }}
+                            />
+                          ))}
+                        </span>
                       ) : (
-                        <span style={{ width: "4px", height: "4px", marginTop: "2px" }} />
+                        <span style={{ height: "6px", marginTop: "2px" }} />
                       )}
                     </button>
                   );
