@@ -1,45 +1,48 @@
 # 🧠 Brain Dump
 
-**Brain Dump** is a local-first, Markdown-native knowledge, event, and task workspace inspired by **Obsidian**, **VS Code**, and **Orca-IDE** — built to eliminate manual note gardening through automatic chronological event linking, bi-directional inline todos, managed attachment hygiene, multi-pane/multi-window editing, and per-workspace cloud sync.
+**Brain Dump** is a local-first Markdown workspace inspired by **Obsidian, VS Code, and others** — and it is **very opinionated** about how note-taking should be done.
 
-📄 **Detailed Architecture & Engineering Roadmap:** [plans/PROJECT_PLAN.md](file:///home/darin/Code/Darin/note-taker/plans/PROJECT_PLAN.md)
+Most note apps give you a blank slate and leave you to build a second brain out of plugins, templates, and weekly cleanup habits. Brain Dump takes a stand instead: you shouldn't have to garden your notes just to stay organized. Time-based **Events** (meetings, calls, quick thoughts) belong in their own chronological log and should link back to your **Notes** automatically. **Daily Notes** should compile themselves from what actually happened that day. **Todos** written in the middle of a meeting should show up in one place and stay in sync when you check them off. And **attachments** should sort and clean themselves up without leaving dead files behind.
+
+Everything stays on your machine as plain Markdown files inside isolated **Minds**, wrapped in an IDE-style multi-pane, multi-window editor with built-in cloud sync, meeting audio recording, and bring-your-own-model AI.
+
+> Looking for the full engineering spec and architecture? See [plans/PROJECT_PLAN.md](plans/PROJECT_PLAN.md).
 
 ---
 
-## Core Concepts
+## How Brain Dump Thinks About Notes
 
-- **Minds**: Isolated local workspaces on disk (similar to Obsidian vaults, e.g., *Work Mind*, *Personal Mind*), each with its own SQLite FTS5 index, custom Todo property schema, and independent sync & encryption settings.
-- **Notes**: Standard, portable Markdown files organized however you like. Moving or renaming any Note or folder (e.g., `People/Sara` → `Coworkers/Sara`) automatically rewrites incoming links across the entire Mind. Whenever an Event links to a Note, Brain Dump maintains a verified `## Events` section at the bottom of the Note (sorted **most recent at the top**) and streams updates live in the UI as you type.
-- **Events (`events/`)**: Meetings, phone calls, recorded sessions, and quick logs stored as individual timestamped files (`events/YYYY-MM-DDTHH-mm-ss.md`) inside a protected `events/` directory. Changing an Event's date/time stamp via its header picker automatically renames the Event file, updates all links across the Mind, and re-sorts affected Note footers and Daily Notes.
-- **Zero-Data-Loss Durability & Version History**: Sub-second write-ahead crash journaling (`.braindump/wal/`), frequent debounced/bounded auto-saves, atomic `fsync` + rename writes, **30-day local version snapshots** (`.braindump/history/` with diff/restore), and a unified **7-day soft-delete Trash** across Notes, Events, and pruned Assets.
-- **Templates & Global Quick Capture**: Create Notes and Events from customizable `templates/` or trigger a global OS shortcut (`Ctrl/Cmd+Alt+Space`) to log an instant Event or Todo from anywhere.
-- **Virtual Daily Notes**: Read-only daily timelines compiled dynamically from that day's Events (sorted **oldest at the top to most recent at the bottom**) — never requiring manual copy-pasting or weekly cleanup scripts.
-- **Categorized Inline Todos**: Standard `- [ ]` tasks written directly inside Events or Notes with user-defined inline properties (`[category:: Legal] [due:: 2026-12-05]`) that aggregate into a filterable Todo View with **live two-way check-off sync**.
-- **Typed & Self-Pruning Assets (`assets/`)**: Embedded and attached files are automatically organized into file-type subfolders (`images/`, `pdfs/`, `word/`, `excel/`, `powerpoint/`, `audio/`, `other/`) and regularly pruned (via a safe 7-day `.braindump/trash/` staging window) when no longer referenced by any Markdown file.
+- **Minds**: Isolated local workspaces on disk (like *Work* or *Personal*), each with its own full-text search index, todo categories, and independent sync & encryption settings.
+- **Events (`events/`)**: Meetings, phone calls, and quick logs live as timestamped Markdown files (`events/YYYY-MM-DDTHH-mm-ss.md`) in a guarded `events/` folder. Link a Note from an Event, and Brain Dump automatically maintains an `Events` section at the bottom of that Note (newest first) and updates it live across open panes.
+- **Virtual Daily Notes**: Read-only daily timelines built automatically from that day's Events (oldest at the top to newest at the bottom). No manual copy-pasting or daily note maintenance.
+- **Notes**: Portable Markdown files organized in whatever folders make sense to you. Move or rename a Note or folder and Brain Dump rewrites every incoming link across your Mind automatically.
+- **Two-Way Inline Todos**: Write standard `- [ ]` tasks anywhere in an Event or Note with inline properties like `[category:: Legal] [due:: 2026-12-05]`. Check a box in the Todos view or in the file itself and both stay in sync.
+- **Self-Organizing Assets (`assets/`)**: Pasted or dropped files automatically route into `images/`, `pdfs/`, `word/`, `excel/`, `powerpoint/`, `audio/`, or `other/`, and unused attachments are safely moved to a 7-day trash before permanent cleanup.
+- **Built Not to Lose Data**: Sub-second crash journaling, frequent auto-save, atomic file writes, 30-day local version snapshots with diff/restore, and a 7-day soft-delete trash for Notes, Events, and Assets.
 
 ---
 
 ## Key Features
 
-### Rich Markdown, Web Links & In-Place Document Rendering
-- **Lossless Live-Preview Editor (CodeMirror 6)**: Plain Markdown on disk with contextual syntax hiding, first-class **colored highlights** (`=={yellow}text==`, `=={green}text==`, etc.), inline Todo property pills, emojis, and seamless cross-app clipboard support.
-- **Interactive Fenced Blocks**: Syntax-highlighted source code, interactive **Mermaid** diagrams, collapsible **JSON** inspectors, and nested **Markdown** embeds.
-- **Internal File & External Web Linking**:
-  - `[[file.ext]]` — Opens internal documents in their own Brain Dump tab or external OS application.
-  - `![[file.ext]]` — Renders read-only directly in place for **Images**, **PDF**, **Word (`.docx`)**, **Excel (`.xlsx`)**, and **PowerPoint (`.pptx`)**.
-  - `[Title](https://...)` & `![Title](https://...)` — Opens external URLs in the OS default browser, auto-titles pasted links, indexes URLs in SQLite, and renders clean offline-cached **Web Bookmark Cards** without heavy iframes.
+### Markdown Without the Friction
+- **Live Preview + Source Mode (CodeMirror 6)**: Edit clean rendered Markdown with inline highlights (`=={yellow}text==`, etc.), clickable todo properties, and emojis — or flip to raw Source Mode with one click. Frontmatter stays tucked into a clean properties modal instead of cluttering your writing.
+- **Interactive Code & Diagram Blocks**: Syntax-highlighted code, live **Mermaid** diagrams, collapsible JSON, and nested Markdown embeds.
+- **Documents & Web Links in Place**:
+  - `[[file.ext]]` opens internal files in a tab or your OS default app.
+  - `![[file.ext]]` renders **Images**, **PDFs**, **Word (`.docx`)**, **Excel (`.xlsx`)**, and **PowerPoint (`.pptx`)** right inside your note.
+  - External URLs auto-fetch page titles and render clean offline-cached bookmark cards.
 
-### IDE-Grade Workspace UI
-- **VS Code Tab Model**: Every clicked file opens in its own tab (never clobbering your active tab), with **tab pinning** to protect key notes from accidental closure.
-- **Multi-Pane, Native Multi-Window & Exact Session Restore**: Split panes horizontally or vertically (`Dockview`), tear tabs or panes out into standalone OS windows across monitors, re-dock them at any time, and automatically restore exact window positions (with unplugged-monitor safety clamping), pane splits, pinned/open tabs, scroll offsets, and cursor positions on restart or Mind switch.
-- **Collapsible Tool Rail, Backlinks & Rich Status Bar**: Left icon rail expands into full tool drawers (Explorer, Calendar, Categorized Todos, Search, Version/Trash Recovery, Recorder, AI), dynamic Note-to-Note Backlinks keep Markdown files clean, and the bottom status bar surfaces sync state, active recordings, open todo count, and **one-click signed GitHub Release updates**.
+### An IDE-Style Workspace
+- **VS Code-Style Tabs**: Clicking files opens new tabs instead of replacing what you're reading, with tab pinning and tab-menu rename/reschedule.
+- **Multi-Pane & Multi-Window**: Split panes horizontally or vertically, tear tabs out into separate OS windows across monitors, and reopen right where you left off (exact window positions, pane splits, tabs, scroll positions, and cursors).
+- **Quick Capture & Templates**: Create Notes or Events from `templates/` or hit `Ctrl/Cmd+Alt+Space` anywhere on your desktop to log a quick Event or Todo.
 
-### Per-Mind Sync, Audio Recorder & AI
-- **Multi-Cloud & Git Sync**: Independent sync per Mind via **AWS S3**, **Google Cloud Storage**, **Azure Blob Storage**, or **GitHub**, with optional client-side end-to-end encryption (E2EE) and interactive side-by-side conflict resolution.
-- **Meeting Audio Recorder & Offline/Cloud Transcription**: Captures both **microphone and system speaker loopback** on desktop (Linux, Windows, macOS) into `assets/audio/`, with support for both **100% local offline transcription (`whisper.cpp`)** and cloud STT APIs.
-- **BYO-Model AI**: Connect OpenAI, Anthropic, Gemini, or local Ollama endpoints for selection/file rewrites, summaries, meeting distillation, and cited research.
-- **Obsidian Vault Converter**: Non-destructive migration pipeline with dry-run preview to extract un-processed daily note entries, previously moved meeting blocks, inline tasks, and attachments (auto-sorted into `assets/<type>/`) into canonical Brain Dump format.
-- **Sandboxed Plugins**: Extensible via cross-platform WebAssembly (`wazero`) backend plugins and typed UI slots.
+### Sync, Audio Recording & AI
+- **Per-Mind Sync & E2EE**: Sync each Mind independently via **AWS S3**, **Google Cloud Storage**, **Azure Blob Storage**, or **GitHub**, with optional client-side encryption and side-by-side conflict resolution.
+- **Meeting Recorder & Transcription**: Record both **microphone and system audio** on Linux, Windows, and macOS, and transcribe locally with `whisper.cpp` or a cloud STT provider.
+- **Bring Your Own AI**: Connect OpenAI, Anthropic, Gemini, or local Ollama for rewrites, summaries, meeting distillation, and cited research.
+- **Obsidian Vault Importer**: Non-destructive dry-run wizard to migrate existing Obsidian vaults, daily logs, tasks, and attachments into Brain Dump.
+- **Sandboxed Plugins**: Extend Brain Dump with WebAssembly (`wazero`) plugins and typed UI slots.
 
 ---
 
@@ -60,11 +63,11 @@ flowchart LR
 - **Local Index**: SQLite (`modernc.org/sqlite` with FTS5)
 - **Frontend**: TypeScript, React, Vite, Dockview, CodeMirror 6, `pdf.js`, `@silurus/ooxml` (WASM)
 - **Cloud & Git Sync**: Go CDK (`gocloud.dev/blob`) + `go-git` + `age` / OS Keychain
-- **Task Runner**: [Taskfile](https://taskfile.dev/) (`task` to list commands, `task test` to run unit, integration, performance, load, and regression suites)
+- **Task Runner**: [Taskfile](https://taskfile.dev/) (`task` to list commands, `task test` to run the full test suite)
 
 ---
 
-## Platform Roadmap
+## Roadmap
 
 | Phase | Milestone | Target |
 | :--- | :--- | :--- |
@@ -78,4 +81,4 @@ flowchart LR
 | **Phase 7** | Sandboxed WebAssembly (`wazero`) Plugin SDK & UI Slots | Desktop |
 | **Phase 8** | Mobile Companion Builds (Single-Window UI, Sync & Mic Capture) | Android, iOS |
 
-See [plans/PROJECT_PLAN.md](file:///home/darin/Code/Darin/note-taker/plans/PROJECT_PLAN.md) for full specifications, data schemas, UI mockups, and TDD strategy.
+See [plans/PROJECT_PLAN.md](plans/PROJECT_PLAN.md) for the full technical specifications, schemas, and design details.
