@@ -284,6 +284,47 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 			t.Fatalf("unexpected GetUpdateStatus after apply: %+v", after)
 		}
 	})
+
+	t.Run("delegates SelectDirectory and SelectFile to injected DialogDriver", func(t *testing.T) {
+		t.Parallel()
+		deps := makeDeps(nil)
+		deps.Dialog = fakeDialogDriver{
+			dirPath:  "/Users/alice/ObsidianVault",
+			filePath: "/Users/alice/note.md",
+		}
+		cfg := config.AppConfig{
+			AppDataDir:      "/data",
+			DefaultMindsDir: "/minds",
+			LogLevel:        "info",
+		}
+		container, err := bootstrap.BuildContainer(ctx, cfg, deps)
+		if err != nil {
+			t.Fatalf("BuildContainer: %v", err)
+		}
+		defer func() { _ = container.Close(ctx) }()
+
+		dir, err := container.SystemService.SelectDirectory(ctx, "Pick Vault")
+		if err != nil || dir != "/Users/alice/ObsidianVault" {
+			t.Fatalf("SelectDirectory = (%q, %v), want (/Users/alice/ObsidianVault, nil)", dir, err)
+		}
+		file, err := container.SystemService.SelectFile(ctx, "Pick File")
+		if err != nil || file != "/Users/alice/note.md" {
+			t.Fatalf("SelectFile = (%q, %v), want (/Users/alice/note.md, nil)", file, err)
+		}
+	})
+}
+
+type fakeDialogDriver struct {
+	dirPath  string
+	filePath string
+}
+
+func (f fakeDialogDriver) SelectDirectory(_ context.Context, _ string) (string, error) {
+	return f.dirPath, nil
+}
+
+func (f fakeDialogDriver) SelectFile(_ context.Context, _ string) (string, error) {
+	return f.filePath, nil
 }
 
 type fakeManifestClient struct {

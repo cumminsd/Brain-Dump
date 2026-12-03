@@ -80,7 +80,7 @@ export function CreateEvent(title: string, occurredAtISO: string, linkedNotes: s
 }
 
 /**
- * CreateMind creates a new Mind with the given name and returns the updated WorkspaceState.
+ * CreateMind creates a new Mind with the given name, activates it, and returns the updated WorkspaceState.
  */
 export function CreateMind(name: string): $CancellablePromise<$models.WorkspaceState> {
     return $Call.ByID(3346895348, name);
@@ -98,6 +98,13 @@ export function CreateNote(relPath: string): $CancellablePromise<$models.NoteDoc
  */
 export function DeleteFile(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(1412975349, relPath);
+}
+
+/**
+ * DeleteMind unregisters an existing Mind, removes its directory on disk, and returns the updated WorkspaceState.
+ */
+export function DeleteMind(mindID: string): $CancellablePromise<$models.WorkspaceState> {
+    return $Call.ByID(46066699, mindID);
 }
 
 /**
@@ -238,6 +245,13 @@ export function ReadAssetBase64(relPath: string): $CancellablePromise<string> {
  */
 export function ReadNote(relPath: string): $CancellablePromise<$models.NoteDocument> {
     return $Call.ByID(3910555968, relPath);
+}
+
+/**
+ * RenameMind renames an existing Mind by ID and returns the updated WorkspaceState.
+ */
+export function RenameMind(mindID: string, newName: string): $CancellablePromise<$models.WorkspaceState> {
+    return $Call.ByID(720646198, mindID, newName);
 }
 
 /**

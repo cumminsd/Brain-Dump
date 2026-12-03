@@ -480,6 +480,125 @@ func TestWorkspaceService_ObsidianMigrationPreviewAndExecute(t *testing.T) {
 	}
 }
 
+func TestWorkspaceService_ObsidianMigrationTargetsNewMindAndEmitsProgress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+
+	// 1. Create and populate an existing Mind first (must NOT be mutated by migration).
+	existingState, err := ws.CreateMind(ctx, "ExistingMind")
+	if err != nil {
+		t.Fatalf("CreateMind(ExistingMind): %v", err)
+	}
+	existingID := existingState.ActiveMind.MindID
+	if _, err := ws.CreateNote(ctx, "ExistingOnly.md"); err != nil {
+		t.Fatalf("CreateNote(ExistingOnly.md): %v", err)
+	}
+
+	vault := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vault, "2026-11-22.md"), []byte("### [[Projects/Beta]] - Sync\n- [ ] Review PR\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var progressCount int
+	unsub := container.EventBus.Subscribe("migration:progress", func(_ any) {
+		progressCount++
+	})
+	defer unsub()
+
+	res, err := ws.ExecuteObsidianMigration(ctx, vault, "ImportedTarget", nil)
+	if err != nil {
+		t.Fatalf("ExecuteObsidianMigration failed: %v", err)
+	}
+	if res.MindID == "" || res.MindID == existingID {
+		t.Fatalf("expected distinct new MindID, got %q (existing=%q)", res.MindID, existingID)
+	}
+	if progressCount == 0 {
+		t.Fatal("expected migration:progress events to be emitted")
+	}
+
+	// Verify active mind is the newly imported Mind and contains Projects/Beta.md, NOT ExistingOnly.md.
+	newState, err := ws.GetWorkspaceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if newState.ActiveMind == nil || newState.ActiveMind.MindID != res.MindID {
+		t.Fatalf("expected active mind %s, got %+v", res.MindID, newState.ActiveMind)
+	}
+	if _, err := ws.ReadNote(ctx, "Projects/Beta.md"); err != nil {
+		t.Fatalf("expected Projects/Beta.md in ImportedTarget: %v", err)
+	}
+	if _, err := ws.ReadNote(ctx, "ExistingOnly.md"); err == nil {
+		t.Fatal("ImportedTarget should not contain ExistingOnly.md")
+	}
+
+	// Switch back to ExistingMind and verify it was NOT polluted by the import.
+	if _, err := ws.SwitchMind(ctx, existingID); err != nil {
+		t.Fatalf("SwitchMind(existingID): %v", err)
+	}
+	if _, err := ws.ReadNote(ctx, "ExistingOnly.md"); err != nil {
+		t.Fatalf("ExistingMind lost ExistingOnly.md: %v", err)
+	}
+	if _, err := ws.ReadNote(ctx, "Projects/Beta.md"); err == nil {
+		t.Fatal("ExistingMind was polluted with Projects/Beta.md from Obsidian import")
+	}
+}
+
+func TestWorkspaceService_RenameAndDeleteMind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+
+	s1, err := ws.CreateMind(ctx, "FirstMind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	firstID := s1.ActiveMind.MindID
+
+	s2, err := ws.CreateMind(ctx, "SecondMind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID := s2.ActiveMind.MindID
+
+	renamedState, err := ws.RenameMind(ctx, firstID, "RenamedFirst")
+	if err != nil {
+		t.Fatalf("RenameMind failed: %v", err)
+	}
+	var foundRenamed bool
+	for _, m := range renamedState.Minds {
+		if m.MindID == firstID && m.Name == "RenamedFirst" {
+			foundRenamed = true
+		}
+	}
+	if !foundRenamed {
+		t.Fatalf("expected RenamedFirst in Minds list, got %+v", renamedState.Minds)
+	}
+
+	// Delete the inactive mind (firstID); it must be removed from Minds and no longer switchable.
+	afterDel1, err := ws.DeleteMind(ctx, firstID)
+	if err != nil {
+		t.Fatalf("DeleteMind(firstID) failed: %v", err)
+	}
+	if len(afterDel1.Minds) != 1 || afterDel1.Minds[0].MindID != secondID {
+		t.Fatalf("expected only secondID remaining, got %+v", afterDel1.Minds)
+	}
+	if _, swErr := ws.SwitchMind(ctx, firstID); swErr == nil {
+		t.Fatal("expected SwitchMind on deleted mind to fail")
+	}
+
+	// Delete the last remaining active mind.
+	afterDel2, err := ws.DeleteMind(ctx, secondID)
+	if err != nil {
+		t.Fatalf("DeleteMind(secondID) failed: %v", err)
+	}
+	if afterDel2.ActiveMind != nil || len(afterDel2.Minds) != 0 {
+		t.Fatalf("expected no active/remaining minds, got %+v", afterDel2)
+	}
+}
+
 func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

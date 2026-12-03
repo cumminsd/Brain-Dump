@@ -96,11 +96,21 @@ type DryRunReport struct {
 	SourceTodoCount    int            `json:"sourceTodoCount"`
 }
 
+// ProgressEvent describes incremental progress during migration execution.
+type ProgressEvent struct {
+	Phase     string `json:"phase"`
+	Message   string `json:"message"`
+	Completed int    `json:"completed"`
+	Total     int    `json:"total"`
+	Percent   int    `json:"percent"`
+}
+
 // ExecuteOptions configures migration execution.
 type ExecuteOptions struct {
 	DefaultScratchAction ScratchAction
 	ScratchDecisions     map[string]ScratchAction
 	Location             *time.Location
+	OnProgress           func(ProgressEvent)
 }
 
 // VerificationReport summarizes Stage 4 post-migration integrity checks.

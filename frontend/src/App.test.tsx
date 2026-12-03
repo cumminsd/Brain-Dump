@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { App, type SystemGateway, type WorkspaceGateway } from "./App";
 import { PluginRegistry } from "./plugins";
@@ -380,8 +380,13 @@ describe("Brain Dump Workspace Shell", () => {
     await waitFor(() => {
       expect(screen.getByText(/transient read failure/i)).toBeInTheDocument();
     });
+    fireEvent.click(screen.getByRole("button", { name: /^OK$/i }));
 
-    // Switch to Todos left pane via Activity Rail, toggle a todo, then switch back to Explorer -> inbox.md to trigger retry
+    // Clicking Retry in the tab retries the failed read cleanly.
+    fireEvent.click(await screen.findByRole("button", { name: /^Retry$/i }));
+    expect(await screen.findByText(/Recovered/i)).toBeInTheDocument();
+
+    // Switch to Todos left pane via Activity Rail and toggle a todo; it refreshes the open note buffer from disk.
     fireEvent.click(screen.getByRole("button", { name: /^Todos$/i }));
     const checkbox = await screen.findByRole("checkbox");
     fireEvent.click(checkbox);
@@ -389,8 +394,6 @@ describe("Brain Dump Workspace Shell", () => {
       expect(fakeWorkspace.toggleTodo).toHaveBeenCalledWith("inbox.md", 2, "fp-1", true);
     });
 
-    // Opening another tab updates openTabUris, allowing failed readNote("inbox.md") to retry cleanly,
-    // and toggling a todo refreshes the open note buffer from disk.
     await waitFor(() => {
       expect(readNote).toHaveBeenCalledTimes(3);
     });
@@ -1631,5 +1634,324 @@ describe("Brain Dump Workspace Shell", () => {
     });
 
     expect(await screen.findByText(/Live daily update/i)).toBeInTheDocument();
+  });
+
+  it("switches Minds from the Mind selector and clears open tabs and buffers from the previous Mind", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-03T11:00:00Z",
+      }),
+    };
+    const mindA = { mindId: "mind-a", name: "Mind A", rootDir: "/tmp/MindA", active: true };
+    const mindB = { mindId: "mind-b", name: "Mind B", rootDir: "/tmp/MindB", active: false };
+    const switchMind = vi.fn().mockResolvedValue({
+      activeMind: { ...mindB, active: true },
+      minds: [
+        { ...mindA, active: false },
+        { ...mindB, active: true },
+      ],
+      files: [{ path: "b-note.md", name: "b-note.md", isDir: false }],
+    });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: mindA,
+        minds: [mindA, mindB],
+        files: [{ path: "a-note.md", name: "a-note.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind,
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn().mockImplementation(async (relPath: string) => ({
+        relPath,
+        title: relPath.replace(/\.md$/, ""),
+        content: relPath === "a-note.md" ? "# From Mind A\n" : "# From Mind B\n",
+        isEvent: false,
+      })),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-03", date: "2026-12-03", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-a",
+                uri: "a-note.md",
+                title: "a-note",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/From Mind A/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("status-mind-name"));
+    const dialog = await screen.findByRole("dialog", { name: /^Minds$/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /Mind B/i }));
+
+    await waitFor(() => {
+      expect(switchMind).toHaveBeenCalledWith("mind-b");
+    });
+    expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Mind B");
+    expect(screen.queryByText(/From Mind A/i)).not.toBeInTheDocument();
+  });
+
+  it("creates a new Mind from scratch via the Mind selector and switches to a clean workspace", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-03T11:00:00Z",
+      }),
+    };
+    const mindA = { mindId: "mind-a", name: "Mind A", rootDir: "/tmp/MindA", active: true };
+    const mindC = { mindId: "mind-c", name: "Mind C", rootDir: "/tmp/MindC", active: true };
+    const createMind = vi.fn().mockResolvedValue({
+      activeMind: mindC,
+      minds: [{ ...mindA, active: false }, mindC],
+      files: [],
+    });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: mindA,
+        minds: [mindA],
+        files: [{ path: "a-note.md", name: "a-note.md", isDir: false }],
+      }),
+      createMind,
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "a-note.md",
+        title: "a-note",
+        content: "# From Mind A\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-03", date: "2026-12-03", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-a",
+                uri: "a-note.md",
+                title: "a-note",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/From Mind A/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("status-mind-name"));
+    const dialog = await screen.findByRole("dialog", { name: /^Minds$/i });
+    const input = within(dialog).getByLabelText(/Mind Name/i);
+    fireEvent.change(input, { target: { value: "Mind C" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Create Mind$/i }));
+
+    await waitFor(() => {
+      expect(createMind).toHaveBeenCalledWith("Mind C");
+    });
+    expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Mind C");
+    expect(screen.queryByText(/From Mind A/i)).not.toBeInTheDocument();
+  });
+
+  it("does not loop readNote or re-open the error dialog when a restored tab file is not found", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-03T12:00:00Z",
+      }),
+    };
+    const readNote = vi.fn().mockRejectedValue(new Error("file not found"));
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote,
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-03", date: "2026-12-03", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-missing",
+                uri: "deleted-file.md",
+                title: "deleted-file",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/file not found/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^OK$/i }));
+
+    await waitFor(() => {
+      expect(screen.queryByText(/file not found/i)).not.toBeInTheDocument();
+    });
+    expect(readNote).toHaveBeenCalledTimes(1);
+  });
+
+  it("renames and deletes Minds from the Minds dialog with confirmation", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-03T12:25:00Z",
+      }),
+    };
+    const mindA = { mindId: "mind-a", name: "Mind A", rootDir: "/tmp/MindA", active: true };
+    const mindB = { mindId: "mind-b", name: "Mind B", rootDir: "/tmp/MindB", active: false };
+    const renameMind = vi.fn().mockResolvedValue({
+      activeMind: { ...mindA, name: "Mind A Renamed" },
+      minds: [{ ...mindA, name: "Mind A Renamed" }, mindB],
+      files: [{ path: "a-note.md", name: "a-note.md", isDir: false }],
+    });
+    const deleteMind = vi.fn().mockResolvedValue({
+      activeMind: { ...mindB, active: true },
+      minds: [{ ...mindB, active: true }],
+      files: [{ path: "b-note.md", name: "b-note.md", isDir: false }],
+    });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: mindA,
+        minds: [mindA, mindB],
+        files: [{ path: "a-note.md", name: "a-note.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      renameMind,
+      deleteMind,
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "a-note.md",
+        title: "a-note",
+        content: "# From Mind A\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-03", date: "2026-12-03", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-a",
+                uri: "a-note.md",
+                title: "a-note",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/From Mind A/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("status-mind-name"));
+    const dialog = await screen.findByRole("dialog", { name: /^Minds$/i });
+
+    // Rename Mind A
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Rename Mind A$/i }));
+    const renameInput = within(dialog).getByLabelText(/Rename Mind A to/i);
+    fireEvent.change(renameInput, { target: { value: "Mind A Renamed" } });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Save$/i }));
+
+    await waitFor(() => {
+      expect(renameMind).toHaveBeenCalledWith("mind-a", "Mind A Renamed");
+    });
+    expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Mind A Renamed");
+
+    // Delete Mind A Renamed (requires confirmation)
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Delete Mind A Renamed$/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Confirm Delete$/i }));
+
+    await waitFor(() => {
+      expect(deleteMind).toHaveBeenCalledWith("mind-a");
+    });
+    expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Mind B");
+    expect(screen.queryByText(/From Mind A/i)).not.toBeInTheDocument();
   });
 });

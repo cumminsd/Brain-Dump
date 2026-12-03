@@ -59,6 +59,7 @@ export interface WorkspaceLayoutProps {
   windowId?: string;
   isDetachedWindow?: boolean;
   mindName: string;
+  onOpenMindManager?: () => void;
   mindPath: string;
   files?: ExplorerItem[];
   initialPanes?: PaneTabState[];
@@ -172,6 +173,7 @@ export function WorkspaceLayout({
   windowId = "main",
   isDetachedWindow = false,
   mindName,
+  onOpenMindManager,
   mindPath,
   files = [],
   initialPanes,
@@ -1129,6 +1131,7 @@ export function WorkspaceLayout({
         {!isDetachedWindow && (
           <LeftToolPanel
             mindName={mindName}
+            onOpenMindManager={onOpenMindManager}
             state={toolPanel}
             files={files}
             openTodoCount={statusBar.openTodoCount}
@@ -1268,6 +1271,7 @@ export function WorkspaceLayout({
 
       <RichStatusBar
         mindName={mindName}
+        onOpenMindManager={onOpenMindManager}
         {...statusBar}
         onOpenTodos={() => {
           setToolPanel((prev) => ({

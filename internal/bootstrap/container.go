@@ -41,6 +41,12 @@ type UpdaterDeps struct {
 	TargetArch     string
 }
 
+// DialogDriver abstracts native OS file and folder selection dialogs.
+type DialogDriver interface {
+	SelectDirectory(ctx context.Context, title string) (string, error)
+	SelectFile(ctx context.Context, title string) (string, error)
+}
+
 // Dependencies groups all explicit external ports injected into the composition root.
 type Dependencies struct {
 	Clock              ports.Clock
@@ -54,6 +60,7 @@ type Dependencies struct {
 	WindowDriver       session.NativeWindowDriver
 	WebPageFetcher     weblinks.PageFetcher
 	Updater            *UpdaterDeps
+	Dialog             DialogDriver
 	Logger             *slog.Logger
 }
 
@@ -106,6 +113,7 @@ type SystemService struct {
 	registry mind.RegistryStore
 	sessions session.GlobalSessionStore
 	updater  *updater.Service
+	dialog   DialogDriver
 }
 
 func NewSystemService(clock ports.Clock, registry mind.RegistryStore, sessions session.GlobalSessionStore) *SystemService {
@@ -144,6 +152,22 @@ func (s *SystemService) ApplySignedUpdate(ctx context.Context) error {
 		return updater.ErrUpdateNotReady
 	}
 	return s.updater.ApplyUpdate(ctx)
+}
+
+// SelectDirectory opens a native directory selection dialog and returns the chosen path (empty if cancelled).
+func (s *SystemService) SelectDirectory(ctx context.Context, title string) (string, error) {
+	if s.dialog == nil {
+		return "", errors.New("native folder dialog unavailable")
+	}
+	return s.dialog.SelectDirectory(ctx, title)
+}
+
+// SelectFile opens a native file selection dialog and returns the chosen path (empty if cancelled).
+func (s *SystemService) SelectFile(ctx context.Context, title string) (string, error) {
+	if s.dialog == nil {
+		return "", errors.New("native file dialog unavailable")
+	}
+	return s.dialog.SelectFile(ctx, title)
 }
 
 // HealthStatus checks core subsystem readiness instead of returning a hardcoded stub.
@@ -331,6 +355,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 
 	sysSvc := NewSystemService(deps.Clock, deps.MindRegistry, deps.GlobalSessionStore)
 	sysSvc.updater = updaterSvc
+	sysSvc.dialog = deps.Dialog
 
 	return &Container{
 		Config:            cfg,

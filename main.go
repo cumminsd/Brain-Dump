@@ -398,6 +398,7 @@ func main() {
 
 	bus := newWailsEventBusAdapter()
 	winDriver := newWailsWindowDriver()
+	dialogDriver := &wailsDialogDriver{}
 
 	webPageFetcher, err := weblinks.NewHTTPFetcher(
 		weblinks.NewSafeHTTPClient(),
@@ -422,6 +423,7 @@ func main() {
 		WindowDriver:       winDriver,
 		WebPageFetcher:     webPageFetcher,
 		Updater:            buildUpdaterDeps(cfg, logger),
+		Dialog:             dialogDriver,
 		Logger:             logger,
 	})
 	if err != nil {
@@ -456,6 +458,7 @@ func main() {
 	})
 	bus.attach(app)
 	winDriver.attach(app)
+	dialogDriver.attach(app)
 	winDriver.setGeometryHandler(func(geom session.WindowGeometry) {
 		if err := container.WindowCoordinator.UpdateWindowGeometry(ctx, geom); err != nil {
 			logger.Warn("window geometry update failed", "windowId", geom.WindowID, "error", err)
@@ -566,4 +569,49 @@ func buildUpdaterDeps(cfg config.AppConfig, logger *slog.Logger) *bootstrap.Upda
 		TargetOS:       runtime.GOOS,
 		TargetArch:     runtime.GOARCH,
 	}
+}
+
+type wailsDialogDriver struct {
+	mu  sync.Mutex
+	app *application.App
+}
+
+func (d *wailsDialogDriver) attach(app *application.App) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.app = app
+}
+
+func (d *wailsDialogDriver) SelectDirectory(_ context.Context, title string) (string, error) {
+	d.mu.Lock()
+	app := d.app
+	d.mu.Unlock()
+	if app == nil {
+		return "", errors.New("application not initialized")
+	}
+	if strings.TrimSpace(title) == "" {
+		title = "Select Folder"
+	}
+	return app.Dialog.OpenFile().
+		SetTitle(title).
+		CanChooseDirectories(true).
+		CanChooseFiles(false).
+		PromptForSingleSelection()
+}
+
+func (d *wailsDialogDriver) SelectFile(_ context.Context, title string) (string, error) {
+	d.mu.Lock()
+	app := d.app
+	d.mu.Unlock()
+	if app == nil {
+		return "", errors.New("application not initialized")
+	}
+	if strings.TrimSpace(title) == "" {
+		title = "Select File"
+	}
+	return app.Dialog.OpenFile().
+		SetTitle(title).
+		CanChooseDirectories(false).
+		CanChooseFiles(true).
+		PromptForSingleSelection()
 }

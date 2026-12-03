@@ -15,6 +15,7 @@ export interface SignedUpdateBadge {
 
 export interface RichStatusBarProps {
   mindName: string;
+  onOpenMindManager?: () => void;
   saveState: "saved" | "saving" | "unsaved";
   walActive?: boolean;
   syncStatus: SyncStatusSummary;
@@ -34,6 +35,7 @@ export interface RichStatusBarProps {
 
 export function RichStatusBar({
   mindName,
+  onOpenMindManager,
   saveState,
   walActive = true,
   syncStatus,
@@ -75,12 +77,36 @@ export function RichStatusBar({
       }}
     >
       <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
-        <span
-          data-testid="status-mind-name"
-          style={{ color: "var(--bd-pill-text, #e5c07b)", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}
-        >
-          <ThemeIcon name="brain" size={12} /> {mindName}
-        </span>
+        {onOpenMindManager ? (
+          <button
+            type="button"
+            data-testid="status-mind-name"
+            aria-label={`Switch or create Mind (${mindName})`}
+            title="Switch or create Mind"
+            onClick={onOpenMindManager}
+            style={{
+              background: "transparent",
+              border: "none",
+              padding: "0 2px",
+              color: "var(--bd-pill-text, #e5c07b)",
+              fontWeight: 600,
+              fontSize: "inherit",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              cursor: "pointer",
+            }}
+          >
+            <ThemeIcon name="brain" size={12} /> {mindName}
+          </button>
+        ) : (
+          <span
+            data-testid="status-mind-name"
+            style={{ color: "var(--bd-pill-text, #e5c07b)", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}
+          >
+            <ThemeIcon name="brain" size={12} /> {mindName}
+          </span>
+        )}
 
         <span
           style={{

@@ -371,3 +371,104 @@ func TestService_ConcurrentCreateMindDoesNotLoseRegistryEntries(t *testing.T) {
 		t.Fatalf("registry has %d entries, want %d (lost updates)", len(snap.Minds), n)
 	}
 }
+
+func TestService_ListMindsPrunesDeletedDirectories(t *testing.T) {
+	ctx := context.Background()
+	fss := newFSMap()
+	reg := NewMemoryRegistryStore()
+	svc, err := mind.NewService(mind.Dependencies{
+		DefaultMindsDir: "/virtual/minds",
+		Clock:           testkit.NewFixedClock(time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)),
+		EventBus:        testkit.NewInMemoryEventBus(),
+		SecretStore:     testkit.NewFakeSecretStore(nil),
+		Registry:        reg,
+		Scaffolder:      NewMemoryDirScaffolder(),
+		MindFSFactory:   fss.factory,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := svc.CreateMind(ctx, mind.CreateMindRequest{
+		MindID:  "mind_keep",
+		Name:    "Keep",
+		RootDir: "/virtual/minds/Keep",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.CreateMind(ctx, mind.CreateMindRequest{
+		MindID:  "mind_deleted",
+		Name:    "Deleted",
+		RootDir: "/virtual/minds/Deleted",
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate deleting the Mind directory on disk.
+	fss.mu.Lock()
+	delete(fss.fss, "/virtual/minds/Deleted")
+	fss.mu.Unlock()
+
+	summaries, err := svc.ListMinds(ctx)
+	if err != nil {
+		t.Fatalf("ListMinds failed: %v", err)
+	}
+	if len(summaries) != 1 || summaries[0].MindID != "mind_keep" {
+		t.Fatalf("expected only mind_keep after directory deletion, got %+v", summaries)
+	}
+}
+
+func TestService_RenameAndDeleteMindByID(t *testing.T) {
+	ctx := context.Background()
+	fss := newFSMap()
+	reg := NewMemoryRegistryStore()
+	svc, err := mind.NewService(mind.Dependencies{
+		DefaultMindsDir: "/virtual/minds",
+		Clock:           testkit.NewFixedClock(time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)),
+		EventBus:        testkit.NewInMemoryEventBus(),
+		SecretStore:     testkit.NewFakeSecretStore(nil),
+		Registry:        reg,
+		Scaffolder:      NewMemoryDirScaffolder(),
+		MindFSFactory:   fss.factory,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m1, err := svc.CreateMind(ctx, mind.CreateMindRequest{
+		MindID:  "mind_one",
+		Name:    "One",
+		RootDir: "/virtual/minds/One",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SwitchMindByID(ctx, m1.Manifest.MindID); err != nil {
+		t.Fatal(err)
+	}
+
+	renamed, err := svc.RenameMindByID(ctx, m1.Manifest.MindID, "Renamed One")
+	if err != nil {
+		t.Fatalf("RenameMindByID failed: %v", err)
+	}
+	if renamed.Manifest.Name != "Renamed One" {
+		t.Fatalf("expected Renamed One, got %q", renamed.Manifest.Name)
+	}
+	if svc.ActiveMind() == nil || svc.ActiveMind().Manifest.Name != "Renamed One" {
+		t.Fatalf("expected ActiveMind updated to Renamed One, got %+v", svc.ActiveMind())
+	}
+
+	if err := svc.DeleteMindByID(ctx, m1.Manifest.MindID); err != nil {
+		t.Fatalf("DeleteMindByID failed: %v", err)
+	}
+	if svc.ActiveMind() != nil {
+		t.Fatalf("expected ActiveMind nil after deleting active mind, got %+v", svc.ActiveMind())
+	}
+	list, err := svc.ListMinds(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(list) != 0 {
+		t.Fatalf("expected 0 minds after delete, got %+v", list)
+	}
+}

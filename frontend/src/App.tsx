@@ -19,6 +19,7 @@ import {
   type ConflictResolutionChoice,
   type DailyEventEntry,
   type MigrationExecutionResult,
+  type MigrationProgress,
   type UserPreferences,
   type MigrationPreviewReport,
   formatDuration,
@@ -74,6 +75,8 @@ export interface SystemGateway {
   checkForUpdates?: () => Promise<UpdateStatusEvent>;
   applySignedUpdate?: () => Promise<void>;
   subscribeUpdateStatus?: (handler: (status: UpdateStatusEvent) => void) => () => void;
+  selectDirectory?: (title?: string) => Promise<string | null>;
+  selectFile?: (title?: string) => Promise<string | null>;
 }
 
 export interface MindSummary {
@@ -138,6 +141,8 @@ export interface WorkspaceGateway {
   getWorkspaceState(): Promise<WorkspaceState>;
   createMind(name: string): Promise<WorkspaceState>;
   switchMind(mindId: string): Promise<WorkspaceState>;
+  renameMind?: (mindId: string, newName: string) => Promise<WorkspaceState>;
+  deleteMind?: (mindId: string) => Promise<WorkspaceState>;
   listFiles(): Promise<ExplorerItem[]>;
   readNote(relPath: string): Promise<NoteDocument>;
   createNote(relPath: string): Promise<NoteDocument>;
@@ -186,6 +191,7 @@ export interface WorkspaceGateway {
     mindName: string,
     scratchDecisions: Record<string, "keep_as_note" | "convert_to_event">,
   ) => Promise<MigrationExecutionResult>;
+  subscribeMigrationProgress?: (handler: (progress: MigrationProgress) => void) => () => void;
   getSyncSettings?: () => Promise<SyncSettingsConfig & { hasSavedPassphrase?: boolean }>;
   saveSyncSettings?: (
     cfg: SyncSettingsConfig,
@@ -284,6 +290,10 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [workspaceLoaded, setWorkspaceLoaded] = useState(!workspaceGateway);
   const [newMindName, setNewMindName] = useState("Personal");
   const [creatingMind, setCreatingMind] = useState(false);
+  const [mindManagerOpen, setMindManagerOpen] = useState(false);
+  const [renamingMindId, setRenamingMindId] = useState<string | null>(null);
+  const [renameMindValue, setRenameMindValue] = useState("");
+  const [confirmDeleteMindId, setConfirmDeleteMindId] = useState<string | null>(null);
 
   const [noteBuffers, setNoteBuffers] = useState<Record<string, string>>({});
   const [loadedNotes, setLoadedNotes] = useState<Record<string, boolean>>({});
@@ -293,7 +303,10 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [todos, setTodos] = useState<BackendTodo[]>([]);
   const loadedNotesRef = useRef<Record<string, boolean>>({});
   loadedNotesRef.current = loadedNotes;
+  const failedNotesRef = useRef<Set<string>>(new Set());
   const [migrationOpen, setMigrationOpen] = useState(false);
+  const [migrationProgress, setMigrationProgress] = useState<MigrationProgress | null>(null);
+  const [activeInitialPanes, setActiveInitialPanes] = useState<PaneTabState[] | undefined>(initialPanes);
   const [syncSettingsOpen, setSyncSettingsOpen] = useState(false);
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [syncSettings, setSyncSettings] = useState<
@@ -390,11 +403,16 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const loadingDailyRef = useRef<Set<string>>(new Set());
   const openSeqRef = useRef(0);
 
+  const ensureNoteLoadedRef = useRef<((relPath: string) => void) | null>(null);
   const queueOpenUri = useCallback((uri: string, title?: string) => {
+    failedNotesRef.current.delete(uri);
     openSeqRef.current += 1;
     setRequestOpenUri({ uri, title, seq: openSeqRef.current });
     if (!uri.includes("://")) {
       setActiveNoteUri(uri);
+      if (detectDocumentKind(uri) === "unsupported") {
+        ensureNoteLoadedRef.current?.(uri);
+      }
     }
   }, []);
 
@@ -494,6 +512,16 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       active = false;
     };
   }, [workspaceGateway]);
+
+  useEffect(() => {
+    if (!migrationOpen || !workspaceGateway?.subscribeMigrationProgress) {
+      setMigrationProgress(null);
+      return;
+    }
+    return workspaceGateway.subscribeMigrationProgress((ev) => {
+      setMigrationProgress(ev);
+    });
+  }, [migrationOpen, workspaceGateway]);
 
   useEffect(() => {
     if (!workspaceGateway?.subscribeSyncStatus) {
@@ -723,7 +751,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     (relPath: string) => {
       if (
         !workspaceGateway ||
-        loadedNotes[relPath] ||
+        loadedNotesRef.current[relPath] ||
+        failedNotesRef.current.has(relPath) ||
         loadingNotesRef.current.has(relPath) ||
         movedAwayPathsRef.current.has(relPath)
       ) {
@@ -733,10 +762,14 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       workspaceGateway
         .readNote(relPath)
         .then((doc) => {
+          failedNotesRef.current.delete(relPath);
+          loadedNotesRef.current[relPath] = true;
           setLoadedNotes((prev) => ({ ...prev, [relPath]: true }));
           setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
         })
         .catch((err: unknown) => {
+          failedNotesRef.current.add(relPath);
+          loadedNotesRef.current[relPath] = false;
           setLoadedNotes((prev) => ({ ...prev, [relPath]: false }));
           setError(err instanceof Error ? err.message : `Failed to open ${relPath}`);
         })
@@ -744,8 +777,9 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
           loadingNotesRef.current.delete(relPath);
         });
     },
-    [loadedNotes, workspaceGateway],
+    [workspaceGateway],
   );
+  ensureNoteLoadedRef.current = ensureNoteLoaded;
 
   const ensureDailyLoaded = useCallback(
     (date: string) => {
@@ -836,6 +870,100 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     }
   }, [ensureDailyLoaded, ensureNoteLoaded, openTabUris, workspace?.activeMind, workspaceGateway]);
 
+  const activateMindState = useCallback(
+    async (nextState: WorkspaceState) => {
+      for (const timer of Object.values(saveTimersRef.current)) {
+        clearTimeout(timer);
+      }
+      saveTimersRef.current = {};
+      pendingSavesRef.current = {};
+      loadedNotesRef.current = {};
+      failedNotesRef.current.clear();
+      setLoadedNotes({});
+      setNoteBuffers({});
+      setDailyNotesByDate({});
+      setOpenTabUris([]);
+      setRequestOpenUri(null);
+      setRequestRenameTab(null);
+      setActiveInitialPanes(undefined);
+      setTodos([]);
+      setLastTranscript(null);
+      setLastRecordingResult(null);
+      setSaveState("saved");
+      setError(null);
+      setWorkspace(nextState);
+      if (workspaceGateway) {
+        const todoList = await workspaceGateway.listTodos("all");
+        setTodos(todoList ?? []);
+      }
+    },
+    [workspaceGateway],
+  );
+  ensureNoteLoadedRef.current = ensureNoteLoaded;
+
+  const handleSwitchMind = useCallback(
+    async (mindId: string) => {
+      if (!workspaceGateway || !mindId || mindId === workspace?.activeMind?.mindId) {
+        return;
+      }
+      try {
+        const nextState = await workspaceGateway.switchMind(mindId);
+        await activateMindState(nextState);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to switch Mind");
+      }
+    },
+    [activateMindState, workspace?.activeMind?.mindId, workspaceGateway],
+  );
+
+  const handleRenameMind = useCallback(
+    async (mindId: string, newName: string) => {
+      const trimmed = newName.trim();
+      if (!workspaceGateway?.renameMind || !mindId || !trimmed) {
+        return;
+      }
+      setCreatingMind(true);
+      try {
+        const nextState = await workspaceGateway.renameMind(mindId, trimmed);
+        setWorkspace(nextState);
+        setRenamingMindId(null);
+        setRenameMindValue("");
+        setError(null);
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to rename Mind");
+      } finally {
+        setCreatingMind(false);
+      }
+    },
+    [workspaceGateway],
+  );
+
+  const handleDeleteMind = useCallback(
+    async (mindId: string) => {
+      if (!workspaceGateway?.deleteMind || !mindId) {
+        return;
+      }
+      const deletedActive = mindId === workspace?.activeMind?.mindId;
+      setCreatingMind(true);
+      try {
+        const nextState = await workspaceGateway.deleteMind(mindId);
+        setConfirmDeleteMindId(null);
+        setMindManagerOpen(false);
+        if (deletedActive) {
+          await activateMindState(nextState);
+        } else {
+          setWorkspace(nextState);
+          setError(null);
+        }
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to delete Mind");
+      } finally {
+        setCreatingMind(false);
+      }
+    },
+    [activateMindState, workspace?.activeMind?.mindId, workspaceGateway],
+  );
+
   const handleCreateMind = async (e: FormEvent) => {
     e.preventDefault();
     if (!workspaceGateway || !newMindName.trim()) {
@@ -844,8 +972,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     setCreatingMind(true);
     try {
       const next = await workspaceGateway.createMind(newMindName.trim());
-      setWorkspace(next);
-      setError(null);
+      await activateMindState(next);
+      setMindManagerOpen(false);
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to create Mind");
     } finally {
@@ -860,6 +988,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       }
       try {
         const doc = await workspaceGateway.createNote(relPath);
+        failedNotesRef.current.delete(doc.relPath);
+        loadedNotesRef.current[doc.relPath] = true;
         setLoadedNotes((prev) => ({ ...prev, [doc.relPath]: true }));
         setNoteBuffers((prev) => ({ ...prev, [doc.relPath]: doc.content }));
         await refreshWorkspaceFilesAndTodos();
@@ -1380,6 +1510,33 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           />
         );
       }
+      if (loadedNotes[tab.uri] === false) {
+        return (
+          <div
+            style={{
+              padding: "16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+              alignItems: "flex-start",
+            }}
+          >
+            <span style={{ color: "var(--bd-text-muted, #abb2bf)", fontSize: "13px" }}>
+              Could not load <strong>{tab.uri}</strong>. The file may have been moved or deleted.
+            </span>
+            <button
+              type="button"
+              className="bd-btn bd-btn-primary"
+              onClick={() => {
+                failedNotesRef.current.delete(tab.uri);
+                ensureNoteLoaded(tab.uri);
+              }}
+            >
+              Retry
+            </button>
+          </div>
+        );
+      }
       const value = noteBuffers[tab.uri] ?? `# ${tab.title}\n`;
       return (
         <MarkdownLiveEditor
@@ -1408,12 +1565,14 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       availableWikiTargets,
       codeBlockRegistry,
       dailyNotesByDate,
+      ensureNoteLoaded,
       handleClipboardError,
       handleImportClipboardAsset,
       handleNoteChange,
       handleOpenWikiLink,
       handleToggleTodo,
       loadEventCard,
+      loadedNotes,
       noteBuffers,
       effectiveTheme,
       preferences.timeFormat,
@@ -1537,9 +1696,17 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         windowId={windowId}
         isDetachedWindow={isDetachedWindow}
         mindName={activeMindName}
+        onOpenMindManager={
+          workspaceGateway
+            ? () => {
+                setNewMindName("");
+                setMindManagerOpen(true);
+              }
+            : undefined
+        }
         mindPath={activeMindPath}
         files={workspace?.files ?? []}
-        initialPanes={initialPanes}
+        initialPanes={activeInitialPanes}
         requestOpenUri={requestOpenUri}
         requestRenameTab={requestRenameTab}
         onOpenTabsChange={setOpenTabUris}
@@ -1825,6 +1992,14 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         isOpen={preferencesOpen}
         preferences={preferences}
         onChangePreferences={handleChangePreferences}
+        onCreateMind={
+          workspaceGateway
+            ? () => {
+                setNewMindName("");
+                setMindManagerOpen(true);
+              }
+            : undefined
+        }
         onOpenMigrationWizard={
           workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
             ? () => setMigrationOpen(true)
@@ -1838,22 +2013,263 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         renderPluginsPanel={renderPluginsSection}
         onClose={() => setPreferencesOpen(false)}
       />
+      {mindManagerOpen && (
+        <div
+          className="bd-modal-backdrop"
+          onKeyDown={(e) => {
+            if (e.key === "Escape" && !creatingMind) {
+              setMindManagerOpen(false);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Minds"
+            className="bd-modal-dialog"
+            style={{ width: "min(480px, 92vw)", maxHeight: "82vh", overflowY: "auto" }}
+          >
+            <div className="bd-daily-card-header">
+              <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-text, #dcdfe4)" }}>
+                Minds
+              </span>
+              <button
+                type="button"
+                className="bd-btn"
+                aria-label="Close Minds"
+                disabled={creatingMind}
+                onClick={() => setMindManagerOpen(false)}
+              >
+                ×
+              </button>
+            </div>
+
+            <div className="bd-todo-group" style={{ gap: "6px" }}>
+              <span className="bd-todo-group-header">Select Mind</span>
+              {(workspace?.minds ?? []).map((m) => {
+                const isCurrent = m.mindId === workspace?.activeMind?.mindId;
+                const isRenaming = renamingMindId === m.mindId;
+                const isConfirmingDelete = confirmDeleteMindId === m.mindId;
+                return (
+                  <div
+                    key={m.mindId}
+                    className="bd-daily-card"
+                    style={{
+                      gap: "6px",
+                      borderColor: isCurrent
+                        ? "var(--bd-link-color, #61afef)"
+                        : "var(--bd-border, #2c313a)",
+                    }}
+                  >
+                    {isRenaming ? (
+                      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                        <input
+                          type="text"
+                          className="bd-input"
+                          aria-label={`Rename ${m.name} to`}
+                          value={renameMindValue}
+                          onChange={(e) => setRenameMindValue(e.target.value)}
+                          disabled={creatingMind}
+                          style={{ flex: 1 }}
+                          autoFocus
+                        />
+                        <button
+                          type="button"
+                          className="bd-btn bd-btn-primary"
+                          disabled={creatingMind || !renameMindValue.trim()}
+                          onClick={() => void handleRenameMind(m.mindId, renameMindValue)}
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          className="bd-btn"
+                          disabled={creatingMind}
+                          onClick={() => {
+                            setRenamingMindId(null);
+                            setRenameMindValue("");
+                          }}
+                        >
+                          Cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="bd-daily-card-header" style={{ gap: "8px" }}>
+                        <button
+                          type="button"
+                          disabled={creatingMind}
+                          onClick={() => {
+                            setMindManagerOpen(false);
+                            if (!isCurrent) {
+                              void handleSwitchMind(m.mindId);
+                            }
+                          }}
+                          style={{
+                            flex: 1,
+                            textAlign: "left",
+                            background: "transparent",
+                            border: "none",
+                            padding: 0,
+                            cursor: "pointer",
+                            display: "flex",
+                            flexDirection: "column",
+                            gap: "2px",
+                          }}
+                        >
+                          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontWeight: 600, fontSize: "13px", color: "var(--bd-text, #dcdfe4)" }}>
+                            <span>{m.name}</span>
+                            {isCurrent && <span className="bd-pill">Active</span>}
+                          </span>
+                          <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)" }}>
+                            {m.rootDir}
+                          </span>
+                        </button>
+                        <div style={{ display: "flex", gap: "4px", flexShrink: 0 }}>
+                          {workspaceGateway?.renameMind ? (
+                            <button
+                              type="button"
+                              className="bd-btn"
+                              aria-label={`Rename ${m.name}`}
+                              disabled={creatingMind}
+                              onClick={() => {
+                                setConfirmDeleteMindId(null);
+                                setRenamingMindId(m.mindId);
+                                setRenameMindValue(m.name);
+                              }}
+                              style={{ fontSize: "11px", padding: "2px 6px" }}
+                            >
+                              Rename
+                            </button>
+                          ) : null}
+                          {workspaceGateway?.deleteMind ? (
+                            <button
+                              type="button"
+                              className="bd-btn"
+                              aria-label={`Delete ${m.name}`}
+                              disabled={creatingMind}
+                              onClick={() => {
+                                setRenamingMindId(null);
+                                setConfirmDeleteMindId(m.mindId);
+                              }}
+                              style={{ fontSize: "11px", padding: "2px 6px" }}
+                            >
+                              Delete
+                            </button>
+                          ) : null}
+                        </div>
+                      </div>
+                    )}
+                    {isConfirmingDelete && (
+                      <div
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "8px",
+                          paddingTop: "6px",
+                          borderTop: "1px solid var(--bd-border, #2c313a)",
+                          fontSize: "12px",
+                        }}
+                      >
+                        <span style={{ color: "var(--bd-danger-text, #e06c75)" }}>
+                          Delete &ldquo;{m.name}&rdquo; and its files?
+                        </span>
+                        <div style={{ display: "flex", gap: "6px" }}>
+                          <button
+                            type="button"
+                            className="bd-btn"
+                            disabled={creatingMind}
+                            onClick={() => setConfirmDeleteMindId(null)}
+                          >
+                            Cancel
+                          </button>
+                          <button
+                            type="button"
+                            className="bd-btn bd-btn-primary"
+                            disabled={creatingMind}
+                            onClick={() => void handleDeleteMind(m.mindId)}
+                          >
+                            Confirm Delete
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+
+            <form
+              onSubmit={handleCreateMind}
+              className="bd-todo-group"
+              style={{
+                gap: "8px",
+                borderTop: "1px solid var(--bd-border, #2c313a)",
+                paddingTop: "12px",
+              }}
+            >
+              <span className="bd-todo-group-header">Create New Mind</span>
+              <label
+                htmlFor="bd-create-mind-name"
+                style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}
+              >
+                Mind Name
+              </label>
+              <div style={{ display: "flex", gap: "8px" }}>
+                <input
+                  id="bd-create-mind-name"
+                  type="text"
+                  className="bd-input"
+                  style={{ flex: 1 }}
+                  placeholder="Work"
+                  value={newMindName}
+                  onChange={(e) => setNewMindName(e.target.value)}
+                  disabled={creatingMind}
+                />
+                <button
+                  type="submit"
+                  className="bd-btn bd-btn-primary"
+                  disabled={creatingMind || !newMindName.trim()}
+                >
+                  {creatingMind ? "Creating..." : "Create Mind"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
       {workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration ? (
         <MigrationWizardModal
           isOpen={migrationOpen}
-          onClose={() => setMigrationOpen(false)}
+          onClose={() => {
+            setMigrationProgress(null);
+            setMigrationOpen(false);
+          }}
+          onBrowseDirectory={
+            gateway.selectDirectory
+              ? () => gateway.selectDirectory!("Select Obsidian Vault Directory")
+              : undefined
+          }
           onPreview={workspaceGateway.previewObsidianMigration}
-          onExecute={workspaceGateway.executeObsidianMigration}
-          onOpenMind={async () => {
-            const state = await workspaceGateway.getWorkspaceState();
-            setWorkspace(state);
-            setLoadedNotes({});
-            setNoteBuffers({});
-            setDailyNotesByDate({});
-            setOpenTabUris([]);
-            setError(null);
-            const todoList = await workspaceGateway.listTodos("all");
-            setTodos(todoList ?? []);
+          onExecute={async (sourceDir, mindName, scratchDecisions) => {
+            setMigrationProgress(null);
+            return workspaceGateway.executeObsidianMigration!(
+              sourceDir,
+              mindName,
+              scratchDecisions,
+            );
+          }}
+          progress={migrationProgress}
+          onOpenMind={async (targetMindName) => {
+            let state = await workspaceGateway.getWorkspaceState();
+            if (state.activeMind?.name !== targetMindName) {
+              const target = state.minds.find((m) => m.name === targetMindName);
+              if (target) {
+                state = await workspaceGateway.switchMind(target.mindId);
+              }
+            }
+            await activateMindState(state);
+            setMigrationProgress(null);
             setMigrationOpen(false);
           }}
         />

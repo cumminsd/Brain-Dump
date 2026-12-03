@@ -67,6 +67,7 @@ export interface ImportedAssetDTO {
  * MigrationExecutionResult is the JSON-friendly outcome of executing an Obsidian migration.
  */
 export interface MigrationExecutionResult {
+    "mindId": string;
     "mindName": string;
     "mindRoot": string;
     "eventsWritten": number;

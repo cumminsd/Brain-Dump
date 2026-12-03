@@ -62,6 +62,32 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 		loc = s.clock.Now().Location()
 	}
 
+	lastPct := -1
+	emitProgress := func(phase, message string, completed, total, startPct, endPct int) {
+		if opts.OnProgress == nil {
+			return
+		}
+		pct := startPct
+		if total > 0 && endPct > startPct {
+			pct = startPct + (completed*(endPct-startPct))/total
+		}
+		if pct > 100 {
+			pct = 100
+		}
+		if pct == lastPct && completed != total && phase != "scanning" && phase != "verifying" && phase != "complete" {
+			return
+		}
+		lastPct = pct
+		opts.OnProgress(ProgressEvent{
+			Phase:     phase,
+			Message:   message,
+			Completed: completed,
+			Total:     total,
+			Percent:   pct,
+		})
+	}
+
+	emitProgress("scanning", "Scanning Obsidian vault...", 0, 1, 0, 5)
 	scanned, err := scanVault(ctx, sourceDir, targetMindName, loc, s.clock.Now())
 	if err != nil {
 		return ExecuteResult{}, err
@@ -75,7 +101,9 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 	}
 	assetTargetBySource := make(map[string]string, len(report.PlannedAssets))
 	assetSHAByTarget := make(map[string]string, len(report.PlannedAssets))
-	for _, asset := range report.PlannedAssets {
+	totalAssets := len(report.PlannedAssets)
+	emitProgress("assets", fmt.Sprintf("Copying assets (0/%d)...", totalAssets), 0, totalAssets, 5, 25)
+	for i, asset := range report.PlannedAssets {
 		if ctx.Err() != nil {
 			return ExecuteResult{}, ctx.Err()
 		}
@@ -98,6 +126,7 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 		sum := sha256.Sum256(raw)
 		assetTargetBySource[asset.SourcePath] = routed.RelPath
 		assetSHAByTarget[routed.RelPath] = hex.EncodeToString(sum[:])
+		emitProgress("assets", fmt.Sprintf("Copying assets (%d/%d)...", i+1, totalAssets), i+1, totalAssets, 5, 25)
 	}
 
 	// 2. Apply user scratch decisions with exact event path tracking and per-date minute offsets.
@@ -145,7 +174,9 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 	// 3. Write all Events and collect reverse links per resolved target note.
 	noteLinksMap := make(map[string][]events.LinkedEventRef)
 	writtenEvents := make([]string, 0, len(eventsToWrite))
-	for _, ev := range eventsToWrite {
+	totalEvents := len(eventsToWrite)
+	emitProgress("events", fmt.Sprintf("Writing events (0/%d)...", totalEvents), 0, totalEvents, 25, 65)
+	for i, ev := range eventsToWrite {
 		if ctx.Err() != nil {
 			return ExecuteResult{}, ctx.Err()
 		}
@@ -168,12 +199,15 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 			return ExecuteResult{}, fmt.Errorf("write event %s: %w", ev.EventPath, err)
 		}
 		writtenEvents = append(writtenEvents, ev.EventPath)
+		emitProgress("events", fmt.Sprintf("Writing events (%d/%d)...", i+1, totalEvents), i+1, totalEvents, 25, 65)
 	}
 
 	// 4. Write all Notes with rewritten asset links and canonical ## Events footers.
 	writtenNotesMap := make(map[string]struct{}, len(report.PlannedNotes))
 	writtenNotes := make([]string, 0, len(report.PlannedNotes))
-	for _, note := range report.PlannedNotes {
+	totalNotes := len(report.PlannedNotes)
+	emitProgress("notes", fmt.Sprintf("Writing notes (0/%d)...", totalNotes), 0, totalNotes, 65, 90)
+	for i, note := range report.PlannedNotes {
 		if ctx.Err() != nil {
 			return ExecuteResult{}, ctx.Err()
 		}
@@ -186,6 +220,7 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 		}
 		writtenNotesMap[note.TargetPath] = struct{}{}
 		writtenNotes = append(writtenNotes, note.TargetPath)
+		emitProgress("notes", fmt.Sprintf("Writing notes (%d/%d)...", i+1, totalNotes), i+1, totalNotes, 65, 90)
 	}
 
 	// Materialize any linked notes that didn't exist as separate files in the source vault.
@@ -237,10 +272,12 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 	}
 
 	// 5. Stage 4 Verification.
+	emitProgress("verifying", "Verifying links, checksums, and todos...", 0, 1, 90, 99)
 	verification, err := verifyMigration(ctx, dstFS, writtenEvents, writtenNotes, assetSHAByTarget, report.SourceTodoCount)
 	if err != nil {
 		return ExecuteResult{}, err
 	}
+	emitProgress("complete", "Import complete.", 1, 1, 100, 100)
 
 	return ExecuteResult{
 		MindName:      targetMindName,

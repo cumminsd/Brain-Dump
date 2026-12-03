@@ -69,6 +69,7 @@ export type {
   MigrationPreviewReport,
   MigrationVerificationSummary,
   MigrationExecutionResult,
+  MigrationProgress,
   MigrationWizardModalProps,
 } from "./MigrationWizardModal";
 

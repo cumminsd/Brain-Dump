@@ -201,6 +201,7 @@ export interface PreferencesModalProps {
   preferences: UserPreferences;
   onChangePreferences: (next: UserPreferences) => void;
   onOpenMigrationWizard?: () => void;
+  onCreateMind?: () => void;
   onOpenSyncSettings?: () => void;
   renderPluginsPanel?: () => ReactNode;
   onClose: () => void;
@@ -211,6 +212,7 @@ export function PreferencesModal({
   preferences,
   onChangePreferences,
   onOpenMigrationWizard,
+  onCreateMind,
   onOpenSyncSettings,
   renderPluginsPanel,
   onClose,
@@ -583,7 +585,7 @@ export function PreferencesModal({
           <span>Show editor line numbers</span>
         </label>
 
-        {(onOpenMigrationWizard || onOpenSyncSettings || renderPluginsPanel) && (
+        {(onOpenMigrationWizard || onCreateMind || onOpenSyncSettings || renderPluginsPanel) && (
           <div
             style={{
               borderTop: "1px solid var(--bd-border, #282c34)",
@@ -595,6 +597,26 @@ export function PreferencesModal({
           >
             <span style={{ fontWeight: 600 }}>Integrations &amp; Tools</span>
             <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+              {onCreateMind && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onClose();
+                    onCreateMind();
+                  }}
+                  style={{
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-link-color, #61afef)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                    padding: "6px 10px",
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Create New Mind...
+                </button>
+              )}
               {onOpenMigrationWizard && (
                 <button
                   type="button"

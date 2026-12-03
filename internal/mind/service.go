@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -573,8 +574,38 @@ func (s *Service) ListMinds(ctx context.Context) ([]MindSummary, error) {
 	}
 
 	byRoot := make(map[string]RegistryEntry, len(snap.Minds))
+	staleRoots := make(map[string]bool)
 	for _, entry := range snap.Minds {
-		byRoot[filepath.Clean(entry.RootDir)] = entry
+		cleanDir := filepath.Clean(entry.RootDir)
+		mindFS, fsErr := s.deps.MindFSFactory(cleanDir)
+		if fsErr != nil {
+			staleRoots[cleanDir] = true
+			continue
+		}
+		if _, readErr := mindFS.ReadFile(ctx, ManifestRelPath); readErr != nil {
+			if errors.Is(readErr, ports.ErrFileNotFound) || errors.Is(readErr, fs.ErrNotExist) {
+				staleRoots[cleanDir] = true
+				continue
+			}
+		}
+		byRoot[cleanDir] = entry
+	}
+	if len(staleRoots) > 0 {
+		s.mu.Lock()
+		if latest, loadErr := s.deps.Registry.Load(ctx); loadErr == nil {
+			kept := make([]RegistryEntry, 0, len(latest.Minds))
+			for _, e := range latest.Minds {
+				if !staleRoots[filepath.Clean(e.RootDir)] {
+					kept = append(kept, e)
+				}
+			}
+			latest.Minds = kept
+			if staleRoots[filepath.Clean(latest.ActiveRootDir)] {
+				latest.ActiveRootDir = ""
+			}
+			_ = s.deps.Registry.Save(ctx, latest)
+		}
+		s.mu.Unlock()
 	}
 
 	subdirs, err := s.deps.Scaffolder.ListSubdirs(s.deps.DefaultMindsDir)
@@ -731,4 +762,82 @@ func (s *Service) UpdateSyncConfig(ctx context.Context, syncCfg *SyncConfig) (*M
 	}
 	s.active = updated
 	return updated, nil
+}
+
+// RenameMindByID updates the Mind's display name in .braindump/mind.json and the Mind registry.
+func (s *Service) RenameMindByID(ctx context.Context, mindID, newName string) (*Mind, error) {
+	trimmedID := strings.TrimSpace(mindID)
+	trimmedName := strings.TrimSpace(newName)
+	if trimmedID == "" {
+		return nil, ErrMindNotFound
+	}
+	if trimmedName == "" {
+		return nil, errors.New("mind name cannot be empty")
+	}
+
+	minds, err := s.ListMinds(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var rootDir string
+	for _, m := range minds {
+		if m.MindID == trimmedID {
+			rootDir = m.RootDir
+			break
+		}
+	}
+	if rootDir == "" {
+		return nil, ErrMindNotFound
+	}
+
+	loaded, err := s.loadExistingMind(ctx, rootDir)
+	if err != nil {
+		return nil, err
+	}
+	loaded.Manifest.Name = trimmedName
+	return s.UpdateManifest(ctx, loaded.RootDir, loaded.Manifest)
+}
+
+// DeleteMindByID removes the Mind from the registry and clears ActiveMind if it was active.
+func (s *Service) DeleteMindByID(ctx context.Context, mindID string) error {
+	trimmedID := strings.TrimSpace(mindID)
+	if trimmedID == "" {
+		return ErrMindNotFound
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	snap, err := s.deps.Registry.Load(ctx)
+	if err != nil {
+		return err
+	}
+	var removedRoot string
+	kept := make([]RegistryEntry, 0, len(snap.Minds))
+	for _, entry := range snap.Minds {
+		if entry.MindID == trimmedID {
+			removedRoot = filepath.Clean(entry.RootDir)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if removedRoot == "" && (s.active == nil || s.active.Manifest.MindID != trimmedID) {
+		return ErrMindNotFound
+	}
+	snap.Minds = kept
+	if removedRoot != "" && filepath.Clean(snap.ActiveRootDir) == removedRoot {
+		snap.ActiveRootDir = ""
+	}
+	if err := s.deps.Registry.Save(ctx, snap); err != nil {
+		return err
+	}
+	if removedRoot != "" {
+		if mindFS, fsErr := s.deps.MindFSFactory(removedRoot); fsErr == nil {
+			_ = mindFS.Remove(ctx, ManifestRelPath, ports.WriteScopeSystem)
+		}
+	}
+	if s.active != nil && s.active.Manifest.MindID == trimmedID {
+		s.active = nil
+	}
+	return nil
 }

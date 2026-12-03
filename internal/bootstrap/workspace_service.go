@@ -282,38 +282,82 @@ func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceStat
 	}, nil
 }
 
-// CreateMind creates a new Mind with the given name and returns the updated WorkspaceState.
+// CreateMind creates a new Mind with the given name, activates it, and returns the updated WorkspaceState.
 func (s *WorkspaceService) CreateMind(ctx context.Context, name string) (WorkspaceState, error) {
+	created, err := s.createMindRecord(ctx, name)
+	if err != nil {
+		return WorkspaceState{}, err
+	}
+	if _, err := s.mindSvc.SwitchMindByID(ctx, created.Manifest.MindID); err != nil {
+		return WorkspaceState{}, err
+	}
+	return s.GetWorkspaceState(ctx)
+}
+
+func (s *WorkspaceService) createMindRecord(ctx context.Context, name string) (*mind.Mind, error) {
 	trimmed := strings.TrimSpace(name)
 	if trimmed == "" {
-		return WorkspaceState{}, errors.New("mind name cannot be empty")
+		return nil, errors.New("mind name cannot be empty")
 	}
 	if strings.TrimSpace(s.defaultMindsDir) == "" {
-		return WorkspaceState{}, errors.New("defaultMindsDir is not configured")
+		return nil, errors.New("defaultMindsDir is not configured")
 	}
 	dirName := strings.ReplaceAll(trimmed, "/", "-")
 	dirName = strings.ReplaceAll(dirName, "\\", "-")
 	if dirName == "." || dirName == ".." || strings.Contains(dirName, "..") {
-		return WorkspaceState{}, errors.New("invalid mind name")
+		return nil, errors.New("invalid mind name")
 	}
 	rootDir := filepath.Join(s.defaultMindsDir, dirName)
 	rel, relErr := filepath.Rel(filepath.Clean(s.defaultMindsDir), filepath.Clean(rootDir))
 	if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
-		return WorkspaceState{}, errors.New("mind directory escapes defaultMindsDir")
+		return nil, errors.New("mind directory escapes defaultMindsDir")
 	}
-	if _, err := s.mindSvc.CreateMind(ctx, mind.CreateMindRequest{
+	return s.mindSvc.CreateMind(ctx, mind.CreateMindRequest{
 		RootDir: rootDir,
 		Name:    trimmed,
-	}); err != nil {
-		return WorkspaceState{}, err
-	}
-	return s.GetWorkspaceState(ctx)
+	})
 }
 
 // SwitchMind activates an existing Mind by ID and returns the updated WorkspaceState.
 func (s *WorkspaceService) SwitchMind(ctx context.Context, mindID string) (WorkspaceState, error) {
 	if _, err := s.mindSvc.SwitchMindByID(ctx, strings.TrimSpace(mindID)); err != nil {
 		return WorkspaceState{}, err
+	}
+	return s.GetWorkspaceState(ctx)
+}
+
+// RenameMind renames an existing Mind by ID and returns the updated WorkspaceState.
+func (s *WorkspaceService) RenameMind(ctx context.Context, mindID, newName string) (WorkspaceState, error) {
+	if _, err := s.mindSvc.RenameMindByID(ctx, mindID, newName); err != nil {
+		return WorkspaceState{}, err
+	}
+	return s.GetWorkspaceState(ctx)
+}
+
+// DeleteMind unregisters an existing Mind, removes its directory on disk, and returns the updated WorkspaceState.
+func (s *WorkspaceService) DeleteMind(ctx context.Context, mindID string) (WorkspaceState, error) {
+	trimmedID := strings.TrimSpace(mindID)
+	if trimmedID == "" {
+		return WorkspaceState{}, errors.New("mindId cannot be empty")
+	}
+	minds, err := s.mindSvc.ListMinds(ctx)
+	if err != nil {
+		return WorkspaceState{}, err
+	}
+	var targetRoot string
+	for _, m := range minds {
+		if m.MindID == trimmedID {
+			targetRoot = m.RootDir
+			break
+		}
+	}
+	if err := s.mindSvc.DeleteMindByID(ctx, trimmedID); err != nil {
+		return WorkspaceState{}, err
+	}
+	if targetRoot != "" {
+		if rmErr := os.RemoveAll(targetRoot); rmErr != nil {
+			s.logger.Warn("failed removing deleted mind directory", "mindId", trimmedID, "rootDir", targetRoot, "err", rmErr)
+		}
 	}
 	return s.GetWorkspaceState(ctx)
 }
@@ -1050,6 +1094,7 @@ type MigrationPreviewReport struct {
 
 // MigrationExecutionResult is the JSON-friendly outcome of executing an Obsidian migration.
 type MigrationExecutionResult struct {
+	MindID        string                     `json:"mindId"`
 	MindName      string                     `json:"mindName"`
 	MindRoot      string                     `json:"mindRoot"`
 	EventsWritten int                        `json:"eventsWritten"`
@@ -1075,6 +1120,18 @@ func (s *WorkspaceService) PreviewObsidianMigration(ctx context.Context, sourceD
 		"warnings", len(report.Warnings),
 		"durationMs", s.clock.Now().Sub(started).Milliseconds(),
 	)
+	unreferenced := report.UnreferencedAssets
+	if unreferenced == nil {
+		unreferenced = []string{}
+	}
+	scratch := report.ScratchItems
+	if scratch == nil {
+		scratch = []migrate.ScratchItem{}
+	}
+	warnings := report.Warnings
+	if warnings == nil {
+		warnings = []string{}
+	}
 	return MigrationPreviewReport{
 		SourceRoot:         report.SourceRoot,
 		TargetMindName:     report.TargetMindName,
@@ -1083,9 +1140,9 @@ func (s *WorkspaceService) PreviewObsidianMigration(ctx context.Context, sourceD
 		PlannedEventsCount: len(report.PlannedEvents),
 		PlannedNotesCount:  len(report.PlannedNotes),
 		PlannedAssetsCount: len(report.PlannedAssets),
-		UnreferencedAssets: report.UnreferencedAssets,
-		ScratchItems:       report.ScratchItems,
-		Warnings:           report.Warnings,
+		UnreferencedAssets: unreferenced,
+		ScratchItems:       scratch,
+		Warnings:           warnings,
 	}, nil
 }
 
@@ -1107,19 +1164,16 @@ func (s *WorkspaceService) ExecuteObsidianMigration(ctx context.Context, sourceD
 		prevActiveID = prev.Manifest.MindID
 	}
 
-	if _, err := s.CreateMind(ctx, mindName); err != nil {
-		s.logger.Error("obsidian migration failed creating mind", "mindName", mindName, "err", err)
-		return MigrationExecutionResult{}, err
-	}
-	active, err := s.requireActiveMind(ctx)
+	created, err := s.createMindRecord(ctx, mindName)
 	if err != nil {
+		s.logger.Error("obsidian migration failed creating mind", "mindName", mindName, "err", err)
 		return MigrationExecutionResult{}, err
 	}
 
 	rollbackMind := func() {
-		if active.RootDir != "" {
-			if rmErr := os.RemoveAll(active.RootDir); rmErr != nil {
-				s.logger.Warn("failed removing rolled-back migration mind dir", "rootDir", active.RootDir, "err", rmErr)
+		if created.RootDir != "" {
+			if rmErr := os.RemoveAll(created.RootDir); rmErr != nil {
+				s.logger.Warn("failed removing rolled-back migration mind dir", "rootDir", created.RootDir, "err", rmErr)
 			}
 		}
 		if prevActiveID != "" {
@@ -1129,34 +1183,52 @@ func (s *WorkspaceService) ExecuteObsidianMigration(ctx context.Context, sourceD
 		}
 	}
 
-	res, err := s.migrateSvc.Execute(ctx, sourceDir, active.FS, active.Manifest.Name, migrate.ExecuteOptions{
+	res, err := s.migrateSvc.Execute(ctx, sourceDir, created.FS, created.Manifest.Name, migrate.ExecuteOptions{
 		ScratchDecisions: decisions,
 		Location:         s.clock.Now().Location(),
+		OnProgress: func(ev migrate.ProgressEvent) {
+			if s.bus != nil {
+				s.bus.Emit("migration:progress", ev)
+			}
+		},
 	})
 	if err != nil {
-		s.logger.Error("obsidian migration execution failed; rolling back", "mindName", active.Manifest.Name, "err", err)
+		s.logger.Error("obsidian migration execution failed; rolling back", "mindName", created.Manifest.Name, "err", err)
 		rollbackMind()
 		return MigrationExecutionResult{}, err
 	}
+	if _, swErr := s.mindSvc.SwitchMindByID(ctx, created.Manifest.MindID); swErr != nil {
+		s.logger.Warn("failed activating newly migrated mind", "mindId", created.Manifest.MindID, "err", swErr)
+	}
 	if !res.Verification.Passed {
 		s.logger.Warn("obsidian migration completed with verification failures",
-			"mindName", active.Manifest.Name,
+			"mindName", created.Manifest.Name,
 			"brokenLinks", len(res.Verification.BrokenLinks),
 			"checksumMismatches", len(res.Verification.ChecksumMismatches),
 			"failureReasons", res.Verification.FailureReasons,
 		)
 	} else {
 		s.logger.Info("obsidian migration completed",
-			"mindName", active.Manifest.Name,
+			"mindName", created.Manifest.Name,
 			"eventsWritten", res.EventsWritten,
 			"notesWritten", res.NotesWritten,
 			"assetsCopied", res.AssetsCopied,
 			"durationMs", s.clock.Now().Sub(started).Milliseconds(),
 		)
 	}
+	if res.Verification.BrokenLinks == nil {
+		res.Verification.BrokenLinks = []string{}
+	}
+	if res.Verification.ChecksumMismatches == nil {
+		res.Verification.ChecksumMismatches = []string{}
+	}
+	if res.Verification.FailureReasons == nil {
+		res.Verification.FailureReasons = []string{}
+	}
 	return MigrationExecutionResult{
-		MindName:      active.Manifest.Name,
-		MindRoot:      active.RootDir,
+		MindID:        created.Manifest.MindID,
+		MindName:      created.Manifest.Name,
+		MindRoot:      created.RootDir,
 		EventsWritten: res.EventsWritten,
 		NotesWritten:  res.NotesWritten,
 		AssetsCopied:  res.AssetsCopied,

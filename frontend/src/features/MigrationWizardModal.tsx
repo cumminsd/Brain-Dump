@@ -37,12 +37,21 @@ export interface MigrationVerificationSummary {
 }
 
 export interface MigrationExecutionResult {
+  mindId?: string;
   mindName: string;
   mindRoot: string;
   eventsWritten: number;
   notesWritten: number;
   assetsCopied: number;
   verification: MigrationVerificationSummary;
+}
+
+export interface MigrationProgress {
+  phase: string;
+  message: string;
+  completed: number;
+  total: number;
+  percent: number;
 }
 
 export interface MigrationWizardModalProps {
@@ -55,6 +64,8 @@ export interface MigrationWizardModalProps {
     scratchDecisions: Record<string, MigrationScratchAction>,
   ) => Promise<MigrationExecutionResult>;
   onOpenMind?: (mindName: string) => void | Promise<void>;
+  onBrowseDirectory?: () => Promise<string | null>;
+  progress?: MigrationProgress | null;
 }
 
 type WizardStep = 1 | 2 | 3;
@@ -63,8 +74,8 @@ function StatCard({ label, value }: { label: string; value: number }) {
   return (
     <div
       style={{
-        background: "#21252b",
-        border: "1px solid #2c313a",
+        background: "var(--bd-bg-elevated, #21252b)",
+        border: "1px solid var(--bd-border, #2c313a)",
         borderRadius: "4px",
         padding: "8px 10px",
         display: "flex",
@@ -72,8 +83,8 @@ function StatCard({ label, value }: { label: string; value: number }) {
         gap: "2px",
       }}
     >
-      <span style={{ fontSize: "11px", color: "#7f848e" }}>{label}</span>
-      <span style={{ fontSize: "15px", fontWeight: 600, color: "#dcdfe4" }}>{value}</span>
+      <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)" }}>{label}</span>
+      <span style={{ fontSize: "15px", fontWeight: 600, color: "var(--bd-text, #dcdfe4)" }}>{value}</span>
     </div>
   );
 }
@@ -85,6 +96,8 @@ export function MigrationWizardModal({
   onPreview,
   onExecute,
   onOpenMind,
+  onBrowseDirectory,
+  progress,
 }: MigrationWizardModalProps) {
   const [step, setStep] = useState<WizardStep>(1);
   const [sourceDir, setSourceDir] = useState("");
@@ -138,7 +151,13 @@ export function MigrationWizardModal({
     setIsBusy(true);
     setError(null);
     try {
-      const report = await onPreview(trimmedSource, trimmedMind);
+      const rawReport = await onPreview(trimmedSource, trimmedMind);
+      const report: MigrationPreviewReport = {
+        ...rawReport,
+        unreferencedAssets: rawReport.unreferencedAssets ?? [],
+        scratchItems: rawReport.scratchItems ?? [],
+        warnings: rawReport.warnings ?? [],
+      };
       const initialDecisions: Record<string, MigrationScratchAction> = {};
       for (const item of report.scratchItems) {
         initialDecisions[item.id] = item.defaultAction;
@@ -159,7 +178,16 @@ export function MigrationWizardModal({
     setIsBusy(true);
     setError(null);
     try {
-      const result = await onExecute(trimmedSource, trimmedMind, scratchDecisions);
+      const rawResult = await onExecute(trimmedSource, trimmedMind, scratchDecisions);
+      const result: MigrationExecutionResult = {
+        ...rawResult,
+        verification: {
+          ...rawResult.verification,
+          brokenLinks: rawResult.verification?.brokenLinks ?? [],
+          checksumMismatches: rawResult.verification?.checksumMismatches ?? [],
+          failureReasons: rawResult.verification?.failureReasons ?? [],
+        },
+      };
       setExecutionResult(result);
       setStep(3);
     } catch (err) {
@@ -182,7 +210,18 @@ export function MigrationWizardModal({
         aria-modal="true"
         aria-label="Import Obsidian Vault"
         className="bd-modal-dialog"
-        style={{ width: "min(640px, 94vw)", maxHeight: "84vh", overflowY: "auto" }}
+        style={{
+          display: "flex",
+          flexDirection: "column",
+          width: "min(960px, 94vw)",
+          height: step === 1 ? "auto" : "min(760px, 90vh)",
+          minWidth: "420px",
+          minHeight: "320px",
+          maxWidth: "96vw",
+          maxHeight: "92vh",
+          overflow: "hidden",
+          resize: "both",
+        }}
       >
         <div className="bd-daily-card-header">
           <span
@@ -233,24 +272,52 @@ export function MigrationWizardModal({
             <div className="bd-todo-group">
               <label
                 htmlFor="bd-migration-source-dir"
-                style={{ fontSize: "12px", color: "#abb2bf" }}
+                style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}
               >
                 Obsidian Vault Path
               </label>
-              <input
-                id="bd-migration-source-dir"
-                type="text"
-                className="bd-input"
-                placeholder="/path/to/obsidian-vault"
-                value={sourceDir}
-                onChange={(e) => setSourceDir(e.target.value)}
-                disabled={isBusy}
-                autoFocus
-              />
+              <div style={{ display: "flex", gap: "8px", alignItems: "center" }}>
+                <input
+                  id="bd-migration-source-dir"
+                  type="text"
+                  className="bd-input"
+                  style={{ flex: 1 }}
+                  placeholder="/path/to/obsidian-vault"
+                  value={sourceDir}
+                  onChange={(e) => setSourceDir(e.target.value)}
+                  disabled={isBusy}
+                  autoFocus
+                />
+                {onBrowseDirectory && (
+                  <button
+                    type="button"
+                    className="bd-btn"
+                    disabled={isBusy}
+                    onClick={() => {
+                      void onBrowseDirectory()
+                        .then((picked) => {
+                          if (picked && picked.trim()) {
+                            setSourceDir(picked.trim());
+                          }
+                        })
+                        .catch((err: unknown) => {
+                          setError(
+                            err instanceof Error ? err.message : "Failed to select directory",
+                          );
+                        });
+                    }}
+                  >
+                    Browse...
+                  </button>
+                )}
+              </div>
             </div>
 
             <div className="bd-todo-group">
-              <label htmlFor="bd-migration-mind-name" style={{ fontSize: "12px", color: "#abb2bf" }}>
+              <label
+                htmlFor="bd-migration-mind-name"
+                style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}
+              >
                 New Mind Name
               </label>
               <input
@@ -282,12 +349,13 @@ export function MigrationWizardModal({
         )}
 
         {step === 2 && previewReport && (
-          <div className="bd-todo-group" style={{ gap: "12px" }}>
+          <div className="bd-todo-group" style={{ gap: "12px", flex: 1, minHeight: 0 }}>
             <div
               style={{
                 display: "grid",
                 gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))",
                 gap: "8px",
+                flexShrink: 0,
               }}
             >
               <StatCard label="Daily Notes Scanned" value={previewReport.dailyNotesScanned} />
@@ -331,12 +399,12 @@ export function MigrationWizardModal({
                 </span>
                 <div
                   style={{
-                    background: "#21252b",
-                    border: "1px solid #2c313a",
+                    background: "var(--bd-bg-elevated, #21252b)",
+                    border: "1px solid var(--bd-border, #2c313a)",
                     borderRadius: "4px",
                     padding: "6px 10px",
                     fontSize: "12px",
-                    maxHeight: "100px",
+                    maxHeight: "180px",
                     overflowY: "auto",
                   }}
                 >
@@ -350,13 +418,14 @@ export function MigrationWizardModal({
             )}
 
             {previewReport.scratchItems.length > 0 && (
-              <div className="bd-todo-group">
-                <span className="bd-todo-group-header">
+              <div className="bd-todo-group" style={{ flex: 1, minHeight: 0 }}>
+                <span className="bd-todo-group-header" style={{ flexShrink: 0 }}>
                   Scratch Items ({previewReport.scratchItems.length})
                 </span>
                 <div
+                  data-testid="migration-scratch-list"
                   className="bd-todo-group"
-                  style={{ maxHeight: "200px", overflowY: "auto", gap: "8px" }}
+                  style={{ flex: 1, minHeight: "120px", overflowY: "auto", gap: "8px" }}
                 >
                   {previewReport.scratchItems.map((item) => {
                     const labelTarget = item.heading || item.sourcePath;
@@ -409,7 +478,43 @@ export function MigrationWizardModal({
               </div>
             ) : null}
 
-            <div className="bd-daily-card-header">
+            {isBusy && (
+              <div className="bd-todo-group" style={{ gap: "6px", flexShrink: 0 }}>
+                <div className="bd-daily-card-header" style={{ fontSize: "12px" }}>
+                  <span style={{ color: "var(--bd-text, #dcdfe4)" }}>
+                    {progress?.message || "Starting import..."}
+                  </span>
+                  <span style={{ color: "var(--bd-text-muted, #abb2bf)", fontWeight: 600 }}>
+                    {progress?.percent ?? 0}%
+                  </span>
+                </div>
+                <div
+                  role="progressbar"
+                  aria-label="Import progress"
+                  aria-valuemin={0}
+                  aria-valuemax={100}
+                  aria-valuenow={progress?.percent ?? 0}
+                  style={{
+                    height: "8px",
+                    borderRadius: "4px",
+                    background: "var(--bd-bg-elevated, #21252b)",
+                    border: "1px solid var(--bd-border, #2c313a)",
+                    overflow: "hidden",
+                  }}
+                >
+                  <div
+                    style={{
+                      width: `${Math.max(0, Math.min(100, progress?.percent ?? 0))}%`,
+                      height: "100%",
+                      background: "var(--bd-accent, #61afef)",
+                      transition: "width 150ms ease",
+                    }}
+                  />
+                </div>
+              </div>
+            )}
+
+            <div className="bd-daily-card-header" style={{ marginTop: "auto", flexShrink: 0 }}>
               <button
                 type="button"
                 className="bd-btn"
@@ -434,7 +539,7 @@ export function MigrationWizardModal({
         )}
 
         {step === 3 && executionResult && (
-          <div className="bd-todo-group" style={{ gap: "12px" }}>
+          <div className="bd-todo-group" style={{ gap: "12px", flex: 1, minHeight: 0, overflowY: "auto" }}>
             <div className="bd-daily-card-header">
               <span style={{ fontSize: "13px", fontWeight: 600, color: "#dcdfe4" }}>
                 Verification Summary
@@ -524,7 +629,7 @@ export function MigrationWizardModal({
               </div>
             )}
 
-            <div className="bd-daily-card-header">
+            <div className="bd-daily-card-header" style={{ marginTop: "auto", flexShrink: 0 }}>
               <button type="button" className="bd-btn" disabled={isBusy} onClick={onClose}>
                 Close
               </button>

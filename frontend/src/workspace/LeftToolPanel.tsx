@@ -53,6 +53,7 @@ export interface LeftPanelSearchHit {
 
 export interface LeftToolPanelProps {
   mindName: string;
+  onOpenMindManager?: () => void;
   state: LeftToolPanelState;
   files?: ExplorerItem[];
   openTodoCount?: number;
@@ -250,6 +251,7 @@ export function clampDrawerWidth(width: number): number {
 
 export function LeftToolPanel({
   mindName,
+  onOpenMindManager,
   state,
   files = [],
   openTodoCount = 0,
@@ -556,10 +558,32 @@ export function LeftToolPanel({
               marginBottom: "8px",
               display: "flex",
               justifyContent: "space-between",
+              alignItems: "center",
+              gap: "6px",
             }}
           >
-            <span>
-              {mindName} — {state.activeTool}
+            <span style={{ display: "inline-flex", alignItems: "center", gap: "4px", minWidth: 0 }}>
+              {onOpenMindManager ? (
+                <button
+                  type="button"
+                  onClick={onOpenMindManager}
+                  title="Switch or create Mind"
+                  style={{
+                    background: "transparent",
+                    border: "none",
+                    padding: 0,
+                    color: "inherit",
+                    font: "inherit",
+                    textTransform: "inherit",
+                    cursor: "pointer",
+                  }}
+                >
+                  {mindName}
+                </button>
+              ) : (
+                <span>{mindName}</span>
+              )}
+              <span>— {state.activeTool}</span>
             </span>
             {state.activeTool === "todos" && <span>{openTodoCount} open</span>}
           </div>

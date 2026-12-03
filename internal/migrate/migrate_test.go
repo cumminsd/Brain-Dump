@@ -353,3 +353,119 @@ Great chat.
 		t.Fatal("expected .braindump/ WikiLink target to be rejected")
 	}
 }
+
+func TestScanBestGuessScratchDefaultAction(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	loc := time.FixedZone("UTC-7", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 3, 12, 0, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vault := t.TempDir()
+	daily := `# 2026-12-01
+Quick thought before headings.
+
+## Scratchpad
+- Buy milk
+
+## 14:30 Team Sync
+Discussed sprint goals.
+
+## 1:1 with Bob
+Career check-in.
+
+## Weekly Standup
+Status updates.
+
+## Project Discussion
+Attendees: Alice, Bob
+Reviewed architecture.
+
+## Random Ideas
+Maybe build a plugin later.
+`
+	if err := os.WriteFile(filepath.Join(vault, "2026-12-01.md"), []byte(daily), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Scan(ctx, vault, "BestGuessMind")
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+
+	gotByHeading := make(map[string]migrate.ScratchAction, len(report.ScratchItems))
+	for _, item := range report.ScratchItems {
+		gotByHeading[item.Heading] = item.DefaultAction
+	}
+
+	expected := map[string]migrate.ScratchAction{
+		"Daily Notes":        migrate.ScratchKeepAsNote,
+		"Scratchpad":         migrate.ScratchKeepAsNote,
+		"14:30 Team Sync":    migrate.ScratchConvertToEvent,
+		"1:1 with Bob":       migrate.ScratchConvertToEvent,
+		"Weekly Standup":     migrate.ScratchConvertToEvent,
+		"Project Discussion": migrate.ScratchConvertToEvent,
+		"Random Ideas":       migrate.ScratchKeepAsNote,
+	}
+
+	for heading, want := range expected {
+		got, ok := gotByHeading[heading]
+		if !ok {
+			t.Fatalf("missing scratch item with heading %q (got %+v)", heading, gotByHeading)
+		}
+		if got != want {
+			t.Errorf("heading %q: got DefaultAction %q, want %q", heading, got, want)
+		}
+	}
+}
+
+func TestExecuteReportsProgress(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	loc := time.FixedZone("UTC-7", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 3, 12, 0, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	vault := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vault, "2026-12-01.md"), []byte("### [[Projects/Beta]] - Sync\n- [ ] Task\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(vault, "Projects"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vault, "Projects/Beta.md"), []byte("# Beta\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var updates []migrate.ProgressEvent
+	_, err = svc.Execute(ctx, vault, testkit.NewInMemoryMindFS(), "ProgressMind", migrate.ExecuteOptions{
+		Location: loc,
+		OnProgress: func(ev migrate.ProgressEvent) {
+			updates = append(updates, ev)
+		},
+	})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if len(updates) < 2 {
+		t.Fatalf("expected multiple progress updates, got %+v", updates)
+	}
+	last := updates[len(updates)-1]
+	if last.Phase != "complete" || last.Percent != 100 {
+		t.Fatalf("expected final progress complete/100%%, got %+v", last)
+	}
+}

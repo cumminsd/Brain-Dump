@@ -45,3 +45,17 @@ export function GetUpdateStatus(): $CancellablePromise<updater$0.StatusEvent> {
 export function HealthStatus(): $CancellablePromise<$models.HealthReport> {
     return $Call.ByID(620654096);
 }
+
+/**
+ * SelectDirectory opens a native directory selection dialog and returns the chosen path (empty if cancelled).
+ */
+export function SelectDirectory(title: string): $CancellablePromise<string> {
+    return $Call.ByID(363096179, title);
+}
+
+/**
+ * SelectFile opens a native file selection dialog and returns the chosen path (empty if cancelled).
+ */
+export function SelectFile(title: string): $CancellablePromise<string> {
+    return $Call.ByID(4110918310, title);
+}

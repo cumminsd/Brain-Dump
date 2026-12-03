@@ -74,6 +74,65 @@ describe("MigrationWizardModal", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
   });
 
+  it("populates Obsidian Vault Path via onBrowseDirectory folder picker", async () => {
+    const onBrowseDirectory = vi.fn().mockResolvedValue("/Users/alice/MyVault");
+    render(
+      <MigrationWizardModal
+        isOpen
+        onClose={vi.fn()}
+        onPreview={vi.fn()}
+        onExecute={vi.fn()}
+        onBrowseDirectory={onBrowseDirectory}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Browse/i }));
+    await waitFor(() => {
+      expect(onBrowseDirectory).toHaveBeenCalledTimes(1);
+    });
+    expect(screen.getByLabelText(/Obsidian Vault Path/i)).toHaveValue("/Users/alice/MyVault");
+  });
+
+  it("handles null slices from Go JSON responses without crashing", async () => {
+    const onPreview = vi.fn().mockResolvedValue({
+      ...makePreviewReport(),
+      unreferencedAssets: null,
+      scratchItems: null,
+      warnings: null,
+    });
+    const onExecute = vi.fn().mockResolvedValue({
+      ...makeExecutionResult(),
+      verification: {
+        ...makeExecutionResult().verification,
+        brokenLinks: null,
+        checksumMismatches: null,
+        failureReasons: null,
+      },
+    });
+
+    render(
+      <MigrationWizardModal
+        isOpen
+        onClose={vi.fn()}
+        onPreview={onPreview}
+        onExecute={onExecute}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Obsidian Vault Path/i), {
+      target: { value: "/Users/alice/ObsidianVault" },
+    });
+    fireEvent.change(screen.getByLabelText(/New Mind Name/i), {
+      target: { value: "WorkMind" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Scan Vault \(Dry Run\)/i }));
+
+    expect(await screen.findByText(/Daily Notes Scanned/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Import to New Mind/i }));
+    expect(await screen.findByText(/Verification Summary/i)).toBeInTheDocument();
+    expect(screen.getByText(/Passed/i)).toBeInTheDocument();
+  });
+
   it("validates non-empty inputs fail-fast and handles preview errors", async () => {
     const onPreview = vi.fn().mockRejectedValueOnce(new Error("Vault directory does not exist"));
 
@@ -87,6 +146,9 @@ describe("MigrationWizardModal", () => {
     );
 
     expect(screen.getByRole("dialog", { name: /Import Obsidian Vault/i })).toBeInTheDocument();
+    const dialog = screen.getByRole("dialog", { name: /Import Obsidian Vault/i });
+    expect(dialog.style.resize).toBe("both");
+    expect(dialog.style.width).toContain("960px");
 
     fireEvent.click(screen.getByRole("button", { name: /Scan Vault \(Dry Run\)/i }));
     expect(onPreview).not.toHaveBeenCalled();
@@ -153,6 +215,13 @@ describe("MigrationWizardModal", () => {
     const secondSelect = screen.getByLabelText(/Action for 14:00 Quick sync/i) as HTMLSelectElement;
     expect(firstSelect.value).toBe("keep_as_note");
     expect(secondSelect.value).toBe("convert_to_event");
+
+    const dialog = screen.getByRole("dialog", { name: /Import Obsidian Vault/i });
+    expect(dialog.style.display).toBe("flex");
+    expect(dialog.style.flexDirection).toBe("column");
+    const scratchList = screen.getByTestId("migration-scratch-list");
+    expect(scratchList.style.flexGrow).toBe("1");
+    expect(scratchList.style.maxHeight).toBe("");
 
     fireEvent.click(screen.getByRole("button", { name: /^Back$/i }));
     expect(screen.getByLabelText(/Obsidian Vault Path/i)).toHaveValue("/Users/alice/ObsidianVault");
@@ -363,5 +432,50 @@ describe("MigrationWizardModal", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /Open Mind/i }));
     expect(await screen.findByText(/failed to switch mind/i)).toBeInTheDocument();
+  });
+
+  it("shows a progress bar during import execution", async () => {
+    let resolveExecute!: (value: MigrationExecutionResult) => void;
+    const onPreview = vi.fn().mockResolvedValue(makePreviewReport({ scratchItems: [] }));
+    const onExecute = vi.fn().mockImplementation(
+      () =>
+        new Promise<MigrationExecutionResult>((resolve) => {
+          resolveExecute = resolve;
+        }),
+    );
+
+    render(
+      <MigrationWizardModal
+        isOpen
+        onClose={vi.fn()}
+        onPreview={onPreview}
+        onExecute={onExecute}
+        progress={{
+          phase: "events",
+          message: "Writing events (5/10)...",
+          completed: 5,
+          total: 10,
+          percent: 50,
+        }}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Obsidian Vault Path/i), {
+      target: { value: "/vault" },
+    });
+    fireEvent.change(screen.getByLabelText(/New Mind Name/i), {
+      target: { value: "WorkMind" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Scan Vault \(Dry Run\)/i }));
+
+    fireEvent.click(await screen.findByRole("button", { name: /Import to New Mind/i }));
+
+    const bar = await screen.findByRole("progressbar");
+    expect(bar).toHaveAttribute("aria-valuenow", "50");
+    expect(screen.getByText(/Writing events \(5\/10\)\.\.\./i)).toBeInTheDocument();
+    expect(screen.getByText(/50%/i)).toBeInTheDocument();
+
+    resolveExecute(makeExecutionResult());
+    expect(await screen.findByText(/Verification Summary/i)).toBeInTheDocument();
   });
 });

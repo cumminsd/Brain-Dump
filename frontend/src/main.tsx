@@ -18,6 +18,14 @@ const wailsSystemGateway: SystemGateway = {
   getUpdateStatus: () => Call.ByName(`${SYSTEM_SVC}.GetUpdateStatus`),
   checkForUpdates: () => Call.ByName(`${SYSTEM_SVC}.CheckForUpdates`),
   applySignedUpdate: () => Call.ByName(`${SYSTEM_SVC}.ApplySignedUpdate`),
+  selectDirectory: async (title = "Select Folder"): Promise<string | null> => {
+    const selected = (await Call.ByName(`${SYSTEM_SVC}.SelectDirectory`, title)) as string;
+    return selected && selected.trim() ? selected : null;
+  },
+  selectFile: async (title = "Select File"): Promise<string | null> => {
+    const selected = (await Call.ByName(`${SYSTEM_SVC}.SelectFile`, title)) as string;
+    return selected && selected.trim() ? selected : null;
+  },
   subscribeUpdateStatus: (handler: (status: UpdateStatusEvent) => void) => {
     const cancel = Events.On("updater.status", (ev: { data?: unknown }) => {
       if (ev?.data && typeof ev.data === "object") {
@@ -36,6 +44,8 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   getWorkspaceState: () => Call.ByName(`${WORKSPACE_SVC}.GetWorkspaceState`),
   createMind: (name) => Call.ByName(`${WORKSPACE_SVC}.CreateMind`, name),
   switchMind: (mindId) => Call.ByName(`${WORKSPACE_SVC}.SwitchMind`, mindId),
+  renameMind: (mindId, newName) => Call.ByName(`${WORKSPACE_SVC}.RenameMind`, mindId, newName),
+  deleteMind: (mindId) => Call.ByName(`${WORKSPACE_SVC}.DeleteMind`, mindId),
   listFiles: () => Call.ByName(`${WORKSPACE_SVC}.ListFiles`),
   readNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadNote`, relPath),
   createNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.CreateNote`, relPath),
@@ -61,6 +71,24 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.PreviewObsidianMigration`, sourceDir, mindName),
   executeObsidianMigration: (sourceDir, mindName, scratchDecisions) =>
     Call.ByName(`${WORKSPACE_SVC}.ExecuteObsidianMigration`, sourceDir, mindName, scratchDecisions),
+  subscribeMigrationProgress: (handler) => {
+    const cancel = Events.On("migration:progress", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(
+          ev.data as {
+            phase: string;
+            message: string;
+            completed: number;
+            total: number;
+            percent: number;
+          },
+        );
+      }
+    });
+    return () => {
+      cancel?.();
+    };
+  },
   getSyncSettings: () => Call.ByName(`${WORKSPACE_SVC}.GetSyncSettings`),
   saveSyncSettings: (cfg, creds) => Call.ByName(`${WORKSPACE_SVC}.SaveSyncSettings`, cfg, creds),
   testSyncConnection: (cfg, creds) =>

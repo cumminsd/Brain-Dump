@@ -24,6 +24,8 @@ var (
 	markdownLinkRe      = regexp.MustCompile(`!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
 	timeTokenRe         = regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b`)
 	historicalHeadingRe = regexp.MustCompile(`^(?:\[\[)?(\d{4}-\d{2}-\d{2})(?:\]\])?(?:\s+(\d{1,2}:\d{2}(?::\d{2})?))?\s*[-—–:]\s*(.+?)\s*$`)
+	eventHeadingRe      = regexp.MustCompile(`(?i)(?:\b(?:meeting|sync|standup|stand-up|1on1|1-1|call|interview|retro|retrospective|planning|demo|review|catchup|catch-up|checkin|check-in|huddle|workshop|session|appointment|coffee|lunch|chat|discussion)\b|\b1:1\b)`)
+	eventBodyMarkerRe   = regexp.MustCompile(`(?im)^(?:\*\*|[-*]\s+)?(?:attendees|participants|agenda|meeting notes)\s*:`)
 )
 
 type assetMeta struct {
@@ -304,7 +306,7 @@ func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallba
 			Date:          dateStr,
 			Heading:       "Daily Notes",
 			Preview:       truncateRunes(preBody, 120),
-			DefaultAction: ScratchKeepAsNote,
+			DefaultAction: suggestScratchAction("Daily Notes", preBody),
 			Body:          preBody,
 		})
 	}
@@ -344,12 +346,21 @@ func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallba
 			Date:          dateStr,
 			Heading:       sec.headingText,
 			Preview:       truncateRunes(body, 120),
-			DefaultAction: ScratchKeepAsNote,
+			DefaultAction: suggestScratchAction(sec.headingText, body),
 			Body:          body,
 		})
 	}
 
 	return eventsOut, scratchOut, warnings
+}
+
+// suggestScratchAction returns a best-guess ScratchAction for an unlinked daily-note section
+// based on time tokens, meeting/event keywords in the heading, or structured meeting markers in the body.
+func suggestScratchAction(heading, body string) ScratchAction {
+	if timeTokenRe.MatchString(heading) || eventHeadingRe.MatchString(heading) || eventBodyMarkerRe.MatchString(body) {
+		return ScratchConvertToEvent
+	}
+	return ScratchKeepAsNote
 }
 
 func extractHistoricalMeetings(relPath, content string, loc *time.Location, fallbackNow time.Time, usedEventPaths map[string]bool) (string, []PlannedEvent, []string) {
