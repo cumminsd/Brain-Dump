@@ -3,6 +3,7 @@ package index_test
 import (
 	"context"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -391,5 +392,82 @@ func TestParseEventFilename(t *testing.T) {
 				t.Fatalf("unexpected result: date=%q occurred=%q", dateISO, occurredISO)
 			}
 		})
+	}
+}
+
+type fakeEmbedder struct {
+	calls int
+}
+
+func (f *fakeEmbedder) ModelID() string { return "fake-embed-v1" }
+func (f *fakeEmbedder) Dimensions() int { return 3 }
+func (f *fakeEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
+	f.calls++
+	lower := strings.ToLower(text)
+	switch {
+	case strings.Contains(lower, "caching") || strings.Contains(lower, "sqlite"):
+		return []float32{1, 0, 0}, nil
+	case strings.Contains(lower, "gardening"):
+		return []float32{0, 1, 0}, nil
+	default:
+		return []float32{0, 0, 1}, nil
+	}
+}
+
+func TestIndexer_SyncEmbeddingsAndSearchSemantic(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	if err := fs.WriteFileAtomic(ctx, "Arch.md", []byte("# Architecture\nSQLite caching design.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "Garden.md", []byte("# Garden\nTomatoes and gardening tips.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := index.OpenStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{
+		Store:    store,
+		MindFS:   fs,
+		Clock:    testkit.NewFixedClock(time.Date(2026, 12, 3, 12, 0, 0, 0, time.UTC)),
+		EventBus: testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	emb := &fakeEmbedder{}
+	updated, err := idx.SyncEmbeddings(ctx, emb)
+	if err != nil {
+		t.Fatalf("SyncEmbeddings: %v", err)
+	}
+	if updated != 2 {
+		t.Fatalf("expected 2 files embedded, got %d", updated)
+	}
+	firstCalls := emb.calls
+
+	// Second SyncEmbeddings with unchanged sha256 must do zero embedding work.
+	updated2, err := idx.SyncEmbeddings(ctx, emb)
+	if err != nil {
+		t.Fatalf("second SyncEmbeddings: %v", err)
+	}
+	if updated2 != 0 || emb.calls != firstCalls {
+		t.Fatalf("expected cached embeddings (0 updates, %d calls), got %d updates, %d calls", firstCalls, updated2, emb.calls)
+	}
+
+	hits, err := idx.SearchSemantic(ctx, emb, "caching", 5)
+	if err != nil {
+		t.Fatalf("SearchSemantic: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Path != "Arch.md" {
+		t.Fatalf("expected only relevant Arch.md semantic hit (unrelated docs filtered), got %+v", hits)
 	}
 }

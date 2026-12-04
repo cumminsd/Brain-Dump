@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path/filepath"
 	"time"
 
 	"github.com/darin/braindump/internal/config"
@@ -344,6 +345,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 	if err != nil {
 		return nil, fmt.Errorf("wire WorkspaceService: %w", err)
 	}
+	workspaceSvc.ConfigureSemanticModels(filepath.Join(cfg.AppDataDir, "models"), &http.Client{Timeout: 5 * time.Minute}, nil)
 
 	var updaterSvc *updater.Service
 	if deps.Updater != nil {

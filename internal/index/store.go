@@ -85,6 +85,17 @@ CREATE TABLE IF NOT EXISTS file_tags (
 );
 CREATE INDEX IF NOT EXISTS idx_file_tags_tag ON file_tags(tag);
 
+CREATE TABLE IF NOT EXISTS file_embeddings (
+	path TEXT NOT NULL REFERENCES files(path) ON DELETE CASCADE,
+	chunk_index INTEGER NOT NULL,
+	sha256 TEXT NOT NULL,
+	model_id TEXT NOT NULL,
+	snippet TEXT NOT NULL DEFAULT '',
+	vector BLOB NOT NULL,
+	PRIMARY KEY (path, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_file_embeddings_model ON file_embeddings(model_id);
+
 CREATE VIRTUAL TABLE IF NOT EXISTS files_fts USING fts5(
 	path,
 	title,

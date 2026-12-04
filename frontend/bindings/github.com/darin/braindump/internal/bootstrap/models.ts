@@ -115,6 +115,31 @@ export interface SearchHit {
     "title": string;
     "lineNumber": number;
     "snippet": string;
+    "matchType"?: string;
+    "similarity"?: number;
+}
+
+/**
+ * SemanticModelDTO describes a built-in semantic search model and its local install/active state.
+ */
+export interface SemanticModelDTO {
+    "id": string;
+    "name": string;
+    "description": string;
+    "dimensions": number;
+    "sizeMb": number;
+    "installed": boolean;
+    "active": boolean;
+}
+
+/**
+ * SemanticSearchStatus summarizes the active local semantic search model and available catalog.
+ */
+export interface SemanticSearchStatus {
+    "activeModelId": string;
+    "modelsDir": string;
+    "indexing": boolean;
+    "models": SemanticModelDTO[] | null;
 }
 
 /**

@@ -21,6 +21,7 @@ import (
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/mind"
+	"github.com/darin/braindump/internal/semantic"
 	"github.com/darin/braindump/internal/session"
 	"github.com/darin/braindump/internal/updater"
 	"github.com/darin/braindump/internal/weblinks"
@@ -448,6 +449,9 @@ func main() {
 		logger.Error("composition root wiring failed", "error", err)
 		os.Exit(1)
 	}
+	if embModel := loadLocalEmbeddingModel(cfg.AppDataDir, logger); embModel != nil {
+		container.WorkspaceService.SetEmbeddingProvider(embModel)
+	}
 
 	app = application.New(application.Options{
 		Name:        "Brain Dump",
@@ -539,6 +543,46 @@ func main() {
 		logger.Error("application run failed", "error", err)
 		os.Exit(1)
 	}
+}
+
+func loadLocalEmbeddingModel(appDataDir string, logger *slog.Logger) semantic.EmbeddingProvider {
+	modelsDir := filepath.Join(appDataDir, "models")
+	if activeRaw, err := os.ReadFile(filepath.Join(modelsDir, "active.txt")); err == nil {
+		chosen := strings.TrimSpace(string(activeRaw))
+		if chosen == "" {
+			return nil
+		}
+		candidate := filepath.Join(modelsDir, chosen)
+		if semantic.IsModelInstalled(modelsDir, chosen) {
+			model, loadErr := semantic.LoadSafetensorsModel(candidate, chosen)
+			if loadErr == nil {
+				logger.Info("loaded local pure-Go embedding model", "modelId", model.ModelID(), "dimensions", model.Dimensions())
+				return model
+			}
+			logger.Warn("failed loading active local embedding model", "modelDir", candidate, "error", loadErr)
+		}
+	}
+	entries, err := os.ReadDir(modelsDir)
+	if err != nil {
+		return nil
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		if !semantic.IsModelInstalled(modelsDir, entry.Name()) {
+			continue
+		}
+		candidate := filepath.Join(modelsDir, entry.Name())
+		model, loadErr := semantic.LoadSafetensorsModel(candidate, entry.Name())
+		if loadErr != nil {
+			logger.Warn("failed loading local embedding model", "modelDir", candidate, "error", loadErr)
+			continue
+		}
+		logger.Info("loaded local pure-Go embedding model", "modelId", model.ModelID(), "dimensions", model.Dimensions())
+		return model
+	}
+	return nil
 }
 
 func buildUpdaterDeps(cfg config.AppConfig, logger *slog.Logger) *bootstrap.UpdaterDeps {

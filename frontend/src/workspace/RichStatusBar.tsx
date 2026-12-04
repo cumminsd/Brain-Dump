@@ -30,6 +30,7 @@ export interface RichStatusBarProps {
   onTriggerSync?: () => void;
   onApplySignedUpdate?: (version: string) => void;
   onOpenTodos?: () => void;
+  semanticIndexState?: "disabled" | "indexing" | "indexed";
   pluginItems?: StatusBarItemExtension[];
 }
 
@@ -50,6 +51,7 @@ export function RichStatusBar({
   onTriggerSync,
   onApplySignedUpdate,
   onOpenTodos,
+  semanticIndexState,
   pluginItems = [],
 }: RichStatusBarProps) {
   const saveLabel =
@@ -207,6 +209,29 @@ export function RichStatusBar({
         >
           <ThemeIcon name="todos" size={12} /> {openTodoCount} Open Todos
         </button>
+
+        {semanticIndexState && semanticIndexState !== "disabled" && (
+          <span
+            data-testid="status-semantic-index"
+            title={
+              semanticIndexState === "indexing"
+                ? "Building local semantic search embeddings in the background"
+                : "Local semantic search index is up to date"
+            }
+            style={{
+              color:
+                semanticIndexState === "indexing"
+                  ? "var(--bd-pill-text, #e5c07b)"
+                  : "var(--bd-success-text, #98c379)",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+            }}
+          >
+            <ThemeIcon name="search" size={12} />{" "}
+            {semanticIndexState === "indexing" ? "Indexing" : "Indexed"}
+          </span>
+        )}
       </div>
 
       <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>

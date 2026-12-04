@@ -96,4 +96,32 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     fireEvent.click(btn);
     expect(onClick).toHaveBeenCalledTimes(1);
   });
+
+  it("renders Indexing and Indexed semantic index status in the footer bar", () => {
+    const { rerender } = render(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{ state: "disabled", label: "Sync: Off" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+        semanticIndexState="indexing"
+      />,
+    );
+    expect(screen.getByTestId("status-semantic-index")).toHaveTextContent("Indexing");
+
+    rerender(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{ state: "disabled", label: "Sync: Off" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+        semanticIndexState="indexed"
+      />,
+    );
+    expect(screen.getByTestId("status-semantic-index")).toHaveTextContent("Indexed");
+  });
 });

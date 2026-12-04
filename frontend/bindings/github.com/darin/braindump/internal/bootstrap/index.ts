@@ -19,6 +19,8 @@ export type {
     NoteDocument,
     RemoteStoreFactory,
     SearchHit,
+    SemanticModelDTO,
+    SemanticSearchStatus,
     SyncCredentialsDTO,
     SyncRunResultDTO,
     SyncSettingsDTO,

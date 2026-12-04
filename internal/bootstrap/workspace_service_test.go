@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -653,6 +654,53 @@ func TestWorkspaceService_ReadNoteRepairsStaleEventFooterAndRebuildsIndex(t *tes
 	}
 }
 
+type fakeWorkspaceEmbedder struct{}
+
+func (fakeWorkspaceEmbedder) ModelID() string { return "fake-minilm" }
+func (fakeWorkspaceEmbedder) Dimensions() int { return 3 }
+func (fakeWorkspaceEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "performance") || strings.Contains(lower, "caching") || strings.Contains(lower, "sqlite") {
+		return []float32{1, 0, 0}, nil
+	}
+	return []float32{0, 1, 0}, nil
+}
+
+func TestWorkspaceService_HybridSemanticSearch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	ws.SetEmbeddingProvider(fakeWorkspaceEmbedder{})
+
+	if _, err := ws.CreateMind(ctx, "SemanticMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "Caching.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "Caching.md", "# Caching\nWe store SQLite derived indexes locally.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "Lunch.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "Lunch.md", "# Lunch\nTacos at noon.\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	hits, err := ws.SearchNotes(ctx, "performance")
+	if err != nil {
+		t.Fatalf("SearchNotes failed: %v", err)
+	}
+	if len(hits) == 0 || hits[0].Path != "Caching.md" {
+		t.Fatalf("expected Caching.md top hit via semantic search, got %+v", hits)
+	}
+	if hits[0].MatchType != "semantic" || hits[0].Similarity <= 0 {
+		t.Fatalf("expected MatchType=semantic and positive Similarity, got %+v", hits[0])
+	}
+}
+
 func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1288,5 +1336,112 @@ func TestWorkspaceService_PrunesOrphanAssetsAfterGraceWindow(t *testing.T) {
 	}
 	if _, err := ws.ReadAssetBase64(ctx, asset.RelPath); err == nil {
 		t.Fatalf("expected %s to no longer exist at original path after trashing", asset.RelPath)
+	}
+}
+
+type blockingChunkEmbedder struct {
+	release chan struct{}
+}
+
+func (b *blockingChunkEmbedder) ModelID() string { return "blocking-test" }
+func (b *blockingChunkEmbedder) Dimensions() int { return 4 }
+func (b *blockingChunkEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	if len(text) > 20 {
+		select {
+		case <-b.release:
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	return []float32{1, 0, 0, 0}, nil
+}
+
+func TestWorkspaceService_SearchNotesDoesNotBlockOnEmbeddingSync(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	defer c.Close(ctx)
+
+	ws := c.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "SearchMind"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/outage.md"); err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if err := ws.SaveNote(ctx, "notes/outage.md", "# Outage\n\nKubernetes cluster pods restarted due to memory limit.\n"); err != nil {
+		t.Fatalf("SaveNote: %v", err)
+	}
+
+	release := make(chan struct{})
+	defer close(release)
+	ws.SetEmbeddingProvider(&blockingChunkEmbedder{release: release})
+
+	searchCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	start := time.Now()
+	hits, err := ws.SearchNotes(searchCtx, "Kubernetes")
+	elapsed := time.Since(start)
+	if err != nil {
+		t.Fatalf("SearchNotes blocked or failed: %v", err)
+	}
+	if elapsed >= 500*time.Millisecond {
+		t.Fatalf("SearchNotes blocked for %v on embedding sync; expected non-blocking return <500ms", elapsed)
+	}
+	if len(hits) == 0 || hits[0].Path != "notes/outage.md" {
+		t.Fatalf("expected immediate FTS hit for notes/outage.md, got %+v", hits)
+	}
+}
+
+func TestWorkspaceService_EmitsSemanticIndexStatusEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	defer c.Close(ctx)
+
+	ws := c.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "IndexEventsMind"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/a.md"); err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+	if err := ws.SaveNote(ctx, "notes/a.md", "# Note A\n\nSome content for embedding.\n"); err != nil {
+		t.Fatalf("SaveNote: %v", err)
+	}
+
+	var mu sync.Mutex
+	var states []string
+	done := make(chan struct{})
+	unsub := c.EventBus.Subscribe("semantic:index", func(payload any) {
+		m, ok := payload.(map[string]any)
+		if !ok {
+			return
+		}
+		state, _ := m["state"].(string)
+		mu.Lock()
+		states = append(states, state)
+		if state == "indexed" {
+			select {
+			case <-done:
+			default:
+				close(done)
+			}
+		}
+		mu.Unlock()
+	})
+	defer unsub()
+
+	ws.SetEmbeddingProvider(fakeWorkspaceEmbedder{})
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("timed out waiting for semantic:index indexed event; got %v", states)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(states) < 2 || states[0] != "indexing" || states[len(states)-1] != "indexed" {
+		t.Fatalf("expected [indexing ... indexed] states, got %v", states)
 	}
 }

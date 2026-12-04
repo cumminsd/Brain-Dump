@@ -118,6 +118,29 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   startRecording: (eventRelPath) =>
     Call.ByName(`${WORKSPACE_SVC}.StartRecording`, eventRelPath),
   stopRecording: () => Call.ByName(`${WORKSPACE_SVC}.StopRecording`),
+  getSemanticSearchStatus: () =>
+    Call.ByName(`${WORKSPACE_SVC}.GetSemanticSearchStatus`),
+  installSemanticModel: (modelID) =>
+    Call.ByName(`${WORKSPACE_SVC}.InstallSemanticModel`, modelID),
+  selectSemanticModel: (modelID) =>
+    Call.ByName(`${WORKSPACE_SVC}.SelectSemanticModel`, modelID),
+  subscribeSemanticIndexStatus: (handler) => {
+    const cancel = Events.On("semantic:index", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(
+          ev.data as {
+            state: "disabled" | "indexing" | "indexed";
+            modelId?: string;
+          },
+        );
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
   getRecordingStatus: () => Call.ByName(`${WORKSPACE_SVC}.GetRecordingStatus`),
   transcribeRecording: (audioRelPath, eventRelPath) =>
     Call.ByName(`${WORKSPACE_SVC}.TranscribeRecording`, audioRelPath, eventRelPath),

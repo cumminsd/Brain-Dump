@@ -25,6 +25,7 @@ import (
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/recorder"
 	"github.com/darin/braindump/internal/refactor"
+	"github.com/darin/braindump/internal/semantic"
 	"github.com/darin/braindump/internal/todos"
 	"github.com/darin/braindump/internal/transcriber"
 	"github.com/darin/braindump/internal/weblinks"
@@ -57,10 +58,12 @@ type NoteDocument struct {
 
 // SearchHit represents a note or event match returned by SearchNotes.
 type SearchHit struct {
-	Path       string `json:"path"`
-	Title      string `json:"title"`
-	LineNumber int    `json:"lineNumber"`
-	Snippet    string `json:"snippet"`
+	Path       string  `json:"path"`
+	Title      string  `json:"title"`
+	LineNumber int     `json:"lineNumber"`
+	Snippet    string  `json:"snippet"`
+	MatchType  string  `json:"matchType,omitempty"`
+	Similarity float64 `json:"similarity,omitempty"`
 }
 
 // ObsidianMigrator abstracts the Obsidian migration pipeline for WorkspaceService.
@@ -81,34 +84,42 @@ type MediaDeps struct {
 
 // WorkspaceService exposes Mind, Note, Event, Daily Note, Todo, and Search operations to Wails.
 type WorkspaceService struct {
-	mindSvc             *mind.Service
-	eventSvc            *events.Service
-	refactorSvc         *refactor.Service
-	migrateSvc          ObsidianMigrator
-	secrets             ports.SecretStore
-	remoteFactory       RemoteStoreFactory
-	clock               ports.Clock
-	bus                 ports.WindowEventBus
-	defaultMindsDir     string
-	logger              *slog.Logger
-	mediaMu             stdsync.Mutex
-	pluginMu            stdsync.Mutex
-	activeRecorder      *recorder.Service
-	activeRecorderMind  string
-	captureDriver       recorder.AudioCaptureDriver
-	commandRunner       transcriber.CommandRunner
-	httpClient          ai.HTTPDoer
-	webFetcher          weblinks.PageFetcher
-	transcriberServices map[string]*transcriber.Service
-	pluginServices      map[string]*plugins.Service
-	indexerMu           stdsync.Mutex
-	indexers            map[string]*index.Indexer
-	transcriberFactory  TranscriberFactory
-	aiProviderFactory   AIProviderFactory
-	prunerMu            stdsync.Mutex
-	pruner              *assets.Pruner
-	prunerMindID        string
-	prunerCancel        context.CancelFunc
+	mindSvc              *mind.Service
+	eventSvc             *events.Service
+	refactorSvc          *refactor.Service
+	migrateSvc           ObsidianMigrator
+	secrets              ports.SecretStore
+	remoteFactory        RemoteStoreFactory
+	clock                ports.Clock
+	bus                  ports.WindowEventBus
+	defaultMindsDir      string
+	logger               *slog.Logger
+	mediaMu              stdsync.Mutex
+	pluginMu             stdsync.Mutex
+	activeRecorder       *recorder.Service
+	activeRecorderMind   string
+	captureDriver        recorder.AudioCaptureDriver
+	commandRunner        transcriber.CommandRunner
+	httpClient           ai.HTTPDoer
+	webFetcher           weblinks.PageFetcher
+	transcriberServices  map[string]*transcriber.Service
+	pluginServices       map[string]*plugins.Service
+	indexerMu            stdsync.Mutex
+	indexers             map[string]*index.Indexer
+	embeddingProvider    semantic.EmbeddingProvider
+	embeddingSyncMu      stdsync.Mutex
+	embeddingSyncRunning map[string]chan struct{}
+	embeddingSyncCancel  map[string]context.CancelFunc
+	embeddingSyncWg      stdsync.WaitGroup
+	modelsDir            string
+	modelCatalog         []semantic.ModelSpec
+	modelHTTPClient      *http.Client
+	transcriberFactory   TranscriberFactory
+	aiProviderFactory    AIProviderFactory
+	prunerMu             stdsync.Mutex
+	pruner               *assets.Pruner
+	prunerMindID         string
+	prunerCancel         context.CancelFunc
 }
 
 // NewWorkspaceService constructs a WorkspaceService from wired domain services with default media adapters.
@@ -542,6 +553,7 @@ func (s *WorkspaceService) ensureIndexer(ctx context.Context, active *mind.Mind)
 }
 
 func (s *WorkspaceService) closeIndexer(mindID string) {
+	s.stopBackgroundEmbeddingSync(mindID)
 	s.indexerMu.Lock()
 	idx, ok := s.indexers[mindID]
 	if ok {
@@ -551,6 +563,265 @@ func (s *WorkspaceService) closeIndexer(mindID string) {
 	if ok && idx != nil && idx.Store() != nil {
 		_ = idx.Store().Close()
 	}
+}
+
+// SetEmbeddingProvider configures an optional pure-Go EmbeddingProvider for hybrid semantic search.
+func (s *WorkspaceService) SetEmbeddingProvider(provider semantic.EmbeddingProvider) {
+	s.stopAllBackgroundEmbeddingSyncs()
+	s.indexerMu.Lock()
+	s.embeddingProvider = provider
+	s.indexerMu.Unlock()
+	if provider != nil {
+		if active := s.mindSvc.ActiveMind(); active != nil {
+			s.triggerBackgroundEmbeddingSync(active)
+		} else {
+			s.emitSemanticIndexState("indexed", provider.ModelID())
+		}
+	} else {
+		s.emitSemanticIndexState("disabled", "")
+	}
+}
+
+func (s *WorkspaceService) emitSemanticIndexState(state, modelID string) {
+	if s.bus == nil {
+		return
+	}
+	s.bus.Emit("semantic:index", map[string]any{
+		"state":   state,
+		"modelId": modelID,
+	})
+}
+
+func (s *WorkspaceService) triggerBackgroundEmbeddingSync(active *mind.Mind) <-chan struct{} {
+	if active == nil {
+		return nil
+	}
+	s.indexerMu.Lock()
+	emb := s.embeddingProvider
+	s.indexerMu.Unlock()
+	if emb == nil {
+		return nil
+	}
+	mindID := active.Manifest.MindID
+
+	s.embeddingSyncMu.Lock()
+	if s.embeddingSyncRunning == nil {
+		s.embeddingSyncRunning = make(map[string]chan struct{})
+		s.embeddingSyncCancel = make(map[string]context.CancelFunc)
+	}
+	if ch, ok := s.embeddingSyncRunning[mindID]; ok {
+		s.embeddingSyncMu.Unlock()
+		return ch
+	}
+	syncCtx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	s.embeddingSyncRunning[mindID] = done
+	s.embeddingSyncCancel[mindID] = cancel
+	s.embeddingSyncWg.Add(1)
+	s.embeddingSyncMu.Unlock()
+
+	modelID := emb.ModelID()
+	s.emitSemanticIndexState("indexing", modelID)
+
+	go func() {
+		defer func() {
+			cancel()
+			s.embeddingSyncMu.Lock()
+			if s.embeddingSyncRunning != nil && s.embeddingSyncRunning[mindID] == done {
+				delete(s.embeddingSyncRunning, mindID)
+				delete(s.embeddingSyncCancel, mindID)
+			}
+			s.embeddingSyncMu.Unlock()
+			s.indexerMu.Lock()
+			currentEmb := s.embeddingProvider
+			s.indexerMu.Unlock()
+			if currentEmb != nil {
+				s.emitSemanticIndexState("indexed", currentEmb.ModelID())
+			} else {
+				s.emitSemanticIndexState("disabled", "")
+			}
+			close(done)
+			s.embeddingSyncWg.Done()
+		}()
+		idx, err := s.ensureIndexer(syncCtx, active)
+		if err != nil {
+			return
+		}
+		if _, err := idx.SyncEmbeddings(syncCtx, emb); err != nil && !errors.Is(err, context.Canceled) {
+			s.logger.Warn("background semantic embedding sync failed", "error", err)
+		}
+	}()
+	return done
+}
+
+func (s *WorkspaceService) stopBackgroundEmbeddingSync(mindID string) {
+	s.embeddingSyncMu.Lock()
+	cancel := s.embeddingSyncCancel[mindID]
+	done := s.embeddingSyncRunning[mindID]
+	delete(s.embeddingSyncCancel, mindID)
+	delete(s.embeddingSyncRunning, mindID)
+	s.embeddingSyncMu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	if done != nil {
+		<-done
+	}
+}
+
+func (s *WorkspaceService) stopAllBackgroundEmbeddingSyncs() {
+	s.embeddingSyncMu.Lock()
+	cancels := make([]context.CancelFunc, 0, len(s.embeddingSyncCancel))
+	for _, cancel := range s.embeddingSyncCancel {
+		if cancel != nil {
+			cancels = append(cancels, cancel)
+		}
+	}
+	s.embeddingSyncCancel = nil
+	s.embeddingSyncRunning = nil
+	s.embeddingSyncMu.Unlock()
+	for _, cancel := range cancels {
+		cancel()
+	}
+	s.embeddingSyncWg.Wait()
+}
+
+// ConfigureSemanticModels configures the data-only models directory and optional HTTP client/catalog for model installation.
+func (s *WorkspaceService) ConfigureSemanticModels(modelsDir string, client *http.Client, catalog []semantic.ModelSpec) {
+	s.indexerMu.Lock()
+	s.modelsDir = strings.TrimSpace(modelsDir)
+	s.modelHTTPClient = client
+	if len(catalog) > 0 {
+		s.modelCatalog = append([]semantic.ModelSpec(nil), catalog...)
+	}
+	s.indexerMu.Unlock()
+}
+
+// SemanticModelDTO describes a built-in semantic search model and its local install/active state.
+type SemanticModelDTO struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Dimensions  int    `json:"dimensions"`
+	SizeMB      int    `json:"sizeMb"`
+	Installed   bool   `json:"installed"`
+	Active      bool   `json:"active"`
+}
+
+// SemanticSearchStatus summarizes the active local semantic search model and available catalog.
+type SemanticSearchStatus struct {
+	ActiveModelID string             `json:"activeModelId"`
+	ModelsDir     string             `json:"modelsDir"`
+	Indexing      bool               `json:"indexing"`
+	Models        []SemanticModelDTO `json:"models"`
+}
+
+func (s *WorkspaceService) currentModelCatalogLocked() []semantic.ModelSpec {
+	if len(s.modelCatalog) > 0 {
+		return s.modelCatalog
+	}
+	return semantic.BuiltInModelCatalog()
+}
+
+// GetSemanticSearchStatus returns the current active semantic model and available catalog.
+func (s *WorkspaceService) GetSemanticSearchStatus() SemanticSearchStatus {
+	s.indexerMu.Lock()
+	modelsDir := s.modelsDir
+	var activeID string
+	if s.embeddingProvider != nil {
+		activeID = s.embeddingProvider.ModelID()
+	}
+	catalog := append([]semantic.ModelSpec(nil), s.currentModelCatalogLocked()...)
+	s.indexerMu.Unlock()
+
+	models := make([]SemanticModelDTO, 0, len(catalog))
+	for _, spec := range catalog {
+		installed := semantic.IsModelInstalled(modelsDir, spec.ID)
+		models = append(models, SemanticModelDTO{
+			ID:          spec.ID,
+			Name:        spec.Name,
+			Description: spec.Description,
+			Dimensions:  spec.Dimensions,
+			SizeMB:      spec.SizeMB,
+			Installed:   installed,
+			Active:      activeID != "" && activeID == spec.ID,
+		})
+	}
+	s.embeddingSyncMu.Lock()
+	indexing := len(s.embeddingSyncRunning) > 0
+	s.embeddingSyncMu.Unlock()
+
+	return SemanticSearchStatus{
+		ActiveModelID: activeID,
+		ModelsDir:     modelsDir,
+		Indexing:      indexing,
+		Models:        models,
+	}
+}
+
+// InstallSemanticModel downloads a data-only model into modelsDir, loads it in pure Go, and activates it.
+func (s *WorkspaceService) InstallSemanticModel(ctx context.Context, modelID string) (SemanticSearchStatus, error) {
+	s.indexerMu.Lock()
+	modelsDir := s.modelsDir
+	client := s.modelHTTPClient
+	catalog := append([]semantic.ModelSpec(nil), s.currentModelCatalogLocked()...)
+	s.indexerMu.Unlock()
+
+	if modelsDir == "" {
+		return SemanticSearchStatus{}, errors.New("models directory is not configured")
+	}
+	trimmedID := strings.TrimSpace(modelID)
+	var found semantic.ModelSpec
+	var ok bool
+	for _, spec := range catalog {
+		if spec.ID == trimmedID {
+			found = spec
+			ok = true
+			break
+		}
+	}
+	if !ok {
+		return SemanticSearchStatus{}, fmt.Errorf("unknown semantic model %q", modelID)
+	}
+
+	destDir, err := semantic.DownloadModelFiles(ctx, client, modelsDir, found)
+	if err != nil {
+		return SemanticSearchStatus{}, err
+	}
+	model, err := semantic.LoadSafetensorsModel(destDir, found.ID)
+	if err != nil {
+		return SemanticSearchStatus{}, err
+	}
+	_ = os.WriteFile(filepath.Join(modelsDir, "active.txt"), []byte(found.ID+"\n"), 0o644)
+	s.SetEmbeddingProvider(model)
+	return s.GetSemanticSearchStatus(), nil
+}
+
+// SelectSemanticModel activates an installed local model (or disables semantic search when modelID is empty).
+func (s *WorkspaceService) SelectSemanticModel(_ context.Context, modelID string) (SemanticSearchStatus, error) {
+	s.indexerMu.Lock()
+	modelsDir := s.modelsDir
+	s.indexerMu.Unlock()
+
+	trimmedID := strings.TrimSpace(modelID)
+	if trimmedID == "" {
+		if modelsDir != "" {
+			_ = os.MkdirAll(modelsDir, 0o750)
+			_ = os.WriteFile(filepath.Join(modelsDir, "active.txt"), []byte(""), 0o644)
+		}
+		s.SetEmbeddingProvider(nil)
+		return s.GetSemanticSearchStatus(), nil
+	}
+	if modelsDir == "" || !semantic.IsModelInstalled(modelsDir, trimmedID) {
+		return SemanticSearchStatus{}, fmt.Errorf("semantic model %q is not installed", trimmedID)
+	}
+	model, err := semantic.LoadSafetensorsModel(filepath.Join(modelsDir, trimmedID), trimmedID)
+	if err != nil {
+		return SemanticSearchStatus{}, err
+	}
+	_ = os.WriteFile(filepath.Join(modelsDir, "active.txt"), []byte(trimmedID+"\n"), 0o644)
+	s.SetEmbeddingProvider(model)
+	return s.GetSemanticSearchStatus(), nil
 }
 
 // ImportedAssetDTO describes a saved attachment routed into assets/<category>/.
@@ -989,14 +1260,65 @@ func (s *WorkspaceService) SearchNotes(ctx context.Context, query string) ([]Sea
 	}
 	if idx, idxErr := s.ensureIndexer(ctx, active); idxErr == nil {
 		_, _ = idx.IndexAll(ctx)
-		if ftsHits, ftsErr := idx.SearchFTS(ctx, query, 50); ftsErr == nil && len(ftsHits) > 0 {
+		ftsHits, ftsErr := idx.SearchFTS(ctx, query, 50)
+
+		s.indexerMu.Lock()
+		emb := s.embeddingProvider
+		s.indexerMu.Unlock()
+
+		if emb != nil {
+			if done := s.triggerBackgroundEmbeddingSync(active); done != nil {
+				timer := time.NewTimer(100 * time.Millisecond)
+				select {
+				case <-done:
+				case <-timer.C:
+				case <-ctx.Done():
+				}
+				timer.Stop()
+			}
+			semHits, semErr := idx.SearchSemantic(ctx, emb, query, 50)
+			if semErr != nil {
+				s.logger.Warn("semantic search failed", "error", semErr)
+			}
+			var lexHits []semantic.LexicalHit
+			if ftsErr == nil {
+				lexHits = make([]semantic.LexicalHit, 0, len(ftsHits))
+				for _, h := range ftsHits {
+					lexHits = append(lexHits, semantic.LexicalHit{
+						Path:    h.Path,
+						Title:   h.Title,
+						Snippet: h.Snippet,
+					})
+				}
+			}
+			if len(lexHits) > 0 || len(semHits) > 0 {
+				fused := semantic.ReciprocalRankFusion(lexHits, semHits, 50)
+				out := make([]SearchHit, 0, len(fused))
+				for _, r := range fused {
+					title := r.Title
+					if title == "" {
+						title = strings.TrimSuffix(path.Base(r.Path), ".md")
+					}
+					out = append(out, SearchHit{
+						Path:       r.Path,
+						Title:      title,
+						LineNumber: 1,
+						Snippet:    strings.ReplaceAll(strings.ReplaceAll(r.Snippet, "<mark>", ""), "</mark>", ""),
+						MatchType:  r.MatchType,
+						Similarity: r.Similarity,
+					})
+				}
+				return out, nil
+			}
+		} else if ftsErr == nil && len(ftsHits) > 0 {
 			out := make([]SearchHit, 0, len(ftsHits))
 			for _, h := range ftsHits {
 				out = append(out, SearchHit{
 					Path:       h.Path,
 					Title:      h.Title,
 					LineNumber: 1,
-					Snippet:    h.Snippet,
+					Snippet:    strings.ReplaceAll(strings.ReplaceAll(h.Snippet, "<mark>", ""), "</mark>", ""),
+					MatchType:  "lexical",
 				})
 			}
 			return out, nil

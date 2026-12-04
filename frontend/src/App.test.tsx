@@ -2044,4 +2044,88 @@ describe("Brain Dump Workspace Shell", () => {
     expect(await screen.findByText(/Synced from disk/i)).toBeInTheDocument();
     expect(listFiles).toHaveBeenCalled();
   });
+
+  it("installs and activates a local semantic search model from Settings", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.2.0-dev",
+        ready: true,
+        checkedAt: "2026-12-03T17:30:00Z",
+      }),
+    };
+    const initialStatus = {
+      activeModelId: "",
+      modelsDir: "/tmp/braindump/models",
+      models: [
+        {
+          id: "all-MiniLM-L6-v2",
+          name: "all-MiniLM-L6-v2",
+          description: "Fast on CPU (~90 MB, 6 layers, 384 dims)",
+          dimensions: 384,
+          sizeMb: 90,
+          installed: false,
+          active: false,
+        },
+        {
+          id: "bge-small-en-v1.5",
+          name: "bge-small-en-v1.5",
+          description: "Higher retrieval accuracy (~133 MB, 12 layers, 384 dims)",
+          dimensions: 384,
+          sizeMb: 133,
+          installed: false,
+          active: false,
+        },
+      ],
+    };
+    const installedStatus = {
+      activeModelId: "all-MiniLM-L6-v2",
+      modelsDir: "/tmp/braindump/models",
+      models: [
+        { ...initialStatus.models[0], installed: true, active: true },
+        initialStatus.models[1],
+      ],
+    };
+    const getSemanticSearchStatus = vi.fn().mockResolvedValue(initialStatus);
+    const installSemanticModel = vi.fn().mockResolvedValue(installedStatus);
+    const selectSemanticModel = vi.fn().mockResolvedValue(initialStatus);
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-03", date: "2026-12-03", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      getSemanticSearchStatus,
+      installSemanticModel,
+      selectSemanticModel,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+    await screen.findByTestId("status-mind-name");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    const dialog = await screen.findByRole("dialog", { name: /Preferences/i });
+
+    expect(await within(dialog).findByText(/all-MiniLM-L6-v2/i)).toBeInTheDocument();
+    expect(within(dialog).getByText(/bge-small-en-v1\.5/i)).toBeInTheDocument();
+
+    const installButtons = within(dialog).getAllByRole("button", { name: /Install & Activate/i });
+    fireEvent.click(installButtons[0]);
+
+    await waitFor(() => {
+      expect(installSemanticModel).toHaveBeenCalledWith("all-MiniLM-L6-v2");
+    });
+    expect(await within(dialog).findByText(/Active Model: all-MiniLM-L6-v2/i)).toBeInTheDocument();
+  });
 });

@@ -76,6 +76,7 @@ func (s *WorkspaceService) SetAIProviderFactory(f AIProviderFactory) {
 func (s *WorkspaceService) Close(ctx context.Context) error {
 	var errs []error
 	s.stopAssetPruner()
+	s.stopAllBackgroundEmbeddingSyncs()
 
 	s.mediaMu.Lock()
 	recSvc := s.activeRecorder

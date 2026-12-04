@@ -27,10 +27,16 @@ import * as plugins$0 from "../plugins/models.js";
 import * as recorder$0 from "../recorder/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as semantic$0 from "../semantic/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as todos$0 from "../todos/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as transcriber$0 from "../transcriber/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as http$0 from "../../../../../net/http/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -70,6 +76,13 @@ export function ActiveRecordingPaths(): $CancellablePromise<string[] | null> {
  */
 export function Close(): $CancellablePromise<void> {
     return $Call.ByID(1264157604);
+}
+
+/**
+ * ConfigureSemanticModels configures the data-only models directory and optional HTTP client/catalog for model installation.
+ */
+export function ConfigureSemanticModels(modelsDir: string, client: http$0.Client | null, catalog: semantic$0.ModelSpec[] | null): $CancellablePromise<void> {
+    return $Call.ByID(1405238914, modelsDir, client, catalog);
 }
 
 /**
@@ -150,6 +163,13 @@ export function GetRecordingStatus(): $CancellablePromise<recorder$0.RecordingSt
 }
 
 /**
+ * GetSemanticSearchStatus returns the current active semantic model and available catalog.
+ */
+export function GetSemanticSearchStatus(): $CancellablePromise<$models.SemanticSearchStatus> {
+    return $Call.ByID(505800358);
+}
+
+/**
  * GetSyncSettings returns the active Mind's non-secret sync settings.
  */
 export function GetSyncSettings(): $CancellablePromise<$models.SyncSettingsDTO> {
@@ -182,6 +202,13 @@ export function ImportAsset(filename: string, base64Data: string): $CancellableP
  */
 export function ImportLocalFiles(paths: string[] | null): $CancellablePromise<$models.ImportedAssetDTO[] | null> {
     return $Call.ByID(46738143, paths);
+}
+
+/**
+ * InstallSemanticModel downloads a data-only model into modelsDir, loads it in pure Go, and activates it.
+ */
+export function InstallSemanticModel(modelID: string): $CancellablePromise<$models.SemanticSearchStatus> {
+    return $Call.ByID(1383039888, modelID);
 }
 
 /**
@@ -311,6 +338,13 @@ export function SearchNotes(query: string): $CancellablePromise<$models.SearchHi
 }
 
 /**
+ * SelectSemanticModel activates an installed local model (or disables semantic search when modelID is empty).
+ */
+export function SelectSemanticModel(modelID: string): $CancellablePromise<$models.SemanticSearchStatus> {
+    return $Call.ByID(2862810009, modelID);
+}
+
+/**
  * SetAIProviderFactory overrides the AI provider factory (for DI tests).
  */
 export function SetAIProviderFactory(f: $models.AIProviderFactory): $CancellablePromise<void> {
@@ -322,6 +356,13 @@ export function SetAIProviderFactory(f: $models.AIProviderFactory): $Cancellable
  */
 export function SetCaptureDriver(d: recorder$0.AudioCaptureDriver): $CancellablePromise<void> {
     return $Call.ByID(1465671052, d);
+}
+
+/**
+ * SetEmbeddingProvider configures an optional pure-Go EmbeddingProvider for hybrid semantic search.
+ */
+export function SetEmbeddingProvider(provider: semantic$0.EmbeddingProvider): $CancellablePromise<void> {
+    return $Call.ByID(2506618708, provider);
 }
 
 /**

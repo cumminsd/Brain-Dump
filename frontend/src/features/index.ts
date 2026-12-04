@@ -27,6 +27,8 @@ export {
   type EventTimeRoundingMinutes,
   type FontSizePreferences,
   type PreferencesModalProps,
+  type SemanticModelInfo,
+  type SemanticSearchStatus,
   type ThemeMode,
   type UserPreferences,
 } from "./PreferencesModal";

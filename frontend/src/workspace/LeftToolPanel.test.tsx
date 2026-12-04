@@ -4,6 +4,7 @@ import { fireEvent, render, screen } from "@testing-library/react";
 import {
   LeftToolPanel,
   clampDrawerWidth,
+  type LeftPanelSearchHit,
   type LeftToolPanelState,
 } from "./LeftToolPanel";
 
@@ -527,5 +528,70 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       />,
     );
     expect(screen.getByText("Todo Board Sidebar")).toBeInTheDocument();
+  });
+
+  it("auto-searches after typing and shows Searching / No results states", async () => {
+    vi.useFakeTimers();
+    try {
+      let resolveSearch!: (hits: LeftPanelSearchHit[]) => void;
+      const onSearch = vi.fn().mockImplementation(
+        () =>
+          new Promise<LeftPanelSearchHit[]>((res) => {
+            resolveSearch = res;
+          }),
+      );
+      render(
+        <LeftToolPanel
+          mindName="Work Mind"
+          state={{
+            expanded: true,
+            drawerWidth: 260,
+            activeTool: "search",
+            expandedFolders: [],
+            todoFilterState: {},
+            backlinksDrawerOpen: false,
+            historyDrawerOpen: false,
+          }}
+          onChange={vi.fn()}
+          onSearch={onSearch}
+        />,
+      );
+
+      const input = screen.getByLabelText(/Search notes/i);
+      expect(screen.queryByRole("button", { name: /^Go$/i })).toBeNull();
+      fireEvent.change(input, { target: { value: "beach trip" } });
+
+      await vi.advanceTimersByTimeAsync(350);
+      expect(onSearch).toHaveBeenCalledWith("beach trip");
+      await vi.waitFor(() => {
+        expect(screen.getByText(/Searching\.\.\./i)).toBeInTheDocument();
+      });
+
+      resolveSearch([
+        {
+          path: "notes/oregon.md",
+          title: "oregon",
+          lineNumber: 1,
+          snippet: "Coastal cabins in <mark>Oregon</mark> with hiking trails.",
+          matchType: "hybrid",
+          similarity: 0.72,
+        },
+        {
+          path: "notes/packing.md",
+          title: "packing",
+          lineNumber: 1,
+          snippet: "Bring hiking boots and rain jacket.",
+          matchType: "semantic",
+          similarity: 0.58,
+        },
+      ]);
+      await vi.waitFor(() => {
+        expect(screen.getByText(/Keyword \+ Semantic \(72%\)/i)).toBeInTheDocument();
+        expect(screen.getByText(/Semantic match \(58%\)/i)).toBeInTheDocument();
+        expect(screen.queryByText(/<mark>/i)).toBeNull();
+      });
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ThemeIcon, type AppIconName } from "../theme";
 import { formatTimePart, type TimeFormat } from "../features/dateHelpers";
 import type { RailPanelExtension } from "../plugins";
@@ -49,6 +49,8 @@ export interface LeftPanelSearchHit {
   title: string;
   lineNumber: number;
   snippet: string;
+  matchType?: string;
+  similarity?: number;
 }
 
 export interface LeftToolPanelProps {
@@ -291,6 +293,10 @@ export function LeftToolPanel({
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<LeftPanelSearchHit[]>([]);
+  const [isSearching, setIsSearching] = useState(false);
+  const [hasSearched, setHasSearched] = useState(false);
+  const searchSeqRef = useRef(0);
+  const searchDebounceRef = useRef<number | null>(null);
   const [itemContextMenu, setItemContextMenu] = useState<{
     path: string;
     title: string;
@@ -354,13 +360,66 @@ export function LeftToolPanel({
     calendarYears.push(y);
   }
 
-  const handleSearchSubmit = async (e: FormEvent) => {
-    e.preventDefault();
-    if (!onSearch) {
+  const runSearch = useCallback(
+    async (rawQuery: string) => {
+      const trimmed = rawQuery.trim();
+      const seq = ++searchSeqRef.current;
+      if (!trimmed || !onSearch) {
+        setSearchHits([]);
+        setIsSearching(false);
+        setHasSearched(false);
+        return;
+      }
+      setIsSearching(true);
+      try {
+        const hits = await onSearch(trimmed);
+        if (searchSeqRef.current === seq) {
+          setSearchHits(hits);
+          setHasSearched(true);
+        }
+      } finally {
+        if (searchSeqRef.current === seq) {
+          setIsSearching(false);
+        }
+      }
+    },
+    [onSearch],
+  );
+
+  useEffect(() => {
+    if (searchDebounceRef.current !== null) {
+      window.clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    if (state.activeTool !== "search" || !onSearch) {
       return;
     }
-    const hits = await onSearch(searchQuery);
-    setSearchHits(hits);
+    if (!searchQuery.trim()) {
+      searchSeqRef.current++;
+      setSearchHits([]);
+      setIsSearching(false);
+      setHasSearched(false);
+      return;
+    }
+    searchDebounceRef.current = window.setTimeout(() => {
+      searchDebounceRef.current = null;
+      void runSearch(searchQuery);
+    }, 300);
+    return () => {
+      if (searchDebounceRef.current !== null) {
+        window.clearTimeout(searchDebounceRef.current);
+        searchDebounceRef.current = null;
+      }
+    };
+  }, [onSearch, runSearch, searchQuery, state.activeTool]);
+
+  const handleSearchSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    if (searchDebounceRef.current !== null) {
+      window.clearTimeout(searchDebounceRef.current);
+      searchDebounceRef.current = null;
+    }
+    await runSearch(searchQuery);
   };
 
   const handleToolClick = (toolId: ActivityToolId) => {
@@ -1046,21 +1105,17 @@ export function LeftToolPanel({
                     fontSize: "12px",
                   }}
                 />
-                <button
-                  type="submit"
-                  style={{
-                    background: "var(--bd-bg-control, #2c313c)",
-                    color: "var(--bd-text, #dcdfe4)",
-                    border: "1px solid var(--bd-border-strong, #3e4451)",
-                    borderRadius: "4px",
-                    padding: "4px 8px",
-                    cursor: "pointer",
-                    fontSize: "11px",
-                  }}
-                >
-                  Go
-                </button>
               </form>
+              {isSearching && (
+                <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)", padding: "4px 2px" }}>
+                  Searching...
+                </div>
+              )}
+              {!isSearching && hasSearched && searchHits.length === 0 && (
+                <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)", padding: "4px 2px" }}>
+                  No results found.
+                </div>
+              )}
               <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
                 {searchHits.map((hit) => (
                   <li key={`${hit.path}:${hit.lineNumber}`} style={{ marginBottom: "4px" }}>
@@ -1078,7 +1133,18 @@ export function LeftToolPanel({
                       }}
                     >
                       <div style={{ fontWeight: 600 }}>{hit.path}</div>
-                      <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)" }}>{hit.snippet}</div>
+                      {(hit.matchType || typeof hit.similarity === "number") && (
+                        <div style={{ fontSize: "10px", color: "var(--bd-link-color, #61afef)", marginTop: "2px" }}>
+                          {hit.matchType === "hybrid"
+                            ? `Keyword + Semantic${typeof hit.similarity === "number" && hit.similarity > 0 ? ` (${Math.round(hit.similarity * 100)}%)` : ""}`
+                            : hit.matchType === "semantic"
+                              ? `Semantic match${typeof hit.similarity === "number" && hit.similarity > 0 ? ` (${Math.round(hit.similarity * 100)}%)` : ""}`
+                              : "Keyword match"}
+                        </div>
+                      )}
+                      <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)" }}>
+                        {hit.snippet.replaceAll("<mark>", "").replaceAll("</mark>", "")}
+                      </div>
                     </button>
                   </li>
                 ))}

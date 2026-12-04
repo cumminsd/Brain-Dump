@@ -1,4 +1,4 @@
-import { useEffect, type ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
 import type { TimeFormat } from "./dateHelpers";
 
@@ -196,6 +196,23 @@ export function roundDateToMinutes(date: Date, minutes: EventTimeRoundingMinutes
   return new Date(Math.round(date.getTime() / intervalMs) * intervalMs);
 }
 
+export interface SemanticModelInfo {
+  id: string;
+  name: string;
+  description: string;
+  dimensions: number;
+  sizeMb: number;
+  installed: boolean;
+  active: boolean;
+}
+
+export interface SemanticSearchStatus {
+  activeModelId: string;
+  modelsDir: string;
+  indexing?: boolean;
+  models: SemanticModelInfo[];
+}
+
 export interface PreferencesModalProps {
   isOpen: boolean;
   preferences: UserPreferences;
@@ -203,6 +220,9 @@ export interface PreferencesModalProps {
   onOpenMigrationWizard?: () => void;
   onCreateMind?: () => void;
   onOpenSyncSettings?: () => void;
+  semanticStatus?: SemanticSearchStatus | null;
+  onInstallSemanticModel?: (modelId: string) => Promise<void>;
+  onSelectSemanticModel?: (modelId: string) => Promise<void>;
   renderPluginsPanel?: () => ReactNode;
   onClose: () => void;
 }
@@ -214,9 +234,14 @@ export function PreferencesModal({
   onOpenMigrationWizard,
   onCreateMind,
   onOpenSyncSettings,
+  semanticStatus,
+  onInstallSemanticModel,
+  onSelectSemanticModel,
   renderPluginsPanel,
   onClose,
 }: PreferencesModalProps) {
+  const [busyModelId, setBusyModelId] = useState<string | null>(null);
+  const [semanticError, setSemanticError] = useState<string | null>(null);
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -659,6 +684,142 @@ export function PreferencesModal({
               )}
             </div>
             {renderPluginsPanel ? renderPluginsPanel() : null}
+          </div>
+        )}
+
+        {semanticStatus && (
+          <div style={{ display: "grid", gap: "8px", borderTop: "1px solid var(--bd-border-subtle, #2c313c)", paddingTop: "10px" }}>
+            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+              <strong style={{ fontSize: "12px", textTransform: "uppercase", color: "var(--bd-text-muted, #9da5b4)" }}>
+                Semantic Search (Local Pure-Go)
+              </strong>
+              <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                {semanticStatus.activeModelId
+                  ? `Active Model: ${semanticStatus.activeModelId}`
+                  : "Active Model: FTS5 Only (No local model active)"}
+              </span>
+            </div>
+            <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+              Data-only model files stored in <code>{semanticStatus.modelsDir}</code> (no extra executables).
+            </div>
+            {semanticError && (
+              <div role="alert" style={{ fontSize: "11px", color: "#e06c75" }}>
+                {semanticError}
+              </div>
+            )}
+            <div style={{ display: "grid", gap: "6px" }}>
+              {semanticStatus.models.map((model) => {
+                const isBusy = busyModelId === model.id;
+                return (
+                  <div
+                    key={model.id}
+                    style={{
+                      display: "flex",
+                      justifyContent: "space-between",
+                      alignItems: "center",
+                      gap: "8px",
+                      padding: "6px 8px",
+                      borderRadius: "4px",
+                      border: "1px solid var(--bd-border-subtle, #2c313c)",
+                      background: "var(--bd-bg-surface, #1e222a)",
+                    }}
+                  >
+                    <div style={{ display: "grid", gap: "2px" }}>
+                      <div style={{ fontWeight: 600, fontSize: "12px" }}>{model.name}</div>
+                      <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                        {model.description}
+                      </div>
+                    </div>
+                    <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                      {!model.installed && onInstallSemanticModel && (
+                        <button
+                          type="button"
+                          disabled={busyModelId !== null}
+                          onClick={async () => {
+                            setSemanticError(null);
+                            setBusyModelId(model.id);
+                            try {
+                              await onInstallSemanticModel(model.id);
+                            } catch (err) {
+                              setSemanticError(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusyModelId(null);
+                            }
+                          }}
+                          style={{
+                            background: "var(--bd-bg-control, #2c313c)",
+                            color: "var(--bd-link-color, #61afef)",
+                            border: "1px solid var(--bd-border-strong, #3e4451)",
+                            padding: "4px 8px",
+                            borderRadius: "4px",
+                            cursor: busyModelId !== null ? "wait" : "pointer",
+                            fontSize: "11px",
+                          }}
+                        >
+                          {isBusy ? "Installing..." : "Install & Activate"}
+                        </button>
+                      )}
+                      {model.installed && !model.active && onSelectSemanticModel && (
+                        <button
+                          type="button"
+                          disabled={busyModelId !== null}
+                          onClick={async () => {
+                            setSemanticError(null);
+                            setBusyModelId(model.id);
+                            try {
+                              await onSelectSemanticModel(model.id);
+                            } catch (err) {
+                              setSemanticError(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusyModelId(null);
+                            }
+                          }}
+                          style={{
+                            background: "var(--bd-bg-control, #2c313c)",
+                            color: "#98c379",
+                            border: "1px solid var(--bd-border-strong, #3e4451)",
+                            padding: "4px 8px",
+                            borderRadius: "4px",
+                            cursor: busyModelId !== null ? "wait" : "pointer",
+                            fontSize: "11px",
+                          }}
+                        >
+                          {isBusy ? "Activating..." : "Activate"}
+                        </button>
+                      )}
+                      {model.active && onSelectSemanticModel && (
+                        <button
+                          type="button"
+                          disabled={busyModelId !== null}
+                          onClick={async () => {
+                            setSemanticError(null);
+                            setBusyModelId(model.id);
+                            try {
+                              await onSelectSemanticModel("");
+                            } catch (err) {
+                              setSemanticError(err instanceof Error ? err.message : String(err));
+                            } finally {
+                              setBusyModelId(null);
+                            }
+                          }}
+                          style={{
+                            background: "var(--bd-bg-control, #2c313c)",
+                            color: "var(--bd-text-muted, #9da5b4)",
+                            border: "1px solid var(--bd-border-strong, #3e4451)",
+                            padding: "4px 8px",
+                            borderRadius: "4px",
+                            cursor: busyModelId !== null ? "wait" : "pointer",
+                            fontSize: "11px",
+                          }}
+                        >
+                          {isBusy ? "Disabling..." : "Disable"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
           </div>
         )}
 

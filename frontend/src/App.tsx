@@ -20,6 +20,7 @@ import {
   type DailyEventEntry,
   type MigrationExecutionResult,
   type MigrationProgress,
+  type SemanticSearchStatus,
   type UserPreferences,
   type MigrationPreviewReport,
   formatDuration,
@@ -211,6 +212,12 @@ export interface WorkspaceGateway {
     status: { state: string; label: string; pendingCount?: number; errorMessage?: string };
     conflicts: SyncConflictItem[];
   }>;
+  getSemanticSearchStatus?: () => Promise<SemanticSearchStatus>;
+  installSemanticModel?: (modelId: string) => Promise<SemanticSearchStatus>;
+  selectSemanticModel?: (modelId: string) => Promise<SemanticSearchStatus>;
+  subscribeSemanticIndexStatus?: (
+    handler: (ev: { state: "disabled" | "indexing" | "indexed"; modelId?: string }) => void,
+  ) => () => void;
   subscribeSyncStatus?: (
     handler: (ev: { state: string; label: string; pendingCount?: number; errorMessage?: string }) => void,
   ) => () => void;
@@ -378,6 +385,76 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   }, [preferences.themeMode]);
   const [editingPropertiesUri, setEditingPropertiesUri] = useState<string | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
+  const [semanticStatus, setSemanticStatus] = useState<SemanticSearchStatus | null>(null);
+  const [semanticIndexState, setSemanticIndexState] = useState<"disabled" | "indexing" | "indexed">("disabled");
+
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeSemanticIndexStatus) return;
+    return workspaceGateway.subscribeSemanticIndexStatus((ev) => {
+      if (ev.state === "indexing" || ev.state === "indexed" || ev.state === "disabled") {
+        setSemanticIndexState(ev.state);
+      }
+    });
+  }, [workspaceGateway]);
+
+  useEffect(() => {
+    if (!workspaceGateway?.getSemanticSearchStatus) return;
+    let cancelled = false;
+    workspaceGateway
+      .getSemanticSearchStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setSemanticStatus(status);
+          setSemanticIndexState(
+            !status.activeModelId ? "disabled" : status.indexing ? "indexing" : "indexed",
+          );
+        }
+      })
+      .catch(() => {
+        // Leave default if backend gateway does not support semantic search status
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace?.activeMind?.mindId, workspaceGateway]);
+
+  useEffect(() => {
+    if (!preferencesOpen || !workspaceGateway?.getSemanticSearchStatus) return;
+    let cancelled = false;
+    workspaceGateway
+      .getSemanticSearchStatus()
+      .then((status) => {
+        if (!cancelled) {
+          setSemanticStatus(status);
+        }
+      })
+      .catch(() => {
+        // Leave null if backend gateway does not support semantic search status
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [preferencesOpen, workspaceGateway]);
+
+  const handleInstallSemanticModel = useCallback(
+    async (modelId: string) => {
+      if (!workspaceGateway?.installSemanticModel) return;
+      const next = await workspaceGateway.installSemanticModel(modelId);
+      setSemanticStatus(next);
+      setSemanticIndexState(!next.activeModelId ? "disabled" : next.indexing ? "indexing" : "indexed");
+    },
+    [workspaceGateway],
+  );
+
+  const handleSelectSemanticModel = useCallback(
+    async (modelId: string) => {
+      if (!workspaceGateway?.selectSemanticModel) return;
+      const next = await workspaceGateway.selectSemanticModel(modelId);
+      setSemanticStatus(next);
+      setSemanticIndexState(!next.activeModelId ? "disabled" : next.indexing ? "indexing" : "indexed");
+    },
+    [workspaceGateway],
+  );
 
   useEffect(() => {
     applyPreferencesToDocument(preferences);
@@ -1890,6 +1967,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           walActive: true,
           appVersion: health?.version,
           signedUpdateReady,
+          semanticIndexState,
           onApplySignedUpdate: gateway.applySignedUpdate
             ? () => {
                 void gateway
@@ -2048,6 +2126,13 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           workspaceGateway?.getSyncSettings && workspaceGateway?.saveSyncSettings
             ? () => setSyncSettingsOpen(true)
             : undefined
+        }
+        semanticStatus={semanticStatus}
+        onInstallSemanticModel={
+          workspaceGateway?.installSemanticModel ? handleInstallSemanticModel : undefined
+        }
+        onSelectSemanticModel={
+          workspaceGateway?.selectSemanticModel ? handleSelectSemanticModel : undefined
         }
         renderPluginsPanel={renderPluginsSection}
         onClose={() => setPreferencesOpen(false)}
