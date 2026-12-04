@@ -1,6 +1,6 @@
 # Brain Dump — Storage, Indexing & Search Architecture
 
-> **Current Version:** `0.1.3` (see [`VERSION`](../VERSION))  
+> **Current Version:** `0.2.0` (see [`VERSION`](../VERSION))  
 > **Authoritative Spec:** [`plans/PROJECT_PLAN.md`](../plans/PROJECT_PLAN.md)
 
 ## 1. Core Invariant: Markdown Files Are the Source of Truth
@@ -71,8 +71,10 @@ flowchart TD
 ```
 
 #### Key Design Principles for Semantic Search
-1. **Content-Addressed Caching (`sha256`):** Store chunk embeddings in a derived table (e.g. `file_embeddings(path, chunk_index, sha256, model_id, vector_blob)`) inside `index.sqlite` (or a sibling `.braindump/vectors.sqlite` excluded from sync). Only re-embed a file when `files.sha256` changes or `model_id` changes.
-2. **100% Rebuildable:** Deleting the embedding cache must never lose user data; `IndexAll` / background worker regenerates embeddings from `.md` files on disk.
-3. **Chunking Aligned with Markdown Structure:** Split Notes and Events by headings (`##`) and paragraphs (skipping fenced code blocks and `<!-- braindump:events:start -->` footers so repeated event summaries don't skew note similarity).
-4. **Hybrid Ranking (FTS5 + Cosine Similarity):** Combine exact keyword/FTS5 matches with semantic similarity via Reciprocal Rank Fusion (RRF) so exact names/identifiers still rank at the top while conceptual queries ("what did we decide about caching?") surface relevant notes even without exact keyword overlap.
-5. **Explicit Provider Injection:** Inject an `EmbeddingProvider` interface from the composition root (`cmd/` / `main.go`)—never branch on environment inside domain logic, and fail fast if semantic search is enabled without a valid model/provider configured.
+1. **Zero Extra Executables or Native Libraries (Locked-Down Friendly):** Embedding inference runs **100% in-process in pure Go** compiled directly into the Brain Dump binary—no sidecar `.exe`, `.dll`, or `.so` files are extracted or executed at runtime.
+2. **External Data-Only Model Directory:** Model weights and tokenizer files (`vocab.txt` / `tokenizer.json`) live as pure data files in a common configured directory (default `<AppDataDir>/models/<model-id>/`, SHA-256 verified), allowing models to be swapped or updated independently of the Brain Dump executable.
+3. **Content-Addressed Caching (`sha256`):** Store chunk embeddings in a derived table (e.g. `file_embeddings(path, chunk_index, sha256, model_id, vector_blob)`) inside `index.sqlite` (excluded from sync). Only re-embed a file when `files.sha256` or `model_id` changes.
+4. **100% Rebuildable:** Deleting the embedding cache never loses user data; `IndexAll` / background worker regenerates embeddings from `.md` files on disk.
+5. **Chunking Aligned with Markdown Structure:** Split Notes and Events by headings (`##`) and paragraphs (skipping fenced code blocks and `<!-- braindump:events:start -->` footers so repeated event summaries don't skew note similarity).
+6. **Hybrid Ranking (FTS5 + Cosine Similarity):** Combine exact keyword/FTS5 matches with semantic similarity in pure Go via Reciprocal Rank Fusion (RRF) so exact names/identifiers rank at the top while conceptual queries surface relevant notes without exact keyword overlap.
+7. **Explicit Provider Injection:** Inject an `EmbeddingProvider` interface from the composition root (`main.go`)—never branch on environment inside domain logic, and keep FTS5 lexical search working cleanly if no local model is present.
