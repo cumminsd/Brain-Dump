@@ -8,13 +8,13 @@ function renderSaveStatusLabel(
 ): { text: string; color: string } | null {
   switch (saveStatus) {
     case "saved":
-      return { text: "Auto-saved", color: "#98c379" };
+      return { text: "Auto-saved", color: "var(--bd-success-text, #98c379)" };
     case "saving":
-      return { text: "Saving...", color: "#e5c07b" };
+      return { text: "Saving...", color: "var(--bd-warning-text, #e5c07b)" };
     case "unsaved":
-      return { text: "Unsaved changes", color: "#e5c07b" };
+      return { text: "Unsaved changes", color: "var(--bd-warning-text, #e5c07b)" };
     case "error":
-      return { text: errorMessage || "Save error", color: "#e06c75" };
+      return { text: errorMessage || "Save error", color: "var(--bd-danger-text, #e06c75)" };
     default:
       return null;
   }

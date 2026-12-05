@@ -561,7 +561,7 @@ export function LeftToolPanel({
                   background: "transparent",
                   border: "none",
                   borderLeft: "2px solid transparent",
-                  color: "#9da5b4",
+                  color: "var(--bd-text-muted, #9da5b4)",
                   cursor: "pointer",
                   fontSize: "16px",
                 }}
@@ -583,7 +583,7 @@ export function LeftToolPanel({
                   background: "transparent",
                   border: "none",
                   borderLeft: "2px solid transparent",
-                  color: "#9da5b4",
+                  color: "var(--bd-text-muted, #9da5b4)",
                   cursor: "pointer",
                   fontSize: "16px",
                 }}
@@ -624,10 +624,10 @@ export function LeftToolPanel({
                 borderLeft: isActive ? "2px solid var(--bd-link-color, #61afef)" : "2px solid transparent",
                 color:
                   tool.id === "recorder" && isRecording
-                    ? "#e06c75"
+                    ? "var(--bd-danger-text, #e06c75)"
                     : isActive
-                      ? "#ffffff"
-                      : "#9da5b4",
+                      ? "var(--bd-text-strong, #ffffff)"
+                      : "var(--bd-text-muted, #9da5b4)",
                 cursor: "pointer",
                 fontSize: "16px",
               }}
@@ -655,7 +655,7 @@ export function LeftToolPanel({
                 background: "transparent",
                 border: "none",
                 borderLeft: isActive ? "2px solid var(--bd-link-color, #61afef)" : "2px solid transparent",
-                color: isActive ? "#ffffff" : "#9da5b4",
+                color: isActive ? "var(--bd-text-strong, #ffffff)" : "var(--bd-text-muted, #9da5b4)",
                 cursor: "pointer",
                 fontSize: "14px",
               }}
@@ -680,7 +680,7 @@ export function LeftToolPanel({
             display: "flex",
             position: "relative",
             flexDirection: "column",
-            padding: "10px",
+            padding: "10px 0 0 10px",
             fontSize: "var(--bd-font-size-system, 12px)",
             overflow: "hidden",
             minHeight: 0,
@@ -691,9 +691,10 @@ export function LeftToolPanel({
               flexShrink: 0,
               fontSize: "11px",
               textTransform: "uppercase",
-              color: "#7f848e",
+              color: "var(--bd-text-faint, #7f848e)",
               fontWeight: 600,
               marginBottom: "8px",
+              paddingRight: "10px",
               display: "flex",
               justifyContent: "space-between",
               alignItems: "center",
@@ -774,7 +775,7 @@ export function LeftToolPanel({
                   outline: dropTargetFolder === "" ? "1px dashed var(--bd-link-color, #61afef)" : "none",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "4px", flexShrink: 0, paddingRight: "10px" }}>
                   <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
                     <input
                       type="search"
@@ -806,7 +807,7 @@ export function LeftToolPanel({
                           transform: "translateY(-50%)",
                           background: "transparent",
                           border: "none",
-                          color: "#9da5b4",
+                          color: "var(--bd-text-muted, #9da5b4)",
                           cursor: "pointer",
                           padding: "1px 3px",
                           display: "inline-flex",
@@ -840,11 +841,11 @@ export function LeftToolPanel({
                 </div>
 
                 {visibleRows.length === 0 && explorerFilter.trim() ? (
-                  <div style={{ color: "#7f848e", fontSize: "12px", padding: "6px 4px" }}>
+                  <div style={{ color: "var(--bd-text-faint, #7f848e)", fontSize: "12px", padding: "6px 4px" }}>
                     No matching files.
                   </div>
                 ) : (
-                  <ul style={{ listStyle: "none", padding: 0, margin: 0, flex: 1, minHeight: 0, overflowY: "auto" }}>
+                  <ul style={{ listStyle: "none", padding: "0 16px 10px 0", margin: 0, flex: 1, minHeight: 0, overflowY: "auto" }}>
                   {visibleRows.map(({ item, depth }) => {
                     const indentPx = 6 + depth * 14;
                     if (item.isProtectedEvents) {
@@ -859,7 +860,7 @@ export function LeftToolPanel({
                               textAlign: "left",
                               background: "transparent",
                               border: "none",
-                              color: "#7f848e",
+                              color: "var(--bd-text-faint, #7f848e)",
                               padding: `4px 6px 4px ${indentPx}px`,
                               cursor: "pointer",
                             }}
@@ -925,9 +926,9 @@ export function LeftToolPanel({
                               width: "100%",
                               textAlign: "left",
                               background: isDropOver ? "rgba(97, 175, 239, 0.18)" : "transparent",
-                              border: isDropOver ? "1px dashed #61afef" : "none",
+                              border: isDropOver ? "1px dashed var(--bd-link-color, #61afef)" : "none",
                               borderRadius: "4px",
-                              color: "#abb2bf",
+                              color: "var(--bd-text-muted, #abb2bf)",
                               padding: `4px 6px 4px ${indentPx}px`,
                               cursor: "pointer",
                             }}
@@ -975,7 +976,7 @@ export function LeftToolPanel({
                             textAlign: "left",
                             background: "transparent",
                             border: "none",
-                            color: "#dcdfe4",
+                            color: "var(--bd-text, #dcdfe4)",
                             padding: `4px 8px 4px ${indentPx}px`,
                             borderRadius: "4px",
                             cursor: "pointer",
@@ -1005,6 +1006,10 @@ export function LeftToolPanel({
                 minHeight: 0,
                 overflowY:
                   state.activeTool === "todos" || state.activeTool === "calendar" ? "hidden" : "auto",
+                paddingRight:
+                  state.activeTool === "todos" || state.activeTool === "calendar" ? 0 : "16px",
+                paddingBottom:
+                  state.activeTool === "todos" || state.activeTool === "calendar" ? 0 : "10px",
                 display: "flex",
                 flexDirection: "column",
               }}
@@ -1026,6 +1031,7 @@ export function LeftToolPanel({
                   alignItems: "center",
                   justifyContent: "space-between",
                   gap: "4px",
+                  paddingRight: "10px",
                 }}
               >
                 <button
@@ -1131,6 +1137,7 @@ export function LeftToolPanel({
                   gridTemplateColumns: "repeat(7, minmax(0, 1fr))",
                   gap: "2px",
                   textAlign: "center",
+                  paddingRight: "10px",
                 }}
               >
                 {WEEKDAY_LABELS.map((wd) => (
@@ -1250,6 +1257,8 @@ export function LeftToolPanel({
                     flex: 1,
                     minHeight: 0,
                     overflowY: "auto",
+                    paddingRight: "16px",
+                    paddingBottom: "10px",
                     display: "flex",
                     flexDirection: "column",
                     gap: "6px",
@@ -1446,9 +1455,9 @@ export function LeftToolPanel({
                   type="button"
                   onClick={onOpenMigrationWizard}
                   style={{
-                    background: "#2c313c",
-                    color: "#61afef",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-link-color, #61afef)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     padding: "6px 10px",
                     borderRadius: "4px",
                     cursor: "pointer",
@@ -1464,9 +1473,9 @@ export function LeftToolPanel({
                   type="button"
                   onClick={onOpenSyncSettings}
                   style={{
-                    background: "#2c313c",
-                    color: "#98c379",
-                    border: "1px solid #3e4451",
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-success-text, #98c379)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
                     padding: "6px 10px",
                     borderRadius: "4px",
                     cursor: "pointer",
@@ -1498,7 +1507,7 @@ export function LeftToolPanel({
             !(state.activeTool === "recorder" && renderRecorderPanel) &&
             !(state.activeTool === "ai" && renderAIPanel) &&
             !pluginRailPanels.some((p) => state.activeTool === `plugin:${p.id}`) && (
-              <div style={{ color: "#9da5b4" }}>
+              <div style={{ color: "var(--bd-text-muted, #9da5b4)" }}>
                 Active tool: <strong>{state.activeTool}</strong>
               </div>
             )}
@@ -1649,7 +1658,7 @@ export function LeftToolPanel({
                   }}
                   style={{
                     background: "transparent",
-                    color: "#e06c75",
+                    color: "var(--bd-danger-text, #e06c75)",
                     border: "none",
                     borderRadius: "4px",
                     padding: "6px 10px",
@@ -1742,7 +1751,7 @@ export function LeftToolPanel({
                   }}
                   style={{
                     background: "transparent",
-                    color: "#e06c75",
+                    color: "var(--bd-danger-text, #e06c75)",
                     border: "none",
                     borderRadius: "4px",
                     padding: "6px 10px",

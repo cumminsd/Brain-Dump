@@ -2154,7 +2154,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               maxWidth: "380px",
               background: "var(--bd-bg-panel, #21252b)",
               color: "var(--bd-text, #dcdfe4)",
-              border: "1px solid #e06c75",
+              border: "1px solid var(--bd-danger-border, #e06c75)",
               borderRadius: "8px",
               padding: "14px 16px",
               boxShadow: "0 10px 28px rgba(0, 0, 0, 0.45)",
@@ -2165,7 +2165,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <strong style={{ color: "#e06c75" }}>Error</strong>
+              <strong style={{ color: "var(--bd-danger-text, #e06c75)" }}>Error</strong>
               <button
                 type="button"
                 aria-label="Dismiss error"

@@ -72,7 +72,7 @@ export function NoteEventsFooter({
       ) : null}
 
       {sortedEvents.length === 0 ? (
-        <p style={{ color: "#7f848e", fontSize: "12px" }}>No linked events yet.</p>
+        <p style={{ color: "var(--bd-text-faint, #7f848e)", fontSize: "12px" }}>No linked events yet.</p>
       ) : (
         sortedEvents.slice(0, renderedCount).map((event) => (
           <EventCard

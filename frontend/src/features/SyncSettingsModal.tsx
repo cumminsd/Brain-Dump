@@ -255,7 +255,7 @@ export function SyncSettingsModal({
               gap: "8px",
               fontWeight: 600,
               fontSize: "14px",
-              color: "#61afef",
+              color: "var(--bd-link-color, #61afef)",
             }}
           >
             <ThemeIcon name="settings" size={15} />
@@ -274,7 +274,7 @@ export function SyncSettingsModal({
 
         <form onSubmit={handleSubmit} className="bd-todo-group" style={{ gap: "10px" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label htmlFor="bd-sync-provider" style={{ fontSize: "12px", color: "#abb2bf" }}>
+            <label htmlFor="bd-sync-provider" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
               Sync Provider
             </label>
             <select
@@ -299,7 +299,7 @@ export function SyncSettingsModal({
           {meta ? (
             <>
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <label htmlFor="bd-sync-bucket" style={{ fontSize: "12px", color: "#abb2bf" }}>
+                <label htmlFor="bd-sync-bucket" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
                   {meta.bucketOrRepoLabel}
                 </label>
                 <input
@@ -314,7 +314,7 @@ export function SyncSettingsModal({
               </div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <label htmlFor="bd-sync-region" style={{ fontSize: "12px", color: "#abb2bf" }}>
+                <label htmlFor="bd-sync-region" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
                   {meta.regionOrBranchLabel}
                 </label>
                 <input
@@ -329,7 +329,7 @@ export function SyncSettingsModal({
               </div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <label htmlFor="bd-sync-prefix" style={{ fontSize: "12px", color: "#abb2bf" }}>
+                <label htmlFor="bd-sync-prefix" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
                   Key Prefix / Subfolder (optional)
                 </label>
                 <input
@@ -344,7 +344,7 @@ export function SyncSettingsModal({
               </div>
 
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <label htmlFor="bd-sync-access-key" style={{ fontSize: "12px", color: "#abb2bf" }}>
+                <label htmlFor="bd-sync-access-key" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
                   {meta.accessKeyLabel}
                 </label>
                 <input
@@ -360,7 +360,7 @@ export function SyncSettingsModal({
 
               {meta.showSecretKey ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                  <label htmlFor="bd-sync-secret-key" style={{ fontSize: "12px", color: "#abb2bf" }}>
+                  <label htmlFor="bd-sync-secret-key" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
                     Secret Access Key
                   </label>
                   <input
@@ -377,8 +377,8 @@ export function SyncSettingsModal({
 
               <div
                 style={{
-                  background: "#181a1f",
-                  border: "1px solid #2c313a",
+                  background: "var(--bd-bg-elevated, #181a1f)",
+                  border: "1px solid var(--bd-border, #2c313a)",
                   borderRadius: "4px",
                   padding: "8px 10px",
                   display: "flex",
@@ -393,7 +393,7 @@ export function SyncSettingsModal({
                     alignItems: "center",
                     gap: "8px",
                     fontSize: "12px",
-                    color: "#dcdfe4",
+                    color: "var(--bd-text, #dcdfe4)",
                     cursor: "pointer",
                   }}
                 >
@@ -410,7 +410,7 @@ export function SyncSettingsModal({
 
                 {e2eeEnabled ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    <label htmlFor="bd-sync-passphrase" style={{ fontSize: "12px", color: "#abb2bf" }}>
+                    <label htmlFor="bd-sync-passphrase" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
                       E2EE Passphrase
                     </label>
                     <input
@@ -442,9 +442,9 @@ export function SyncSettingsModal({
             <div
               role="status"
               style={{
-                background: "#1f3a2d",
-                border: "1px solid #98c379",
-                color: "#c8e6b4",
+                background: "var(--bd-success-bg, #1f3a2d)",
+                border: "1px solid var(--bd-success-border, #98c379)",
+                color: "var(--bd-success-text, #c8e6b4)",
                 borderRadius: "4px",
                 padding: "6px 10px",
                 fontSize: "12px",

@@ -90,7 +90,7 @@ export function RecorderPanel({
       ) : null}
 
       <div className="bd-feature-controls" style={{ flexDirection: "column", alignItems: "stretch" }}>
-        <label htmlFor="recorder-event-path" style={{ fontSize: "12px", color: "#9da5b4" }}>
+        <label htmlFor="recorder-event-path" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
           Target Event Path (optional)
         </label>
         <input
@@ -142,8 +142,8 @@ export function RecorderPanel({
       {!status.recording && lastResult ? (
         <div
           style={{
-            background: "#21252b",
-            border: "1px solid #2c313a",
+            background: "var(--bd-bg-elevated, #21252b)",
+            border: "1px solid var(--bd-border, #2c313a)",
             borderRadius: "6px",
             padding: "8px 10px",
             display: "flex",
@@ -158,7 +158,7 @@ export function RecorderPanel({
           </div>
           <span>{lastResult.audioPath}</span>
           {lastResult.eventPath ? (
-            <span style={{ color: "#9da5b4" }}>Event: {lastResult.eventPath}</span>
+            <span style={{ color: "var(--bd-text-muted, #9da5b4)" }}>Event: {lastResult.eventPath}</span>
           ) : null}
         </div>
       ) : null}
@@ -166,8 +166,8 @@ export function RecorderPanel({
       {transcript ? (
         <div
           style={{
-            background: "#21252b",
-            border: "1px solid #2c313a",
+            background: "var(--bd-bg-elevated, #21252b)",
+            border: "1px solid var(--bd-border, #2c313a)",
             borderRadius: "6px",
             padding: "8px 10px",
             display: "flex",

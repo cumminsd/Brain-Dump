@@ -856,7 +856,7 @@ export function WorkspaceLayout({
                   style={{
                     background: "transparent",
                     border: "none",
-                    color: "#7f848e",
+                    color: "var(--bd-text-faint, #7f848e)",
                     cursor: "pointer",
                     display: "inline-flex",
                     alignItems: "center",
@@ -923,7 +923,7 @@ export function WorkspaceLayout({
                 position: "absolute",
                 pointerEvents: "none",
                 background: "rgba(97, 175, 239, 0.22)",
-                border: "2px dashed #61afef",
+                border: "2px dashed var(--bd-link-color, #61afef)",
                 zIndex: 20,
                 top: activeDrop === "bottom" ? "50%" : 0,
                 bottom: activeDrop === "top" ? "50%" : 0,
@@ -955,7 +955,7 @@ export function WorkspaceLayout({
                 </div>
               )
             ) : (
-              <div style={{ color: "#5c6370", fontSize: "13px" }}>
+              <div style={{ color: "var(--bd-text-faint, #5c6370)", fontSize: "13px" }}>
                 Select a Note, Event, or Daily Note to open a tab.
               </div>
             )}
@@ -1058,7 +1058,7 @@ export function WorkspaceLayout({
               maxWidth: "380px",
               background: "var(--bd-bg-panel, #21252b)",
               color: "var(--bd-text, #dcdfe4)",
-              border: "1px solid #e06c75",
+              border: "1px solid var(--bd-danger-border, #e06c75)",
               borderRadius: "8px",
               padding: "14px 16px",
               boxShadow: "0 10px 28px rgba(0, 0, 0, 0.45)",
@@ -1069,7 +1069,7 @@ export function WorkspaceLayout({
             }}
           >
             <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-              <strong style={{ color: "#e06c75" }}>Error</strong>
+              <strong style={{ color: "var(--bd-danger-text, #e06c75)" }}>Error</strong>
               <button
                 type="button"
                 aria-label="Dismiss error"
@@ -1127,8 +1127,8 @@ export function WorkspaceLayout({
             type="button"
             onClick={() => void handleRedock()}
             style={{
-              background: "#61afef",
-              color: "#111317",
+              background: "var(--bd-btn-primary-bg, var(--bd-link-color, #61afef))",
+              color: "var(--bd-btn-primary-text, #111317)",
               fontWeight: 600,
               border: "none",
               borderRadius: "4px",
@@ -1547,7 +1547,7 @@ export function WorkspaceLayout({
                 }}
                 style={{
                   background: "transparent",
-                  color: "#e06c75",
+                  color: "var(--bd-danger-text, #e06c75)",
                   border: "none",
                   borderRadius: "4px",
                   padding: "6px 10px",
@@ -1654,7 +1654,7 @@ export function WorkspaceLayout({
               />
             </label>
             {renameError && (
-              <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+              <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "0.9em" }}>
                 {renameError}
               </div>
             )}
@@ -1683,7 +1683,7 @@ export function WorkspaceLayout({
                 disabled={renamingFile}
                 style={{
                   background: "var(--bd-link-color, #61afef)",
-                  color: "#111317",
+                  color: "var(--bd-btn-primary-text, #111317)",
                   border: "none",
                   borderRadius: "4px",
                   padding: "6px 12px",
@@ -1805,7 +1805,7 @@ export function WorkspaceLayout({
               </label>
             </div>
             {rescheduleEventError && (
-              <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+              <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "0.9em" }}>
                 {rescheduleEventError}
               </div>
             )}
@@ -1834,7 +1834,7 @@ export function WorkspaceLayout({
                 disabled={reschedulingEvent || !pendingRenameEvent.date || !pendingRenameEvent.time}
                 style={{
                   background: "var(--bd-link-color, #61afef)",
-                  color: "#111317",
+                  color: "var(--bd-btn-primary-text, #111317)",
                   border: "none",
                   borderRadius: "4px",
                   padding: "6px 12px",
@@ -1898,7 +1898,7 @@ export function WorkspaceLayout({
                 onChange={(e) => setNewNotePath(e.target.value)}
               />
               {newNoteError && (
-                <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "0.9em" }}>
                   {newNoteError}
                 </div>
               )}
@@ -1970,7 +1970,7 @@ export function WorkspaceLayout({
                 onChange={(e) => setNewFolderPath(e.target.value)}
               />
               {newFolderError && (
-                <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "0.9em" }}>
                   {newFolderError}
                 </div>
               )}
@@ -2024,11 +2024,11 @@ export function WorkspaceLayout({
             }}
           >
             <h3 style={{ margin: 0, fontSize: "1.1em" }}>Delete Folder</h3>
-            <p style={{ margin: 0, color: "#abb2bf", lineHeight: 1.5 }}>
+            <p style={{ margin: 0, color: "var(--bd-text-muted, #abb2bf)", lineHeight: 1.5 }}>
               Delete folder <strong>{pendingDeleteFolder}</strong> and all files inside it?
             </p>
             {deleteFolderError && (
-              <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+              <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "0.9em" }}>
                 {deleteFolderError}
               </div>
             )}
@@ -2235,13 +2235,13 @@ export function WorkspaceLayout({
                   );
                 })}
                 {!showRoot && filteredFolders.length === 0 && (
-                  <div style={{ padding: "8px", color: "#7f848e", fontSize: "12px" }}>
+                  <div style={{ padding: "8px", color: "var(--bd-text-faint, #7f848e)", fontSize: "12px" }}>
                     No matching folders.
                   </div>
                 )}
               </div>
               {moveItemError && (
-                <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "0.9em" }}>
                   {moveItemError}
                 </div>
               )}
@@ -2310,7 +2310,7 @@ export function WorkspaceLayout({
               will permanently delete the file and remove any links pointing to it.
             </p>
             {deleteError && (
-              <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+              <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "0.9em" }}>
                 {deleteError}
               </div>
             )}

@@ -110,7 +110,7 @@ export function ConflictResolutionModal({
               gap: "8px",
               fontWeight: 600,
               fontSize: "14px",
-              color: "#e5c07b",
+              color: "var(--bd-warning-text, #e5c07b)",
             }}
           >
             <ThemeIcon name="warning" size={15} />
@@ -129,7 +129,7 @@ export function ConflictResolutionModal({
 
         <form onSubmit={handleSubmit} className="bd-todo-group" style={{ gap: "12px" }}>
           {conflicts.length === 0 ? (
-            <div style={{ fontSize: "12px", color: "#abb2bf" }}>
+            <div style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
               No sync conflicts to resolve.
             </div>
           ) : (
@@ -139,8 +139,8 @@ export function ConflictResolutionModal({
                 <div
                   key={conflict.path}
                   style={{
-                    background: "#181a1f",
-                    border: "1px solid #2c313a",
+                    background: "var(--bd-bg-elevated, #181a1f)",
+                    border: "1px solid var(--bd-border, #2c313a)",
                     borderRadius: "6px",
                     padding: "10px",
                     display: "flex",
@@ -156,7 +156,7 @@ export function ConflictResolutionModal({
                         gap: "6px",
                         fontWeight: 600,
                         fontSize: "12px",
-                        color: "#61afef",
+                        color: "var(--bd-link-color, #61afef)",
                         wordBreak: "break-all",
                       }}
                     >
@@ -190,8 +190,8 @@ export function ConflictResolutionModal({
                   >
                     <div
                       style={{
-                        background: "#21252b",
-                        border: "1px solid #3e4451",
+                        background: "var(--bd-bg-app, #21252b)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
                         borderRadius: "4px",
                         padding: "8px",
                         display: "flex",
@@ -201,8 +201,8 @@ export function ConflictResolutionModal({
                       }}
                     >
                       <div className="bd-daily-card-header" style={{ fontSize: "11px" }}>
-                        <strong style={{ color: "#98c379" }}>Local</strong>
-                        <span style={{ color: "#7f848e" }}>{conflict.localUpdatedAt}</span>
+                        <strong style={{ color: "var(--bd-success-text, #98c379)" }}>Local</strong>
+                        <span style={{ color: "var(--bd-text-faint, #7f848e)" }}>{conflict.localUpdatedAt}</span>
                       </div>
                       <pre
                         style={{
@@ -211,7 +211,7 @@ export function ConflictResolutionModal({
                           lineHeight: 1.4,
                           whiteSpace: "pre-wrap",
                           wordBreak: "break-word",
-                          color: "#dcdfe4",
+                          color: "var(--bd-text, #dcdfe4)",
                           maxHeight: "160px",
                           overflowY: "auto",
                         }}
@@ -222,8 +222,8 @@ export function ConflictResolutionModal({
 
                     <div
                       style={{
-                        background: "#21252b",
-                        border: "1px solid #3e4451",
+                        background: "var(--bd-bg-app, #21252b)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
                         borderRadius: "4px",
                         padding: "8px",
                         display: "flex",
@@ -233,8 +233,8 @@ export function ConflictResolutionModal({
                       }}
                     >
                       <div className="bd-daily-card-header" style={{ fontSize: "11px" }}>
-                        <strong style={{ color: "#c678dd" }}>Remote</strong>
-                        <span style={{ color: "#7f848e" }}>{conflict.remoteUpdatedAt}</span>
+                        <strong style={{ color: "var(--bd-token-keyword, #c678dd)" }}>Remote</strong>
+                        <span style={{ color: "var(--bd-text-faint, #7f848e)" }}>{conflict.remoteUpdatedAt}</span>
                       </div>
                       <pre
                         style={{
@@ -243,7 +243,7 @@ export function ConflictResolutionModal({
                           lineHeight: 1.4,
                           whiteSpace: "pre-wrap",
                           wordBreak: "break-word",
-                          color: "#dcdfe4",
+                          color: "var(--bd-text, #dcdfe4)",
                           maxHeight: "160px",
                           overflowY: "auto",
                         }}
@@ -264,7 +264,7 @@ export function ConflictResolutionModal({
           ) : null}
 
           <div className="bd-daily-card-header">
-            <span style={{ fontSize: "11px", color: "#7f848e" }}>
+            <span style={{ fontSize: "11px", color: "var(--bd-text-faint, #7f848e)" }}>
               Choose how each conflicting file should be resolved
             </span>
             <button

@@ -63,7 +63,7 @@ export function PluginsPanel({
       <h3 style={{ margin: 0, fontSize: "13px", fontWeight: 600 }}>WASM Plugins</h3>
 
       {plugins.length === 0 ? (
-        <p style={{ margin: 0, fontSize: "12px", color: "#9da5b4" }}>
+        <p style={{ margin: 0, fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
           No WASM plugins installed in <code>.braindump/plugins/</code>.
         </p>
       ) : (
@@ -83,8 +83,8 @@ export function PluginsPanel({
               style={{
                 padding: "10px",
                 borderRadius: "6px",
-                border: "1px solid #333842",
-                background: "#1e222a",
+                border: "1px solid var(--bd-border, #333842)",
+                background: "var(--bd-bg-elevated, #1e222a)",
                 display: "grid",
                 gap: "8px",
               }}
@@ -92,7 +92,7 @@ export function PluginsPanel({
               <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
                 <div>
                   <strong style={{ fontSize: "12.5px" }}>{plugin.name}</strong>{" "}
-                  <span style={{ fontSize: "11px", color: "#9da5b4" }}>v{plugin.version}</span>
+                  <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>v{plugin.version}</span>
                 </div>
                 <label style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontSize: "12px" }}>
                   <input
@@ -107,7 +107,7 @@ export function PluginsPanel({
               </div>
 
               {plugin.description && (
-                <p style={{ margin: 0, fontSize: "12px", color: "#9da5b4" }}>{plugin.description}</p>
+                <p style={{ margin: 0, fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>{plugin.description}</p>
               )}
 
               {pluginError && (
@@ -116,9 +116,9 @@ export function PluginsPanel({
                   style={{
                     padding: "6px 8px",
                     borderRadius: "5px",
-                    background: "rgba(224, 108, 117, 0.14)",
-                    border: "1px solid #e06c75",
-                    color: "#f28b94",
+                    background: "var(--bd-danger-bg, rgba(224, 108, 117, 0.14))",
+                    border: "1px solid var(--bd-danger-border, #e06c75)",
+                    color: "var(--bd-danger-text, #f28b94)",
                     fontSize: "12px",
                   }}
                 >
@@ -149,6 +149,7 @@ export function PluginsPanel({
               <div style={{ display: "flex", gap: "6px" }}>
                 <input
                   type="text"
+                  className="bd-input"
                   aria-label={`${plugin.name} payload`}
                   placeholder="Optional payload"
                   value={payloadValue}
@@ -160,6 +161,7 @@ export function PluginsPanel({
                 />
                 <button
                   type="button"
+                  className="bd-btn"
                   disabled={isBusy || !plugin.enabled}
                   onClick={() => void handleInvoke(plugin)}
                 >
@@ -173,7 +175,9 @@ export function PluginsPanel({
                     margin: 0,
                     padding: "6px 8px",
                     borderRadius: "4px",
-                    background: "#161920",
+                    background: "var(--bd-bg-code, #161920)",
+                    border: "1px solid var(--bd-border, transparent)",
+                    color: "var(--bd-text, inherit)",
                     fontSize: "11px",
                     whiteSpace: "pre-wrap",
                   }}

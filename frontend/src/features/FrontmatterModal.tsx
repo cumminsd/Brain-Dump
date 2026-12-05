@@ -224,7 +224,7 @@ export function FrontmatterModal({
                   style={{
                     background: "transparent",
                     border: "none",
-                    color: "#e06c75",
+                    color: "var(--bd-danger-text, #e06c75)",
                     cursor: "pointer",
                     display: "inline-flex",
                     alignItems: "center",
@@ -288,7 +288,7 @@ export function FrontmatterModal({
         </div>
 
         {error && (
-          <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+          <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "0.9em" }}>
             {error}
           </div>
         )}
@@ -313,7 +313,7 @@ export function FrontmatterModal({
             type="submit"
             style={{
               background: "var(--bd-link-color, #61afef)",
-              color: "#111317",
+              color: "var(--bd-btn-primary-text, #111317)",
               border: "none",
               borderRadius: "4px",
               padding: "6px 12px",

@@ -162,16 +162,18 @@ export function applyPreferencesToDocument(prefs: UserPreferences): void {
 
   const isLight = effectiveTheme === "light";
   root.style.setProperty("--bd-bg-app", isLight ? "#ffffff" : "#181a1f");
-  root.style.setProperty("--bd-bg-rail", isLight ? "#f1f5f9" : "#111317");
-  root.style.setProperty("--bd-bg-surface", isLight ? "#f8fafc" : "#14161a");
-  root.style.setProperty("--bd-bg-elevated", isLight ? "#ffffff" : "#21252b");
+  root.style.setProperty("--bd-bg-rail", isLight ? "#e2e8f0" : "#111317");
+  root.style.setProperty("--bd-bg-surface", isLight ? "#f1f5f9" : "#14161a");
+  root.style.setProperty("--bd-bg-elevated", isLight ? "#f8fafc" : "#21252b");
   root.style.setProperty("--bd-bg-panel", isLight ? "#ffffff" : "#21252b");
   root.style.setProperty("--bd-bg-control", isLight ? "#e2e8f0" : "#2c313c");
+  root.style.setProperty("--bd-bg-hover", isLight ? "#eef2f6" : "#252932");
   root.style.setProperty("--bd-bg-active", isLight ? "#dbeafe" : "#2c313c");
-  root.style.setProperty("--bd-bg-code", isLight ? "#f6f8fa" : "#111317");
+  root.style.setProperty("--bd-bg-code", isLight ? "#f1f5f9" : "#111317");
   root.style.setProperty("--bd-border", isLight ? "#cbd5e1" : "#282c34");
   root.style.setProperty("--bd-border-strong", isLight ? "#94a3b8" : "#3e4451");
-  root.style.setProperty("--bd-text", isLight ? "#0f172a" : "#dcdfe4");
+  root.style.setProperty("--bd-text-strong", isLight ? "#0f172a" : "#ffffff");
+  root.style.setProperty("--bd-text", isLight ? "#1e293b" : "#dcdfe4");
   root.style.setProperty("--bd-text-muted", isLight ? "#475569" : "#9da5b4");
   root.style.setProperty("--bd-text-faint", isLight ? "#64748b" : "#5c6370");
   root.style.setProperty("--bd-pill-bg", isLight ? "#e2e8f0" : "#2c313c");
@@ -184,8 +186,18 @@ export function applyPreferencesToDocument(prefs: UserPreferences): void {
   root.style.setProperty("--bd-danger-border", isLight ? "#dc2626" : "#e06c75");
   root.style.setProperty("--bd-danger-text", isLight ? "#991b1b" : "#f4b6bc");
   root.style.setProperty("--bd-todo-group-text", isLight ? "#7e22ce" : "#c678dd");
+  root.style.setProperty("--bd-btn-primary-bg", isLight ? "#2563eb" : prefs.linkColor);
   root.style.setProperty("--bd-btn-primary-text", isLight ? "#ffffff" : "#111317");
+  root.style.setProperty("--bd-success-bg", isLight ? "#dcfce7" : "#1f3a2d");
+  root.style.setProperty("--bd-success-border", isLight ? "#16a34a" : "#98c379");
   root.style.setProperty("--bd-success-text", isLight ? "#15803d" : "#98c379");
+  root.style.setProperty("--bd-warning-bg", isLight ? "#fef3c7" : "#2c251d");
+  root.style.setProperty("--bd-warning-border", isLight ? "#d97706" : "#5c4729");
+  root.style.setProperty("--bd-warning-text", isLight ? "#b45309" : "#e5c07b");
+  root.style.setProperty("--bd-token-keyword", isLight ? "#7c3aed" : "#c678dd");
+  root.style.setProperty("--bd-token-string", isLight ? "#15803d" : "#98c379");
+  root.style.setProperty("--bd-token-comment", isLight ? "#64748b" : "#5c6370");
+  root.style.setProperty("--bd-token-number", isLight ? "#c2410c" : "#d19a66");
 }
 
 export function roundDateToMinutes(date: Date, minutes: EventTimeRoundingMinutes): Date {
@@ -627,7 +639,7 @@ export function PreferencesModal({
                   }}
                   style={{
                     background: "var(--bd-bg-control, #2c313c)",
-                    color: "#98c379",
+                    color: "var(--bd-success-text, #98c379)",
                     border: "1px solid var(--bd-border-strong, #3e4451)",
                     padding: "6px 10px",
                     borderRadius: "4px",
@@ -659,7 +671,7 @@ export function PreferencesModal({
               Data-only model files stored in <code>{semanticStatus.modelsDir}</code> (no extra executables).
             </div>
             {semanticError && (
-              <div role="alert" style={{ fontSize: "11px", color: "#e06c75" }}>
+              <div role="alert" style={{ fontSize: "11px", color: "var(--bd-danger-text, #e06c75)" }}>
                 {semanticError}
               </div>
             )}

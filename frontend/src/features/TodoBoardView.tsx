@@ -105,9 +105,9 @@ export function TodoBoardView({
     <section
       className="bd-feature-panel"
       aria-label={title}
-      style={{ height: "100%", minHeight: 0, overflow: "hidden" }}
+      style={{ height: "100%", minHeight: 0, overflow: "hidden", padding: "4px 0 0 0", background: "transparent" }}
     >
-      <header className="bd-feature-toolbar" style={{ flexShrink: 0 }}>
+      <header className="bd-feature-toolbar" style={{ flexShrink: 0, paddingRight: "10px" }}>
         <strong>{title}</strong>
         <div className="bd-feature-controls">
           <input
@@ -147,6 +147,8 @@ export function TodoBoardView({
           flex: 1,
           minHeight: 0,
           overflowY: "auto",
+          paddingRight: "16px",
+          paddingBottom: "10px",
           display: "flex",
           flexDirection: "column",
           gap: "12px",
@@ -159,7 +161,7 @@ export function TodoBoardView({
         ) : null}
 
         {groups.length === 0 ? (
-          <p style={{ color: "#7f848e" }}>No todos match the current filter.</p>
+          <p style={{ color: "var(--bd-text-faint, #7f848e)" }}>No todos match the current filter.</p>
         ) : (
           groups.map((group) => (
             <div

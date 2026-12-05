@@ -170,7 +170,7 @@ export function RichStatusBar({
             style={{
               background: "transparent",
               border: "none",
-              color: "#9da5b4",
+              color: "var(--bd-text-muted, #9da5b4)",
               fontSize: "inherit",
               cursor: syncStatus.state === "syncing" ? "default" : "pointer",
               padding: 0,
@@ -188,7 +188,7 @@ export function RichStatusBar({
         )}
 
         {recordingTimer && (
-          <span style={{ color: "#e06c75", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          <span style={{ color: "var(--bd-danger-text, #e06c75)", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}>
             <ThemeIcon name="recorder" size={12} /> Recording Active ({recordingTimer})
           </span>
         )}
@@ -199,7 +199,7 @@ export function RichStatusBar({
           style={{
             background: "transparent",
             border: "none",
-            color: "#9da5b4",
+            color: "var(--bd-text-muted, #9da5b4)",
             fontSize: "inherit",
             cursor: "pointer",
             display: "inline-flex",
@@ -239,7 +239,7 @@ export function RichStatusBar({
           <ThemeIcon name="trash" size={12} /> {assetTrashSummary}
         </span>
 
-        <span style={{ color: formatStatus.ok ? "#98c379" : "#e06c75", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+        <span style={{ color: formatStatus.ok ? "var(--bd-success-text, #98c379)" : "var(--bd-danger-text, #e06c75)", display: "inline-flex", alignItems: "center", gap: "4px" }}>
           <ThemeIcon name={formatStatus.ok ? "check" : "warning"} size={12} /> {formatStatus.message}
         </span>
 
@@ -255,9 +255,9 @@ export function RichStatusBar({
             type="button"
             onClick={() => onApplySignedUpdate?.(signedUpdateReady.version)}
             style={{
-              background: "#2c313c",
-              color: "#e5c07b",
-              border: "1px solid #e5c07b",
+              background: "var(--bd-bg-control, #2c313c)",
+              color: "var(--bd-warning-text, #e5c07b)",
+              border: "1px solid var(--bd-warning-border, #e5c07b)",
               borderRadius: "3px",
               padding: "1px 8px",
               fontSize: "inherit",
@@ -282,7 +282,7 @@ export function RichStatusBar({
             }}
             style={{
               background: "transparent",
-              color: "#9da5b4",
+              color: "var(--bd-text-muted, #9da5b4)",
               border: "none",
               padding: "0 4px",
               fontSize: "inherit",

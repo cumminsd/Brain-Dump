@@ -85,7 +85,7 @@ export function DailyNoteView({
       ) : null}
 
       {sortedEvents.length === 0 ? (
-        <p style={{ color: "#7f848e" }}>No events recorded for {date}.</p>
+        <p style={{ color: "var(--bd-text-faint, #7f848e)" }}>No events recorded for {date}.</p>
       ) : (
         sortedEvents.map((event) => (
           <EventCard

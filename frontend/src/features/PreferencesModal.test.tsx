@@ -141,6 +141,14 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     expect(root.style.getPropertyValue("--bd-link-color")).toBe("#e06c75");
     expect(root.style.getPropertyValue("--bd-pill-bg")).not.toBe("");
     expect(root.style.getPropertyValue("--bd-pill-text")).not.toBe("");
+    expect(root.style.getPropertyValue("--bd-bg-hover")).toBe("#eef2f6");
+    expect(root.style.getPropertyValue("--bd-text-strong")).toBe("#0f172a");
+    expect(root.style.getPropertyValue("--bd-bg-surface")).toBe("#f1f5f9");
+    expect(root.style.getPropertyValue("--bd-bg-panel")).toBe("#ffffff");
+    expect(root.style.getPropertyValue("--bd-btn-primary-bg")).toBe("#2563eb");
+    expect(root.style.getPropertyValue("--bd-success-bg")).toBe("#dcfce7");
+    expect(root.style.getPropertyValue("--bd-warning-text")).toBe("#b45309");
+    expect(root.style.getPropertyValue("--bd-token-keyword")).toBe("#7c3aed");
     expect(root.style.getPropertyValue("--bd-event-card-max-lines")).toBe("25");
     expect(root.style.getPropertyValue("--bd-font-size-tabs")).toBe("14px");
     expect(root.style.getPropertyValue("--bd-font-size-document")).toBe("18px");

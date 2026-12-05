@@ -147,7 +147,7 @@ export function QuickCaptureModal({
         className="bd-modal-dialog"
       >
         <div className="bd-daily-card-header">
-          <span style={{ fontWeight: 600, fontSize: "14px", color: "#e5c07b" }}>
+          <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-warning-text, #e5c07b)" }}>
             New Event
           </span>
           <button
@@ -210,8 +210,8 @@ export function QuickCaptureModal({
                   gap: "2px",
                   maxHeight: "140px",
                   overflowY: "auto",
-                  background: "#181a1f",
-                  border: "1px solid #3e4451",
+                  background: "var(--bd-bg-app, #181a1f)",
+                  border: "1px solid var(--bd-border-strong, #3e4451)",
                   borderRadius: "4px",
                   padding: "4px",
                 }}
@@ -228,9 +228,9 @@ export function QuickCaptureModal({
                       style={{
                         textAlign: "left",
                         justifyContent: "flex-start",
-                        background: isActive ? "rgba(97, 175, 239, 0.25)" : "transparent",
-                        border: isActive ? "1px solid #61afef" : "1px solid transparent",
-                        color: isActive ? "#ffffff" : "#dcdfe4",
+                        background: isActive ? "var(--bd-bg-active, rgba(97, 175, 239, 0.25))" : "transparent",
+                        border: isActive ? "1px solid var(--bd-link-color, #61afef)" : "1px solid transparent",
+                        color: isActive ? "var(--bd-text-strong, #ffffff)" : "var(--bd-text, #dcdfe4)",
                       }}
                       onMouseEnter={() => setActiveOptionIdx(idx)}
                       onClick={() => addLinkedNote(item.value)}
@@ -266,7 +266,7 @@ export function QuickCaptureModal({
           ) : null}
 
           <div className="bd-daily-card-header">
-            <span style={{ fontSize: "11px", color: "#7f848e" }}>
+            <span style={{ fontSize: "11px", color: "var(--bd-text-faint, #7f848e)" }}>
               Enter / Cmd+Enter to create • Esc to cancel
             </span>
             <button

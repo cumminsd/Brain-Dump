@@ -231,7 +231,7 @@ export function MigrationWizardModal({
               gap: "8px",
               fontWeight: 600,
               fontSize: "14px",
-              color: "#e5c07b",
+              color: "var(--bd-warning-text, #e5c07b)",
             }}
           >
             <ThemeIcon name="explorer" size={15} />
@@ -256,9 +256,9 @@ export function MigrationWizardModal({
                 key={item.num}
                 className="bd-pill"
                 style={{
-                  background: isActive ? "#263747" : "#21252b",
-                  color: isActive ? "#61afef" : "#7f848e",
-                  border: isActive ? "1px solid #61afef" : "1px solid #2c313a",
+                  background: isActive ? "var(--bd-bg-active, #263747)" : "var(--bd-bg-elevated, #21252b)",
+                  color: isActive ? "var(--bd-link-color, #61afef)" : "var(--bd-text-faint, #7f848e)",
+                  border: isActive ? "1px solid var(--bd-link-color, #61afef)" : "1px solid var(--bd-border, #2c313a)",
                 }}
               >
                 {item.title}
@@ -372,7 +372,7 @@ export function MigrationWizardModal({
 
               {previewReport.warnings.length > 0 && (
                 <div className="bd-todo-group" style={{ flexShrink: 0 }}>
-                  <span className="bd-todo-group-header" style={{ color: "#e5c07b" }}>
+                  <span className="bd-todo-group-header" style={{ color: "var(--bd-warning-text, #e5c07b)" }}>
                     Warnings ({previewReport.warnings.length})
                   </span>
                   <div
@@ -400,9 +400,9 @@ export function MigrationWizardModal({
                           display: "flex",
                           alignItems: "center",
                           gap: "6px",
-                          background: "#2c251d",
-                          border: "1px solid #5c4729",
-                          color: "#e5c07b",
+                          background: "var(--bd-warning-bg, #2c251d)",
+                          border: "1px solid var(--bd-warning-border, #5c4729)",
+                          color: "var(--bd-warning-text, #e5c07b)",
                           borderRadius: "4px",
                           padding: "6px 8px",
                           fontSize: "12px",
@@ -442,7 +442,7 @@ export function MigrationWizardModal({
                   }}
                 >
                   {previewReport.unreferencedAssets.map((asset) => (
-                    <div key={asset} style={{ color: "#abb2bf" }}>
+                    <div key={asset} style={{ color: "var(--bd-text-muted, #abb2bf)" }}>
                       {asset}
                     </div>
                   ))}
@@ -472,19 +472,19 @@ export function MigrationWizardModal({
                     return (
                       <div key={item.id} className="bd-daily-card" style={{ gap: "6px" }}>
                         <div className="bd-daily-card-header">
-                          <span style={{ fontWeight: 600, fontSize: "12px", color: "#dcdfe4" }}>
+                          <span style={{ fontWeight: 600, fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
                             {labelTarget}
                           </span>
                           <span className="bd-pill">{item.date}</span>
                         </div>
-                        <span style={{ fontSize: "11px", color: "#7f848e" }}>
+                        <span style={{ fontSize: "11px", color: "var(--bd-text-faint, #7f848e)" }}>
                           {item.sourcePath}
                         </span>
-                        <span style={{ fontSize: "12px", color: "#abb2bf" }}>{item.preview}</span>
+                        <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>{item.preview}</span>
                         <div className="bd-daily-card-header">
                           <label
                             htmlFor={`scratch-decision-${item.id}`}
-                            style={{ fontSize: "11px", color: "#7f848e" }}
+                            style={{ fontSize: "11px", color: "var(--bd-text-faint, #7f848e)" }}
                           >
                             Action for {labelTarget}
                           </label>
@@ -581,7 +581,7 @@ export function MigrationWizardModal({
         {step === 3 && executionResult && (
           <div className="bd-todo-group" style={{ gap: "12px", flex: 1, minHeight: 0, overflowY: "auto" }}>
             <div className="bd-daily-card-header">
-              <span style={{ fontSize: "13px", fontWeight: 600, color: "#dcdfe4" }}>
+              <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--bd-text, #dcdfe4)" }}>
                 Verification Summary
               </span>
               <span
@@ -590,8 +590,8 @@ export function MigrationWizardModal({
                   display: "inline-flex",
                   alignItems: "center",
                   gap: "4px",
-                  background: executionResult.verification.passed ? "#1f3a2d" : "#3b1f24",
-                  color: executionResult.verification.passed ? "#98c379" : "#f4b6bc",
+                  background: executionResult.verification.passed ? "var(--bd-success-bg, #1f3a2d)" : "var(--bd-danger-bg, #3b1f24)",
+                  color: executionResult.verification.passed ? "var(--bd-success-text, #98c379)" : "var(--bd-danger-text, #f4b6bc)",
                 }}
               >
                 <ThemeIcon

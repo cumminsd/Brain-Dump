@@ -43,9 +43,9 @@ const DIFF_PREFIX: Record<DiffLine["kind"], string> = {
 };
 
 const DIFF_STYLE: Record<DiffLine["kind"], CSSProperties> = {
-  same: { color: "#abb2bf" },
-  add: { background: "#1f3a2d", color: "#98c379" },
-  del: { background: "#3b1f24", color: "#e06c75" },
+  same: { color: "var(--bd-text-muted, #abb2bf)" },
+  add: { background: "var(--bd-success-bg, #1f3a2d)", color: "var(--bd-success-text, #98c379)" },
+  del: { background: "var(--bd-danger-bg, #3b1f24)", color: "var(--bd-danger-text, #e06c75)" },
 };
 
 export function AIAssistantPanel({
@@ -134,7 +134,7 @@ export function AIAssistantPanel({
 
       {mode === "Rewrite" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <label htmlFor="ai-rewrite-text" style={{ fontSize: "12px", color: "#9da5b4" }}>
+          <label htmlFor="ai-rewrite-text" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
             Source Text
           </label>
           <textarea
@@ -149,7 +149,7 @@ export function AIAssistantPanel({
             placeholder="Select text in a note or paste here..."
             disabled={isBusy}
           />
-          <label htmlFor="ai-rewrite-instruction" style={{ fontSize: "12px", color: "#9da5b4" }}>
+          <label htmlFor="ai-rewrite-instruction" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
             Instruction
           </label>
           <input
@@ -180,8 +180,8 @@ export function AIAssistantPanel({
           {rewriteResult ? (
             <div
               style={{
-                background: "#21252b",
-                border: "1px solid #2c313a",
+                background: "var(--bd-bg-elevated, #21252b)",
+                border: "1px solid var(--bd-border, #2c313a)",
                 borderRadius: "6px",
                 padding: "8px 10px",
                 display: "flex",
@@ -233,7 +233,7 @@ export function AIAssistantPanel({
 
       {mode === "Summarize" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <label htmlFor="ai-summarize-text" style={{ fontSize: "12px", color: "#9da5b4" }}>
+          <label htmlFor="ai-summarize-text" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
             Text to Summarize
           </label>
           <textarea
@@ -276,8 +276,8 @@ export function AIAssistantPanel({
           {summarizeResult ? (
             <div
               style={{
-                background: "#21252b",
-                border: "1px solid #2c313a",
+                background: "var(--bd-bg-elevated, #21252b)",
+                border: "1px solid var(--bd-border, #2c313a)",
                 borderRadius: "6px",
                 padding: "8px 10px",
                 display: "flex",
@@ -306,7 +306,7 @@ export function AIAssistantPanel({
 
       {mode === "Research" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <label htmlFor="ai-research-prompt" style={{ fontSize: "12px", color: "#9da5b4" }}>
+          <label htmlFor="ai-research-prompt" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
             Research Prompt
           </label>
           <textarea
@@ -318,7 +318,7 @@ export function AIAssistantPanel({
             placeholder="Describe the topic or question to synthesize..."
             disabled={isBusy}
           />
-          <label htmlFor="ai-research-target" style={{ fontSize: "12px", color: "#9da5b4" }}>
+          <label htmlFor="ai-research-target" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
             Target Note Path
           </label>
           <input
@@ -349,8 +349,8 @@ export function AIAssistantPanel({
           {researchResult ? (
             <div
               style={{
-                background: "#21252b",
-                border: "1px solid #2c313a",
+                background: "var(--bd-bg-elevated, #21252b)",
+                border: "1px solid var(--bd-border, #2c313a)",
                 borderRadius: "6px",
                 padding: "8px 10px",
                 display: "flex",

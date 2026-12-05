@@ -85,7 +85,7 @@
 
 .bd-workspace h1 {
   font-size: 20px;
-  color: #e5c07b;
+  color: var(--bd-warning-text, #e5c07b);
   margin-bottom: 8px;
 }
 
