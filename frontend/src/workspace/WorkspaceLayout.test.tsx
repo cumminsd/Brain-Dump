@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   WorkspaceLayout,
@@ -702,5 +702,140 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
 
     fireEvent.click(screen.getByRole("button", { name: "One" }));
     expect(paneBody.scrollTop).toBe(320);
+  });
+
+  it("opens New Note as a popup modal that can be cancelled, and supports New Folder, Move/Rename, and Delete Folder", async () => {
+    const onCreateNote = vi.fn().mockResolvedValue(undefined);
+    const onCreateFolder = vi.fn().mockResolvedValue(undefined);
+    const onDeleteFolder = vi.fn().mockResolvedValue(undefined);
+    const onRenameFile = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/modal-test"
+        files={[
+          { path: "Projects", name: "Projects", isDir: true },
+          { path: "Projects/Alpha.md", name: "Alpha.md" },
+        ]}
+        onCreateNote={onCreateNote}
+        onCreateFolder={onCreateFolder}
+        onDeleteFolder={onDeleteFolder}
+        onRenameFile={onRenameFile}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    // Clicking New Note opens a modal dialog (not top banner) and Cancel backs out
+    fireEvent.click(screen.getByRole("button", { name: /^New Note$/i }));
+    const newNoteDialog = screen.getByRole("dialog", { name: /^New Note$/i });
+    expect(newNoteDialog).toBeInTheDocument();
+    fireEvent.click(within(newNoteDialog).getByRole("button", { name: /^Cancel$/i }));
+    expect(screen.queryByRole("dialog", { name: /^New Note$/i })).toBeNull();
+    expect(onCreateNote).not.toHaveBeenCalled();
+
+    // Open Explorer, create folder, move file, delete folder
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^New Folder$/i }));
+    const folderDialog = screen.getByRole("dialog", { name: /^New Folder$/i });
+    fireEvent.change(within(folderDialog).getByLabelText(/Folder path/i), {
+      target: { value: "Archive" },
+    });
+    fireEvent.click(within(folderDialog).getByRole("button", { name: /^Create$/i }));
+    await waitFor(() => {
+      expect(onCreateFolder).toHaveBeenCalledWith("Archive");
+    });
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^Projects$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Delete Folder/i }));
+    const deleteDialog = screen.getByRole("dialog", { name: /Delete Folder/i });
+    fireEvent.click(within(deleteDialog).getByRole("button", { name: /^Delete$/i }));
+    await waitFor(() => {
+      expect(onDeleteFolder).toHaveBeenCalledWith("Projects");
+    });
+  });
+
+  it("opens a folder-picker dialog on Move... and moves a file to the selected folder without typing", async () => {
+    const onRenameFile = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/move-picker-test"
+        files={[
+          { path: "Projects", name: "Projects", isDir: true },
+          { path: "Projects/Alpha.md", name: "Alpha.md" },
+          { path: "Archive", name: "Archive", isDir: true },
+        ]}
+        onRenameFile={onRenameFile}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Projects$/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Alpha\.md/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Move\.\.\.$/i }));
+
+    const moveDialog = screen.getByRole("dialog", { name: /Move to Folder/i });
+    expect(moveDialog).toBeInTheDocument();
+    fireEvent.click(within(moveDialog).getByRole("button", { name: /^Archive$/i }));
+    fireEvent.click(within(moveDialog).getByRole("button", { name: /^Move$/i }));
+
+    await waitFor(() => {
+      expect(onRenameFile).toHaveBeenCalledWith("Projects/Alpha.md", "Archive/Alpha.md");
+    });
+  });
+
+  it("opens the Rename dialog when right-clicking a file in Explorer and clicking Rename...", async () => {
+    const onRenameFile = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/rename-explorer-test"
+        files={[
+          { path: "Projects", name: "Projects", isDir: true },
+          { path: "Projects/Alpha.md", name: "Alpha.md" },
+        ]}
+        onRenameFile={onRenameFile}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Projects$/i }));
+    fireEvent.contextMenu(screen.getByRole("button", { name: /Alpha\.md/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Rename\.\.\.$/i }));
+
+    const renameDialog = screen.getByRole("dialog", { name: /Rename File/i });
+    const input = within(renameDialog).getByLabelText(/New file path/i);
+    fireEvent.change(input, { target: { value: "Projects/Beta.md" } });
+    fireEvent.click(within(renameDialog).getByRole("button", { name: /^Rename$/i }));
+
+    await waitFor(() => {
+      expect(onRenameFile).toHaveBeenCalledWith("Projects/Alpha.md", "Projects/Beta.md");
+    });
   });
 });

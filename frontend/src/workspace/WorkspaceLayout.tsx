@@ -71,6 +71,8 @@ export interface WorkspaceLayoutProps {
   onOpenBacklinkLocation?: (uri: string, lineNumber: number) => void;
   onRestoreHistorySnapshot?: (uri: string, snapshotId: string) => void;
   onCreateNote?: (relPath: string) => void | Promise<void>;
+  onCreateFolder?: (relDir: string) => void | Promise<void>;
+  onDeleteFolder?: (relDir: string) => void | Promise<void>;
   onRenameFile?: (oldPath: string, newPath: string) => void | Promise<void>;
   onRescheduleEvent?: (eventPath: string, newIsoTimestamp: string) => void | Promise<void>;
   onDeleteFile?: (uri: string) => void | Promise<void>;
@@ -264,6 +266,8 @@ export function WorkspaceLayout({
   onOpenBacklinkLocation,
   onRestoreHistorySnapshot,
   onCreateNote,
+  onCreateFolder,
+  onDeleteFolder,
   onRenameFile,
   onRescheduleEvent,
   onDeleteFile,
@@ -296,6 +300,22 @@ export function WorkspaceLayout({
   const [operationError, setOperationError] = useState<string | null>(null);
   const [creatingNote, setCreatingNote] = useState(false);
   const [newNotePath, setNewNotePath] = useState("");
+  const [newNoteError, setNewNoteError] = useState<string | null>(null);
+  const [creatingFolder, setCreatingFolder] = useState(false);
+  const [newFolderPath, setNewFolderPath] = useState("");
+  const [newFolderError, setNewFolderError] = useState<string | null>(null);
+  const [pendingDeleteFolder, setPendingDeleteFolder] = useState<string | null>(null);
+  const [deletingFolder, setDeletingFolder] = useState(false);
+  const [deleteFolderError, setDeleteFolderError] = useState<string | null>(null);
+  const [pendingMoveItem, setPendingMoveItem] = useState<{
+    uri: string;
+    title: string;
+    isDir: boolean;
+  } | null>(null);
+  const [selectedMoveFolder, setSelectedMoveFolder] = useState("");
+  const [moveFolderFilter, setMoveFolderFilter] = useState("");
+  const [movingItem, setMovingItem] = useState(false);
+  const [moveItemError, setMoveItemError] = useState<string | null>(null);
   const draggedTabRef = useRef<{ paneId: string; tabId: string } | null>(null);
   const paneTabScrollTopRef = useRef<Record<string, number>>({});
   const [dropPreview, setDropPreview] = useState<{ paneId: string; zone: DropZone } | null>(null);
@@ -314,6 +334,7 @@ export function WorkspaceLayout({
   const [pendingRenameFile, setPendingRenameFile] = useState<{
     uri: string;
     title: string;
+    isDir?: boolean;
   } | null>(null);
   const [renamePathInput, setRenamePathInput] = useState("");
   const [renamingFile, setRenamingFile] = useState(false);
@@ -368,9 +389,36 @@ export function WorkspaceLayout({
       }
       setToolPanel((prev) => ({ ...prev, expandedFolders: Array.from(nextExpanded) }));
     }
-    await onCreateNote(trimmed);
-    setNewNotePath("");
-    setCreatingNote(false);
+    setNewNoteError(null);
+    try {
+      await onCreateNote(trimmed);
+      setNewNotePath("");
+      setCreatingNote(false);
+    } catch (err: unknown) {
+      setNewNoteError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleCreateFolderSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    const trimmed = newFolderPath.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!trimmed || !onCreateFolder) {
+      return;
+    }
+    setNewFolderError(null);
+    try {
+      await onCreateFolder(trimmed);
+      const parts = trimmed.split("/");
+      const nextExpanded = new Set(toolPanel.expandedFolders);
+      for (let i = 1; i < parts.length; i += 1) {
+        nextExpanded.add(parts.slice(0, i).join("/"));
+      }
+      setToolPanel((prev) => ({ ...prev, expandedFolders: Array.from(nextExpanded) }));
+      setNewFolderPath("");
+      setCreatingFolder(false);
+    } catch (err: unknown) {
+      setNewFolderError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const dockviewHostRef = useRef<HTMLDivElement | null>(null);
@@ -1239,6 +1287,66 @@ export function WorkspaceLayout({
                   }
                 : undefined
             }
+            onNewFolder={
+              onCreateFolder
+                ? (initialParentFolder) => {
+                    const prefix = initialParentFolder
+                      ? `${initialParentFolder.replace(/\/+$/, "")}/`
+                      : "";
+                    setNewFolderPath(prefix);
+                    setNewFolderError(null);
+                    setCreatingFolder(true);
+                  }
+                : undefined
+            }
+            onDeleteFolder={
+              onDeleteFolder
+                ? (folderPath) => {
+                    setDeleteFolderError(null);
+                    setPendingDeleteFolder(folderPath);
+                  }
+                : undefined
+            }
+            onMoveFile={
+              onRenameFile
+                ? (oldPath, newPath) => {
+                    void Promise.resolve(onRenameFile(oldPath, newPath)).catch((err: unknown) =>
+                      reportFailure("move item", err),
+                    );
+                  }
+                : undefined
+            }
+            onRequestMoveOrRename={
+              onRenameFile
+                ? (targetPath, isDir) => {
+                    const clean = targetPath.replace(/\/+$/, "");
+                    const idx = clean.lastIndexOf("/");
+                    const parentDir = idx === -1 ? "" : clean.slice(0, idx);
+                    setMoveItemError(null);
+                    setMoveFolderFilter("");
+                    setSelectedMoveFolder(parentDir);
+                    setPendingMoveItem({
+                      uri: clean,
+                      title: clean.split("/").pop() ?? clean,
+                      isDir,
+                    });
+                  }
+                : undefined
+            }
+            onRequestRename={
+              onRenameFile
+                ? (targetPath, isDir) => {
+                    const clean = targetPath.replace(/\/+$/, "");
+                    setRenameError(null);
+                    setRenamePathInput(clean);
+                    setPendingRenameFile({
+                      uri: clean,
+                      title: clean.split("/").pop() ?? clean,
+                      isDir,
+                    });
+                  }
+                : undefined
+            }
             onSearch={onSearch}
             showLineNumbers={showLineNumbers}
             onToggleLineNumbers={onToggleLineNumbers}
@@ -1246,7 +1354,16 @@ export function WorkspaceLayout({
             onOpenMigrationWizard={onOpenMigrationWizard}
             onOpenSyncSettings={onOpenSyncSettings}
             onRefreshCalendar={onRefreshCalendar}
-            onNewNote={onCreateNote ? () => setCreatingNote((prev) => !prev) : undefined}
+            onNewNote={
+              onCreateNote
+                ? (initialFolder) => {
+                    const prefix = initialFolder ? `${initialFolder.replace(/\/+$/, "")}/` : "";
+                    setNewNotePath(prefix);
+                    setNewNoteError(null);
+                    setCreatingNote(true);
+                  }
+                : undefined
+            }
             onNewEvent={onOpenQuickCapture}
             renderTodosPanel={renderTodosPanel}
             renderRecorderPanel={renderRecorderPanel}
@@ -1266,57 +1383,6 @@ export function WorkspaceLayout({
             position: "relative",
           }}
         >
-          {onCreateNote && creatingNote && (
-            <div
-              role="toolbar"
-              aria-label="Quick Actions"
-              style={{
-                display: "flex",
-                alignItems: "center",
-                gap: "8px",
-                padding: "4px 10px",
-                background: "var(--bd-bg-app, #181a1f)",
-                borderBottom: "1px solid var(--bd-border, #282c34)",
-                flexWrap: "wrap",
-              }}
-            >
-              <form
-                onSubmit={handleCreateNoteSubmit}
-                style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
-              >
-                <input
-                  aria-label="Note path"
-                  type="text"
-                  placeholder="notes/idea.md"
-                  value={newNotePath}
-                  onChange={(e) => setNewNotePath(e.target.value)}
-                  style={{
-                    width: "180px",
-                    background: "var(--bd-bg-app, #111317)",
-                    color: "var(--bd-text, #dcdfe4)",
-                    border: "1px solid var(--bd-border-strong, #3e4451)",
-                    borderRadius: "4px",
-                    padding: "3px 6px",
-                    fontSize: "12px",
-                  }}
-                />
-                <button
-                  type="submit"
-                  style={{
-                    background: "var(--bd-bg-control, #2c313c)",
-                    color: "var(--bd-text, #dcdfe4)",
-                    border: "1px solid var(--bd-border-strong, #3e4451)",
-                    borderRadius: "4px",
-                    padding: "3px 8px",
-                    cursor: "pointer",
-                    fontSize: "11px",
-                  }}
-                >
-                  Create
-                </button>
-              </form>
-            </div>
-          )}
           <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
             {renderSplitTree(tabState.layoutTree)}
           </div>
@@ -1525,9 +1591,14 @@ export function WorkspaceLayout({
               setRenamingFile(true);
               setRenameError(null);
               try {
-                const oldPath = pendingRenameFile.uri;
-                await onRenameFile(oldPath, nextPath);
-                dispatch({ type: "APPLY_FILE_MOVE", oldPath, newPath: nextPath });
+                const oldPath = pendingRenameFile.isDir
+                  ? `${pendingRenameFile.uri.replace(/\/+$/, "")}/`
+                  : pendingRenameFile.uri;
+                const destPath = pendingRenameFile.isDir
+                  ? `${nextPath.replace(/\/+$/, "")}/`
+                  : nextPath;
+                await onRenameFile(oldPath, destPath);
+                dispatch({ type: "APPLY_FILE_MOVE", oldPath, newPath: destPath });
                 setPendingRenameFile(null);
               } catch (err: unknown) {
                 setRenameError(err instanceof Error ? err.message : String(err));
@@ -1769,6 +1840,427 @@ export function WorkspaceLayout({
           </form>
         </div>
       )}
+
+      {onCreateNote && creatingNote && (
+        <div
+          className="bd-modal-backdrop"
+          onClick={() => {
+            setCreatingNote(false);
+            setNewNoteError(null);
+          }}
+          onKeyDown={(ev) => {
+            if (ev.key === "Escape") {
+              setCreatingNote(false);
+              setNewNoteError(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="New Note"
+            className="bd-modal-dialog"
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <div className="bd-daily-card-header">
+              <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-pill-text, #e5c07b)" }}>
+                New Note
+              </span>
+              <button
+                type="button"
+                className="bd-btn"
+                aria-label="Close New Note"
+                onClick={() => {
+                  setCreatingNote(false);
+                  setNewNoteError(null);
+                }}
+              >
+                <ThemeIcon name="close" size={14} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateNoteSubmit} className="bd-todo-group" style={{ gap: "10px" }}>
+              <input
+                aria-label="Note path"
+                type="text"
+                className="bd-input"
+                placeholder="notes/idea.md"
+                autoFocus
+                value={newNotePath}
+                onChange={(e) => setNewNotePath(e.target.value)}
+              />
+              {newNoteError && (
+                <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                  {newNoteError}
+                </div>
+              )}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="bd-btn"
+                  onClick={() => {
+                    setCreatingNote(false);
+                    setNewNoteError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="bd-btn bd-btn-primary">
+                  Create
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {onCreateFolder && creatingFolder && (
+        <div
+          className="bd-modal-backdrop"
+          onClick={() => {
+            setCreatingFolder(false);
+            setNewFolderError(null);
+          }}
+          onKeyDown={(ev) => {
+            if (ev.key === "Escape") {
+              setCreatingFolder(false);
+              setNewFolderError(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="New Folder"
+            className="bd-modal-dialog"
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <div className="bd-daily-card-header">
+              <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-pill-text, #e5c07b)" }}>
+                New Folder
+              </span>
+              <button
+                type="button"
+                className="bd-btn"
+                aria-label="Close New Folder"
+                onClick={() => {
+                  setCreatingFolder(false);
+                  setNewFolderError(null);
+                }}
+              >
+                <ThemeIcon name="close" size={14} />
+              </button>
+            </div>
+            <form onSubmit={handleCreateFolderSubmit} className="bd-todo-group" style={{ gap: "10px" }}>
+              <input
+                aria-label="Folder path"
+                type="text"
+                className="bd-input"
+                placeholder="Projects/Archive"
+                autoFocus
+                value={newFolderPath}
+                onChange={(e) => setNewFolderPath(e.target.value)}
+              />
+              {newFolderError && (
+                <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                  {newFolderError}
+                </div>
+              )}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="bd-btn"
+                  onClick={() => {
+                    setCreatingFolder(false);
+                    setNewFolderError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button type="submit" className="bd-btn bd-btn-primary">
+                  Create
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {pendingDeleteFolder && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Delete Folder"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 110,
+            background: "rgba(0, 0, 0, 0.55)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+          }}
+        >
+          <div
+            style={{
+              width: "min(400px, 92vw)",
+              background: "var(--bd-bg-surface, #1e222a)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
+              borderRadius: "8px",
+              padding: "16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "12px",
+              color: "var(--bd-text, #dcdfe4)",
+              fontSize: "var(--bd-font-size-system, 13px)",
+            }}
+          >
+            <h3 style={{ margin: 0, fontSize: "1.1em" }}>Delete Folder</h3>
+            <p style={{ margin: 0, color: "#abb2bf", lineHeight: 1.5 }}>
+              Delete folder <strong>{pendingDeleteFolder}</strong> and all files inside it?
+            </p>
+            {deleteFolderError && (
+              <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                {deleteFolderError}
+              </div>
+            )}
+            <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+              <button
+                type="button"
+                className="bd-btn"
+                disabled={deletingFolder}
+                onClick={() => {
+                  setPendingDeleteFolder(null);
+                  setDeleteFolderError(null);
+                }}
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingFolder}
+                onClick={async () => {
+                  if (!onDeleteFolder) return;
+                  setDeletingFolder(true);
+                  setDeleteFolderError(null);
+                  try {
+                    const folderToDelete = pendingDeleteFolder;
+                    await onDeleteFolder(folderToDelete);
+                    const prefix = `${folderToDelete.replace(/\/+$/, "")}/`;
+                    for (const [paneId, pane] of Object.entries(tabState.panes)) {
+                      for (const t of pane.tabs) {
+                        if (t.uri.startsWith(prefix)) {
+                          dispatch({ type: "CLOSE_TAB", paneId, tabId: t.tabId });
+                        }
+                      }
+                    }
+                    setPendingDeleteFolder(null);
+                  } catch (err: unknown) {
+                    setDeleteFolderError(err instanceof Error ? err.message : String(err));
+                  } finally {
+                    setDeletingFolder(false);
+                  }
+                }}
+                style={{
+                  background: "#e06c75",
+                  color: "#ffffff",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "6px 12px",
+                  cursor: "pointer",
+                  fontWeight: 600,
+                  fontSize: "inherit",
+                }}
+              >
+                {deletingFolder ? "Deleting..." : "Delete"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {pendingMoveItem && (() => {
+        const folderSet = new Set<string>();
+        for (const f of files) {
+          const clean = f.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+          if (!clean || f.isProtectedEvents || clean === "events" || clean.startsWith("events/")) {
+            continue;
+          }
+          if (f.isDir) {
+            folderSet.add(clean);
+          }
+          const parts = clean.split("/");
+          for (let i = 1; i < parts.length; i += 1) {
+            folderSet.add(parts.slice(0, i).join("/"));
+          }
+        }
+        const excludeDir = pendingMoveItem.isDir ? pendingMoveItem.uri : null;
+        const availableFolders = Array.from(folderSet)
+          .filter((dir) => !excludeDir || (dir !== excludeDir && !dir.startsWith(`${excludeDir}/`)))
+          .sort((a, b) => a.localeCompare(b));
+        const q = moveFolderFilter.trim().toLowerCase();
+        const filteredFolders = availableFolders.filter((dir) => !q || dir.toLowerCase().includes(q));
+        const showRoot = !q || "root".includes(q) || "/".includes(q);
+
+        const handleConfirmMove = async () => {
+          if (!onRenameFile) return;
+          const base = pendingMoveItem.uri.split("/").pop() ?? pendingMoveItem.uri;
+          const destBase = selectedMoveFolder ? `${selectedMoveFolder}/${base}` : base;
+          if (destBase === pendingMoveItem.uri) {
+            setPendingMoveItem(null);
+            return;
+          }
+          setMovingItem(true);
+          setMoveItemError(null);
+          try {
+            const oldPath = pendingMoveItem.isDir ? `${pendingMoveItem.uri}/` : pendingMoveItem.uri;
+            const destPath = pendingMoveItem.isDir ? `${destBase}/` : destBase;
+            await onRenameFile(oldPath, destPath);
+            dispatch({ type: "APPLY_FILE_MOVE", oldPath, newPath: destPath });
+            setPendingMoveItem(null);
+          } catch (err: unknown) {
+            setMoveItemError(err instanceof Error ? err.message : String(err));
+          } finally {
+            setMovingItem(false);
+          }
+        };
+
+        return (
+          <div
+            className="bd-modal-backdrop"
+            onClick={() => {
+              if (!movingItem) {
+                setPendingMoveItem(null);
+                setMoveItemError(null);
+              }
+            }}
+            onKeyDown={(ev) => {
+              if (ev.key === "Escape" && !movingItem) {
+                setPendingMoveItem(null);
+                setMoveItemError(null);
+              }
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Move to Folder"
+              className="bd-modal-dialog"
+              onClick={(ev) => ev.stopPropagation()}
+            >
+              <div className="bd-daily-card-header">
+                <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-pill-text, #e5c07b)" }}>
+                  Move "{pendingMoveItem.title}" to Folder
+                </span>
+                <button
+                  type="button"
+                  className="bd-btn"
+                  aria-label="Close Move to Folder"
+                  disabled={movingItem}
+                  onClick={() => {
+                    setPendingMoveItem(null);
+                    setMoveItemError(null);
+                  }}
+                >
+                  <ThemeIcon name="close" size={14} />
+                </button>
+              </div>
+              <input
+                type="search"
+                aria-label="Filter destination folders"
+                placeholder="Filter folders..."
+                className="bd-input"
+                value={moveFolderFilter}
+                onChange={(e) => setMoveFolderFilter(e.target.value)}
+              />
+              <div
+                style={{
+                  maxHeight: "220px",
+                  overflowY: "auto",
+                  border: "1px solid var(--bd-border, #282c34)",
+                  borderRadius: "6px",
+                  padding: "4px",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "2px",
+                  background: "var(--bd-bg-app, #111317)",
+                }}
+              >
+                {showRoot && (
+                  <button
+                    type="button"
+                    onClick={() => setSelectedMoveFolder("")}
+                    style={{
+                      textAlign: "left",
+                      padding: "6px 8px",
+                      borderRadius: "4px",
+                      border: "none",
+                      cursor: "pointer",
+                      background: selectedMoveFolder === "" ? "rgba(97, 175, 239, 0.22)" : "transparent",
+                      color: selectedMoveFolder === "" ? "var(--bd-text-strong, #ffffff)" : "var(--bd-text, #dcdfe4)",
+                      fontWeight: selectedMoveFolder === "" ? 600 : 400,
+                    }}
+                  >
+                    / (Root)
+                  </button>
+                )}
+                {filteredFolders.map((dir) => {
+                  const selected = selectedMoveFolder === dir;
+                  return (
+                    <button
+                      key={dir}
+                      type="button"
+                      onClick={() => setSelectedMoveFolder(dir)}
+                      style={{
+                        textAlign: "left",
+                        padding: "6px 8px",
+                        borderRadius: "4px",
+                        border: "none",
+                        cursor: "pointer",
+                        background: selected ? "rgba(97, 175, 239, 0.22)" : "transparent",
+                        color: selected ? "var(--bd-text-strong, #ffffff)" : "var(--bd-text, #dcdfe4)",
+                        fontWeight: selected ? 600 : 400,
+                      }}
+                    >
+                      {dir}
+                    </button>
+                  );
+                })}
+                {!showRoot && filteredFolders.length === 0 && (
+                  <div style={{ padding: "8px", color: "#7f848e", fontSize: "12px" }}>
+                    No matching folders.
+                  </div>
+                )}
+              </div>
+              {moveItemError && (
+                <div role="alert" style={{ color: "#e06c75", fontSize: "0.9em" }}>
+                  {moveItemError}
+                </div>
+              )}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px" }}>
+                <button
+                  type="button"
+                  className="bd-btn"
+                  disabled={movingItem}
+                  onClick={() => {
+                    setPendingMoveItem(null);
+                    setMoveItemError(null);
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="bd-btn bd-btn-primary"
+                  disabled={movingItem}
+                  onClick={() => void handleConfirmMove()}
+                >
+                  {movingItem ? "Moving..." : "Move"}
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
 
       {pendingDeleteFile && (
         <div

@@ -594,4 +594,101 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       vi.useRealTimers();
     }
   });
+
+  it("filters the Explorer file tree using the quick search input and expands matching parent folders", () => {
+    render(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "explorer",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        files={[
+          { path: "Projects", name: "Projects", isDir: true },
+          { path: "Projects/Alpha.md", name: "Alpha.md" },
+          { path: "People", name: "People", isDir: true },
+          { path: "People/Paul.md", name: "Paul.md" },
+        ]}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const filterInput = screen.getByLabelText(/Filter files/i);
+    fireEvent.change(filterInput, { target: { value: "paul" } });
+
+    expect(screen.getByRole("button", { name: /Paul\.md/i })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: /^People$/i })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^Projects$/i })).toBeNull();
+
+    fireEvent.click(screen.getByRole("button", { name: /Clear file filter/i }));
+    expect(screen.getByRole("button", { name: /^Projects$/i })).toBeInTheDocument();
+  });
+
+  it("supports folder context menu actions and drag-and-drop moving in Explorer", () => {
+    const onNewNote = vi.fn();
+    const onNewFolder = vi.fn();
+    const onDeleteFolder = vi.fn();
+    const onRequestMoveOrRename = vi.fn();
+    const onRequestRename = vi.fn();
+    const onMoveFile = vi.fn();
+
+    render(
+      <LeftToolPanel
+        mindName="Work Mind"
+        state={{
+          expanded: true,
+          drawerWidth: 260,
+          activeTool: "explorer",
+          expandedFolders: ["Projects"],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        files={[
+          { path: "Projects", name: "Projects", isDir: true },
+          { path: "Projects/Alpha.md", name: "Alpha.md" },
+          { path: "Archive", name: "Archive", isDir: true },
+        ]}
+        onChange={vi.fn()}
+        onNewNote={onNewNote}
+        onNewFolder={onNewFolder}
+        onDeleteFolder={onDeleteFolder}
+        onRequestMoveOrRename={onRequestMoveOrRename}
+        onRequestRename={onRequestRename}
+        onMoveFile={onMoveFile}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^Projects$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /New Note Here/i }));
+    expect(onNewNote).toHaveBeenCalledWith("Projects");
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^Projects$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /New Folder Here/i }));
+    expect(onNewFolder).toHaveBeenCalledWith("Projects");
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^Projects$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Move\.\.\.$/i }));
+    expect(onRequestMoveOrRename).toHaveBeenCalledWith("Projects", true);
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^Projects$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Rename\.\.\.$/i }));
+    expect(onRequestRename).toHaveBeenCalledWith("Projects", true);
+
+    fireEvent.contextMenu(screen.getByRole("button", { name: /^Projects$/i }));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Delete Folder/i }));
+    expect(onDeleteFolder).toHaveBeenCalledWith("Projects");
+
+    const fileBtn = screen.getByRole("button", { name: /Alpha\.md/i });
+    const archiveFolder = screen.getByRole("button", { name: /^Archive$/i });
+    fireEvent.dragStart(fileBtn);
+    fireEvent.dragOver(archiveFolder);
+    fireEvent.drop(archiveFolder);
+    expect(onMoveFile).toHaveBeenCalledWith("Projects/Alpha.md", "Archive/Alpha.md");
+  });
 });

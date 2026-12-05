@@ -213,3 +213,51 @@ func (m *SandboxedMindFS) ListFiles(_ context.Context) ([]ports.FileEntry, error
 	}
 	return entries, nil
 }
+
+func (m *SandboxedMindFS) CreateDir(_ context.Context, relDir string, scope ports.WriteScope) error {
+	_, absTarget, err := m.resolveTarget(relDir, scope, true)
+	if err != nil {
+		return err
+	}
+	return os.MkdirAll(absTarget, 0o750)
+}
+
+func (m *SandboxedMindFS) RemoveDir(_ context.Context, relDir string, scope ports.WriteScope) error {
+	_, absTarget, err := m.resolveTarget(relDir, scope, true)
+	if err != nil {
+		return err
+	}
+	if _, err := os.Stat(absTarget); err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ports.ErrFileNotFound
+		}
+		return err
+	}
+	return os.RemoveAll(absTarget)
+}
+
+func (m *SandboxedMindFS) ListDirs(_ context.Context) ([]string, error) {
+	var dirs []string
+	err := filepath.WalkDir(m.rootDir, func(absPath string, d fs.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		if absPath == m.rootDir || !d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
+			return nil
+		}
+		rel, err := filepath.Rel(m.rootDir, absPath)
+		if err != nil {
+			return err
+		}
+		slashRel := filepath.ToSlash(rel)
+		if slashRel == ".braindump" || strings.HasPrefix(slashRel, ".braindump/") {
+			return filepath.SkipDir
+		}
+		dirs = append(dirs, slashRel)
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return dirs, nil
+}

@@ -152,6 +152,9 @@ type MindFS interface {
 	Rename(ctx context.Context, oldRelPath, newRelPath string, scope WriteScope) error
 	Remove(ctx context.Context, relPath string, scope WriteScope) error
 	ListFiles(ctx context.Context) ([]FileEntry, error)
+	CreateDir(ctx context.Context, relDir string, scope WriteScope) error
+	RemoveDir(ctx context.Context, relDir string, scope WriteScope) error
+	ListDirs(ctx context.Context) ([]string, error)
 }
 
 // MindFSFactory creates a confined MindFS rooted at mindRootDir.

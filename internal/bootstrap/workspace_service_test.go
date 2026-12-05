@@ -1445,3 +1445,87 @@ func TestWorkspaceService_EmitsSemanticIndexStatusEvents(t *testing.T) {
 		t.Fatalf("expected [indexing ... indexed] states, got %v", states)
 	}
 }
+
+func TestWorkspaceService_CreateMoveDeleteFolder(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+
+	if _, err := ws.CreateMind(ctx, "FolderMind"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. Create empty folder and verify it appears in ListFiles.
+	if err := ws.CreateFolder(ctx, "Projects/Archive"); err != nil {
+		t.Fatalf("CreateFolder failed: %v", err)
+	}
+	files, err := ws.ListFiles(ctx)
+	if err != nil {
+		t.Fatalf("ListFiles failed: %v", err)
+	}
+	var hasProjects, hasArchive bool
+	for _, f := range files {
+		if f.Path == "Projects" && f.IsDir {
+			hasProjects = true
+		}
+		if f.Path == "Projects/Archive" && f.IsDir {
+			hasArchive = true
+		}
+	}
+	if !hasProjects || !hasArchive {
+		t.Fatalf("expected Projects and Projects/Archive dirs in ListFiles, got %+v", files)
+	}
+
+	// Protected / traversal folder names must fail.
+	for _, bad := range []string{"", ".", "events", "events/sub", ".braindump", "../escape"} {
+		if err := ws.CreateFolder(ctx, bad); err == nil {
+			t.Fatalf("expected CreateFolder(%q) to fail", bad)
+		}
+	}
+
+	// 2. Move a note into the folder and verify incoming links update.
+	if _, err := ws.CreateNote(ctx, "notes/Alpha.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/Ref.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/Ref.md", "# Ref\n\nSee [[notes/Alpha]].\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.MoveFile(ctx, "notes/Alpha.md", "Projects/Archive/Alpha.md"); err != nil {
+		t.Fatalf("MoveFile failed: %v", err)
+	}
+	refDoc, err := ws.ReadNote(ctx, "notes/Ref.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(refDoc.Content, "[[Projects/Archive/Alpha]]") {
+		t.Fatalf("expected link updated to [[Projects/Archive/Alpha]], got:\n%s", refDoc.Content)
+	}
+
+	// 3. DeleteFolder removes the folder, its files, and cleans up incoming links.
+	if err := ws.DeleteFolder(ctx, "Projects/Archive"); err != nil {
+		t.Fatalf("DeleteFolder failed: %v", err)
+	}
+	if _, err := ws.ReadNote(ctx, "Projects/Archive/Alpha.md"); err == nil {
+		t.Fatal("expected deleted note inside folder to be gone")
+	}
+	filesAfterDelete, err := ws.ListFiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range filesAfterDelete {
+		if f.Path == "Projects/Archive" {
+			t.Fatalf("expected Projects/Archive to be deleted from ListFiles, got %+v", filesAfterDelete)
+		}
+	}
+
+	// Protected folders cannot be deleted.
+	for _, bad := range []string{"", ".", "events", ".braindump", "../escape"} {
+		if err := ws.DeleteFolder(ctx, bad); err == nil {
+			t.Fatalf("expected DeleteFolder(%q) to fail", bad)
+		}
+	}
+}

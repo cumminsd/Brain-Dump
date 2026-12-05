@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"path"
 	"sort"
 	"strings"
 	"sync"
@@ -43,6 +44,7 @@ type memFile struct {
 type InMemoryMindFS struct {
 	mu    sync.RWMutex
 	files map[string]memFile
+	dirs  map[string]bool
 	clock ports.Clock
 }
 
@@ -155,6 +157,76 @@ func (fs *InMemoryMindFS) ListFiles(_ context.Context) ([]ports.FileEntry, error
 		return entries[i].RelPath < entries[j].RelPath
 	})
 	return entries, nil
+}
+
+func (fs *InMemoryMindFS) CreateDir(_ context.Context, relDir string, scope ports.WriteScope) error {
+	clean, err := ports.NormalizeMindPath(relDir, scope, true)
+	if err != nil {
+		return err
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	if fs.dirs == nil {
+		fs.dirs = make(map[string]bool)
+	}
+	for dir := clean; dir != "." && dir != ""; dir = path.Dir(dir) {
+		fs.dirs[dir] = true
+	}
+	return nil
+}
+
+func (fs *InMemoryMindFS) RemoveDir(_ context.Context, relDir string, scope ports.WriteScope) error {
+	clean, err := ports.NormalizeMindPath(relDir, scope, true)
+	if err != nil {
+		return err
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	prefix := clean + "/"
+	found := fs.dirs[clean]
+	for f := range fs.files {
+		if strings.HasPrefix(f, prefix) {
+			found = true
+			delete(fs.files, f)
+		}
+	}
+	if !found {
+		for d := range fs.dirs {
+			if d == clean || strings.HasPrefix(d, prefix) {
+				found = true
+				break
+			}
+		}
+	}
+	if !found {
+		return ports.ErrFileNotFound
+	}
+	for d := range fs.dirs {
+		if d == clean || strings.HasPrefix(d, prefix) {
+			delete(fs.dirs, d)
+		}
+	}
+	return nil
+}
+
+func (fs *InMemoryMindFS) ListDirs(_ context.Context) ([]string, error) {
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	seen := make(map[string]bool)
+	for d := range fs.dirs {
+		seen[d] = true
+	}
+	for f := range fs.files {
+		for dir := path.Dir(f); dir != "." && dir != ""; dir = path.Dir(dir) {
+			seen[dir] = true
+		}
+	}
+	out := make([]string, 0, len(seen))
+	for d := range seen {
+		out = append(out, d)
+	}
+	sort.Strings(out)
+	return out, nil
 }
 
 // FakeSecretStore implements ports.SecretStore in memory for explicit DI testing.

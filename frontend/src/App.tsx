@@ -151,6 +151,9 @@ export interface WorkspaceGateway {
   importAsset?: (filename: string, base64Data: string) => Promise<ImportedAssetResult>;
   readAssetBase64?: (relPath: string) => Promise<string>;
   renameNote?: (oldPath: string, newPath: string) => Promise<void>;
+  moveFile?: (oldPath: string, newPath: string) => Promise<void>;
+  createFolder?: (relDir: string) => Promise<void>;
+  deleteFolder?: (relDir: string) => Promise<void>;
   deleteFile?: (relPath: string) => Promise<void>;
   subscribeRefactorMoved?: (handler: (event: { oldPath: string; newPath: string }) => void) => () => void;
   subscribeFilesDropped?: (
@@ -1167,7 +1170,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
               await Promise.all(
                 openNotes.map(async (notePath) => {
                   try {
-                    const updatedDoc = await workspaceGateway.readNote(notePath);
+                    const updatedDoc = await workspaceGateway?.readNote(notePath);
                     if (pendingSavesRef.current[notePath] === undefined) {
                       setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
                     }
@@ -1341,7 +1344,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       void Promise.all(
         otherLoaded.map(async (notePath) => {
           try {
-            const updatedDoc = await workspaceGateway.readNote(notePath);
+            const updatedDoc = await workspaceGateway?.readNote(notePath);
             if (
               updatedDoc?.content !== undefined &&
               pendingSavesRef.current[notePath] === undefined
@@ -1358,14 +1361,15 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 
   const handleRenameFile = useCallback(
     async (oldPath: string, newPath: string) => {
-      if (!workspaceGateway?.renameNote) {
+      const mover = workspaceGateway?.moveFile ?? workspaceGateway?.renameNote;
+      if (!mover) {
         return;
       }
       if (saveTimersRef.current[oldPath]) {
         clearTimeout(saveTimersRef.current[oldPath]);
         delete saveTimersRef.current[oldPath];
       }
-      await workspaceGateway.renameNote(oldPath, newPath);
+      await mover(oldPath, newPath);
       movedAwayPathsRef.current.add(oldPath);
       movedAwayPathsRef.current.delete(newPath);
       if (pendingSavesRef.current[oldPath] !== undefined) {
@@ -1393,7 +1397,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       await Promise.all(
         otherLoaded.map(async (notePath) => {
           try {
-            const updatedDoc = await workspaceGateway.readNote(notePath);
+            const updatedDoc = await workspaceGateway?.readNote(notePath);
             if (
               updatedDoc?.content !== undefined &&
               pendingSavesRef.current[notePath] === undefined
@@ -1405,6 +1409,45 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
           }
         }),
       );
+    },
+    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
+  const handleCreateFolder = useCallback(
+    async (relDir: string) => {
+      if (!workspaceGateway?.createFolder) {
+        return;
+      }
+      await workspaceGateway.createFolder(relDir);
+      await refreshWorkspaceFilesAndTodos();
+    },
+    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
+  const handleDeleteFolder = useCallback(
+    async (relDir: string) => {
+      if (!workspaceGateway?.deleteFolder) {
+        return;
+      }
+      await workspaceGateway.deleteFolder(relDir);
+      const prefix = `${relDir.replace(/\/+$/, "")}/`;
+      setOpenTabUris((prev) => prev.filter((u) => !u.startsWith(prefix)));
+      setNoteBuffers((prev) => {
+        const next = { ...prev };
+        for (const key of Object.keys(next)) {
+          if (key.startsWith(prefix)) delete next[key];
+        }
+        return next;
+      });
+      setLoadedNotes((prev) => {
+        const next = { ...prev };
+        for (const key of Object.keys(next)) {
+          if (key.startsWith(prefix)) delete next[key];
+        }
+        return next;
+      });
+      setDailyNotesByDate({});
+      await refreshWorkspaceFilesAndTodos();
     },
     [refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
@@ -1870,7 +1913,9 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         onOpenTabsChange={setOpenTabUris}
         gateway={workspaceLayoutGateway}
         onCreateNote={workspaceGateway ? handleCreateNote : undefined}
-        onRenameFile={workspaceGateway?.renameNote ? handleRenameFile : undefined}
+        onCreateFolder={workspaceGateway?.createFolder ? handleCreateFolder : undefined}
+        onDeleteFolder={workspaceGateway?.deleteFolder ? handleDeleteFolder : undefined}
+        onRenameFile={workspaceGateway?.moveFile || workspaceGateway?.renameNote ? handleRenameFile : undefined}
         onRescheduleEvent={workspaceGateway?.rescheduleEvent ? handleRescheduleEvent : undefined}
         onDeleteFile={workspaceGateway?.deleteFile ? handleDeleteFile : undefined}
         onOpenQuickCapture={workspaceGateway ? handleCreateNewEvent : undefined}

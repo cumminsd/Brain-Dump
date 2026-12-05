@@ -64,13 +64,18 @@ export interface LeftToolPanelProps {
   onChange: (next: LeftToolPanelState) => void;
   onOpenUri?: (uri: string, title?: string) => void;
   onDeleteFile?: (uri: string, title?: string) => void;
+  onNewFolder?: (initialParentFolder?: string) => void;
+  onDeleteFolder?: (folderPath: string) => void;
+  onMoveFile?: (oldPath: string, newPath: string) => void;
+  onRequestMoveOrRename?: (path: string, isDir: boolean) => void;
+  onRequestRename?: (path: string, isDir: boolean) => void;
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenPreferences?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
-  onNewNote?: () => void;
+  onNewNote?: (initialFolder?: string) => void;
   onNewEvent?: () => void;
   renderTodosPanel?: () => ReactNode;
   renderRecorderPanel?: () => ReactNode;
@@ -141,6 +146,35 @@ function buildVisibleExplorerTree(files: ExplorerItem[], expandedFolders: string
   };
   visit("", 0);
   return rows;
+}
+
+function filterExplorerFiles(
+  files: ExplorerItem[],
+  query: string,
+): { filtered: ExplorerItem[]; forcedExpanded: string[] } {
+  const q = query.trim().toLowerCase();
+  if (!q) {
+    return { filtered: files, forcedExpanded: [] };
+  }
+  const matched: ExplorerItem[] = [];
+  const forcedSet = new Set<string>();
+  for (const item of files) {
+    const clean = item.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    if (!clean || item.isProtectedEvents || clean === "events" || clean.startsWith("events/")) {
+      continue;
+    }
+    if (item.name.toLowerCase().includes(q) || clean.toLowerCase().includes(q)) {
+      matched.push({ ...item, path: clean });
+      const parts = clean.split("/");
+      for (let i = 1; i < parts.length; i += 1) {
+        forcedSet.add(parts.slice(0, i).join("/"));
+      }
+      if (item.isDir) {
+        forcedSet.add(clean);
+      }
+    }
+  }
+  return { filtered: matched, forcedExpanded: Array.from(forcedSet) };
 }
 
 /** Today's date in the user's local timezone as `YYYY-MM-DD`. */
@@ -274,6 +308,11 @@ export function LeftToolPanel({
   onChange,
   onOpenUri,
   onDeleteFile,
+  onNewFolder,
+  onDeleteFolder,
+  onMoveFile,
+  onRequestMoveOrRename,
+  onRequestRename,
   onSearch,
   showLineNumbers = false,
   onToggleLineNumbers,
@@ -297,10 +336,14 @@ export function LeftToolPanel({
   const [hasSearched, setHasSearched] = useState(false);
   const searchSeqRef = useRef(0);
   const searchDebounceRef = useRef<number | null>(null);
+  const [explorerFilter, setExplorerFilter] = useState("");
+  const [draggedExplorerItem, setDraggedExplorerItem] = useState<{ path: string; isDir: boolean } | null>(null);
+  const [dropTargetFolder, setDropTargetFolder] = useState<string | null>(null);
   const [itemContextMenu, setItemContextMenu] = useState<{
     path: string;
     title: string;
     openTitle: string;
+    isDir?: boolean;
     x: number;
     y: number;
   } | null>(null);
@@ -533,7 +576,7 @@ export function LeftToolPanel({
                 type="button"
                 aria-label="New Note"
                 title="New Note"
-                onClick={onNewNote}
+                onClick={() => onNewNote()}
                 style={{
                   width: "100%",
                   height: "34px",
@@ -681,110 +724,275 @@ export function LeftToolPanel({
             {state.activeTool === "todos" && <span>{openTodoCount} open</span>}
           </div>
 
-          {state.activeTool === "explorer" && (
-            <div>
-              <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-              {buildVisibleExplorerTree(files, state.expandedFolders).map(({ item, depth }) => {
-                const indentPx = 6 + depth * 14;
-                if (item.isProtectedEvents) {
-                  const isOpen = state.expandedFolders.includes(item.path);
-                  return (
-                    <li key={item.path} title="Protected Lockbox Directory">
-                      <button
-                        type="button"
-                        onClick={() => toggleFolder(item.path)}
-                        style={{
-                          width: "100%",
-                          textAlign: "left",
-                          background: "transparent",
-                          border: "none",
-                          color: "#7f848e",
-                          padding: `4px 6px 4px ${indentPx}px`,
-                          cursor: "pointer",
-                        }}
-                      >
-                        <span
-                          aria-hidden="true"
-                          style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginRight: "5px" }}
-                        >
-                          <ThemeIcon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
-                          <ThemeIcon name="folderLocked" size={13} />
-                        </span>
-                        <span>{item.name}</span>
-                      </button>
-                    </li>
-                  );
-                }
-                if (item.isDir) {
-                  const isOpen = state.expandedFolders.includes(item.path);
-                  return (
-                    <li key={item.path}>
-                      <button
-                        type="button"
-                        onClick={() => toggleFolder(item.path)}
-                        style={{
-                          width: "100%",
-                          textAlign: "left",
-                          background: "transparent",
-                          border: "none",
-                          color: "#abb2bf",
-                          padding: `4px 6px 4px ${indentPx}px`,
-                          cursor: "pointer",
-                        }}
-                      >
-                        <span
-                          aria-hidden="true"
-                          style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginRight: "5px" }}
-                        >
-                          <ThemeIcon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
-                          <ThemeIcon name={isOpen ? "folderOpen" : "folderClosed"} size={13} />
-                        </span>
-                        <span>{item.name}</span>
-                      </button>
-                    </li>
-                  );
-                }
-                return (
-                  <li key={item.path}>
-                    <button
-                      type="button"
-                      onClick={() => onOpenUri?.(item.path, item.name)}
-                      onContextMenu={(ev) => {
-                        ev.preventDefault();
-                        ev.stopPropagation();
-                        setItemContextMenu({
-                          path: item.path,
-                          title: item.name,
-                          openTitle: item.name,
-                          x: ev.clientX,
-                          y: ev.clientY,
-                        });
-                      }}
+          {state.activeTool === "explorer" && (() => {
+            const { filtered, forcedExpanded } = filterExplorerFiles(files, explorerFilter);
+            const effectiveExpanded =
+              forcedExpanded.length > 0
+                ? Array.from(new Set([...state.expandedFolders, ...forcedExpanded]))
+                : state.expandedFolders;
+            const visibleRows = buildVisibleExplorerTree(filtered, effectiveExpanded);
+
+            const handleDropIntoFolder = (targetDir: string) => {
+              const dragged = draggedExplorerItem;
+              setDraggedExplorerItem(null);
+              setDropTargetFolder(null);
+              if (!dragged || !onMoveFile) return;
+              const cleanSrc = dragged.path.replace(/\/+$/, "");
+              const base = cleanSrc.split("/").pop() ?? cleanSrc;
+              const destBase = targetDir ? `${targetDir}/${base}` : base;
+              if (destBase === cleanSrc) return;
+              if (dragged.isDir && (targetDir === cleanSrc || targetDir.startsWith(`${cleanSrc}/`))) {
+                return;
+              }
+              onMoveFile(
+                dragged.isDir ? `${cleanSrc}/` : cleanSrc,
+                dragged.isDir ? `${destBase}/` : destBase,
+              );
+            };
+
+            return (
+              <div
+                onDragOver={(ev) => {
+                  if (!draggedExplorerItem || !onMoveFile) return;
+                  ev.preventDefault();
+                  setDropTargetFolder("");
+                }}
+                onDrop={(ev) => {
+                  if (!draggedExplorerItem || !onMoveFile) return;
+                  ev.preventDefault();
+                  handleDropIntoFolder("");
+                }}
+                style={{
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "6px",
+                  minHeight: "100%",
+                  outline: dropTargetFolder === "" ? "1px dashed var(--bd-link-color, #61afef)" : "none",
+                }}
+              >
+                <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                  <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
+                    <input
+                      type="search"
+                      aria-label="Filter files"
+                      placeholder="Filter files..."
+                      value={explorerFilter}
+                      onChange={(e) => setExplorerFilter(e.target.value)}
                       style={{
                         width: "100%",
-                        textAlign: "left",
-                        background: "transparent",
-                        border: "none",
-                        color: "#dcdfe4",
-                        padding: `4px 8px 4px ${indentPx}px`,
+                        boxSizing: "border-box",
+                        background: "var(--bd-bg-app, #111317)",
+                        color: "var(--bd-text, #dcdfe4)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
                         borderRadius: "4px",
+                        padding: explorerFilter ? "4px 22px 4px 7px" : "4px 7px",
+                        fontSize: "12px",
+                      }}
+                    />
+                    {explorerFilter && (
+                      <button
+                        type="button"
+                        aria-label="Clear file filter"
+                        title="Clear file filter"
+                        onClick={() => setExplorerFilter("")}
+                        style={{
+                          position: "absolute",
+                          right: "4px",
+                          top: "50%",
+                          transform: "translateY(-50%)",
+                          background: "transparent",
+                          border: "none",
+                          color: "#9da5b4",
+                          cursor: "pointer",
+                          padding: "1px 3px",
+                          display: "inline-flex",
+                          alignItems: "center",
+                        }}
+                      >
+                        <ThemeIcon name="close" size={12} />
+                      </button>
+                    )}
+                  </div>
+                  {onNewFolder && (
+                    <button
+                      type="button"
+                      aria-label="New Folder"
+                      title="New Folder"
+                      onClick={() => onNewFolder("")}
+                      style={{
+                        background: "var(--bd-bg-control, #2c313c)",
+                        color: "var(--bd-text, #dcdfe4)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
+                        borderRadius: "4px",
+                        padding: "4px 6px",
                         cursor: "pointer",
+                        fontSize: "11px",
+                        flexShrink: 0,
                       }}
                     >
-                      <span
-                        aria-hidden="true"
-                        style={{ display: "inline-flex", alignItems: "center", marginRight: "6px" }}
-                      >
-                        <ThemeIcon name="fileNote" size={13} />
-                      </span>
-                      <span>{item.name}</span>
+                      + Folder
                     </button>
-                  </li>
-                );
-              })}
-              </ul>
-            </div>
-          )}
+                  )}
+                </div>
+
+                {visibleRows.length === 0 && explorerFilter.trim() ? (
+                  <div style={{ color: "#7f848e", fontSize: "12px", padding: "6px 4px" }}>
+                    No matching files.
+                  </div>
+                ) : (
+                  <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                  {visibleRows.map(({ item, depth }) => {
+                    const indentPx = 6 + depth * 14;
+                    if (item.isProtectedEvents) {
+                      const isOpen = effectiveExpanded.includes(item.path);
+                      return (
+                        <li key={item.path} title="Protected Lockbox Directory">
+                          <button
+                            type="button"
+                            onClick={() => toggleFolder(item.path)}
+                            style={{
+                              width: "100%",
+                              textAlign: "left",
+                              background: "transparent",
+                              border: "none",
+                              color: "#7f848e",
+                              padding: `4px 6px 4px ${indentPx}px`,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginRight: "5px" }}
+                            >
+                              <ThemeIcon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
+                              <ThemeIcon name="folderLocked" size={13} />
+                            </span>
+                            <span>{item.name}</span>
+                          </button>
+                        </li>
+                      );
+                    }
+                    if (item.isDir) {
+                      const isOpen = effectiveExpanded.includes(item.path);
+                      const isDropOver = dropTargetFolder === item.path;
+                      return (
+                        <li key={item.path}>
+                          <button
+                            type="button"
+                            draggable={Boolean(onMoveFile)}
+                            onDragStart={(ev) => {
+                              ev.stopPropagation();
+                              setDraggedExplorerItem({ path: item.path, isDir: true });
+                            }}
+                            onDragEnd={() => {
+                              setDraggedExplorerItem(null);
+                              setDropTargetFolder(null);
+                            }}
+                            onDragOver={(ev) => {
+                              if (!draggedExplorerItem || !onMoveFile) return;
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              setDropTargetFolder(item.path);
+                            }}
+                            onDragLeave={(ev) => {
+                              ev.stopPropagation();
+                              setDropTargetFolder((prev) => (prev === item.path ? null : prev));
+                            }}
+                            onDrop={(ev) => {
+                              if (!draggedExplorerItem || !onMoveFile) return;
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              handleDropIntoFolder(item.path);
+                            }}
+                            onClick={() => toggleFolder(item.path)}
+                            onContextMenu={(ev) => {
+                              ev.preventDefault();
+                              ev.stopPropagation();
+                              setItemContextMenu({
+                                path: item.path,
+                                title: item.name,
+                                openTitle: item.name,
+                                isDir: true,
+                                x: ev.clientX,
+                                y: ev.clientY,
+                              });
+                            }}
+                            style={{
+                              width: "100%",
+                              textAlign: "left",
+                              background: isDropOver ? "rgba(97, 175, 239, 0.18)" : "transparent",
+                              border: isDropOver ? "1px dashed #61afef" : "none",
+                              borderRadius: "4px",
+                              color: "#abb2bf",
+                              padding: `4px 6px 4px ${indentPx}px`,
+                              cursor: "pointer",
+                            }}
+                          >
+                            <span
+                              aria-hidden="true"
+                              style={{ display: "inline-flex", alignItems: "center", gap: "4px", marginRight: "5px" }}
+                            >
+                              <ThemeIcon name={isOpen ? "chevronDown" : "chevronRight"} size={12} />
+                              <ThemeIcon name={isOpen ? "folderOpen" : "folderClosed"} size={13} />
+                            </span>
+                            <span>{item.name}</span>
+                          </button>
+                        </li>
+                      );
+                    }
+                    return (
+                      <li key={item.path}>
+                        <button
+                          type="button"
+                          draggable={Boolean(onMoveFile)}
+                          onDragStart={(ev) => {
+                            ev.stopPropagation();
+                            setDraggedExplorerItem({ path: item.path, isDir: false });
+                          }}
+                          onDragEnd={() => {
+                            setDraggedExplorerItem(null);
+                            setDropTargetFolder(null);
+                          }}
+                          onClick={() => onOpenUri?.(item.path, item.name)}
+                          onContextMenu={(ev) => {
+                            ev.preventDefault();
+                            ev.stopPropagation();
+                            setItemContextMenu({
+                              path: item.path,
+                              title: item.name,
+                              openTitle: item.name,
+                              isDir: false,
+                              x: ev.clientX,
+                              y: ev.clientY,
+                            });
+                          }}
+                          style={{
+                            width: "100%",
+                            textAlign: "left",
+                            background: "transparent",
+                            border: "none",
+                            color: "#dcdfe4",
+                            padding: `4px 8px 4px ${indentPx}px`,
+                            borderRadius: "4px",
+                            cursor: "pointer",
+                          }}
+                        >
+                          <span
+                            aria-hidden="true"
+                            style={{ display: "inline-flex", alignItems: "center", marginRight: "6px" }}
+                          >
+                            <ThemeIcon name="fileNote" size={13} />
+                          </span>
+                          <span>{item.name}</span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                  </ul>
+                )}
+              </div>
+            );
+          })()}
 
           {state.activeTool === "calendar" && (
             <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
@@ -1294,49 +1502,217 @@ export function LeftToolPanel({
             fontSize: "var(--bd-font-size-system, 12px)",
           }}
         >
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const target = itemContextMenu;
-              setItemContextMenu(null);
-              onOpenUri?.(target.path, target.openTitle);
-            }}
-            style={{
-              background: "transparent",
-              color: "var(--bd-text, #dcdfe4)",
-              border: "none",
-              borderRadius: "4px",
-              padding: "6px 10px",
-              textAlign: "left",
-              cursor: "pointer",
-              fontSize: "inherit",
-            }}
-          >
-            Open
-          </button>
-          {onDeleteFile && (
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const target = itemContextMenu;
-                setItemContextMenu(null);
-                onDeleteFile(target.path, target.title);
-              }}
-              style={{
-                background: "transparent",
-                color: "#e06c75",
-                border: "none",
-                borderRadius: "4px",
-                padding: "6px 10px",
-                textAlign: "left",
-                cursor: "pointer",
-                fontSize: "inherit",
-              }}
-            >
-              Delete
-            </button>
+          {itemContextMenu.isDir ? (
+            <>
+              {onNewNote && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = itemContextMenu;
+                    setItemContextMenu(null);
+                    onNewNote(target.path);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  New Note Here...
+                </button>
+              )}
+              {onNewFolder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = itemContextMenu;
+                    setItemContextMenu(null);
+                    onNewFolder(target.path);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  New Folder Here...
+                </button>
+              )}
+              {onRequestMoveOrRename && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = itemContextMenu;
+                    setItemContextMenu(null);
+                    onRequestMoveOrRename(target.path, true);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Move...
+                </button>
+              )}
+              {onRequestRename && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = itemContextMenu;
+                    setItemContextMenu(null);
+                    onRequestRename(target.path, true);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Rename...
+                </button>
+              )}
+              {onDeleteFolder && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = itemContextMenu;
+                    setItemContextMenu(null);
+                    onDeleteFolder(target.path);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "#e06c75",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Delete Folder
+                </button>
+              )}
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = itemContextMenu;
+                  setItemContextMenu(null);
+                  onOpenUri?.(target.path, target.openTitle);
+                }}
+                style={{
+                  background: "transparent",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "6px 10px",
+                  textAlign: "left",
+                  cursor: "pointer",
+                  fontSize: "inherit",
+                }}
+              >
+                Open
+              </button>
+              {onRequestMoveOrRename && !itemContextMenu.path.startsWith("events/") && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = itemContextMenu;
+                    setItemContextMenu(null);
+                    onRequestMoveOrRename(target.path, false);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Move...
+                </button>
+              )}
+              {onRequestRename && !itemContextMenu.path.startsWith("events/") && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = itemContextMenu;
+                    setItemContextMenu(null);
+                    onRequestRename(target.path, false);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Rename...
+                </button>
+              )}
+              {onDeleteFile && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = itemContextMenu;
+                    setItemContextMenu(null);
+                    onDeleteFile(target.path, target.title);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "#e06c75",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Delete
+                </button>
+              )}
+            </>
           )}
         </div>
       )}

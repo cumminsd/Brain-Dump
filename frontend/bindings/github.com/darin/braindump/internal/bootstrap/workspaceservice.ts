@@ -93,6 +93,13 @@ export function CreateEvent(title: string, occurredAtISO: string, linkedNotes: s
 }
 
 /**
+ * CreateFolder creates a user directory inside the active Mind.
+ */
+export function CreateFolder(relDir: string): $CancellablePromise<void> {
+    return $Call.ByID(4132402672, relDir);
+}
+
+/**
  * CreateMind creates a new Mind with the given name, activates it, and returns the updated WorkspaceState.
  */
 export function CreateMind(name: string): $CancellablePromise<$models.WorkspaceState> {
@@ -111,6 +118,13 @@ export function CreateNote(relPath: string): $CancellablePromise<$models.NoteDoc
  */
 export function DeleteFile(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(1412975349, relPath);
+}
+
+/**
+ * DeleteFolder removes a user directory, its files, and incoming WikiLinks to any deleted notes.
+ */
+export function DeleteFolder(relDir: string): $CancellablePromise<void> {
+    return $Call.ByID(3249293951, relDir);
 }
 
 /**
@@ -237,6 +251,13 @@ export function ListPlugins(): $CancellablePromise<plugins$0.PluginSummary[] | n
  */
 export function ListTodos(filterMode: string): $CancellablePromise<todos$0.Todo[] | null> {
     return $Call.ByID(1211682041, filterMode);
+}
+
+/**
+ * MoveFile moves or renames any user file or folder while rewriting incoming WikiLinks.
+ */
+export function MoveFile(oldPath: string, newPath: string): $CancellablePromise<void> {
+    return $Call.ByID(3394667755, oldPath, newPath);
 }
 
 /**

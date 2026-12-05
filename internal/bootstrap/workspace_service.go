@@ -439,6 +439,20 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 			Aliases: aliases,
 		})
 	}
+	if dirs, dirErr := active.FS.ListDirs(ctx); dirErr == nil {
+		for _, d := range dirs {
+			cleanDir := path.Clean(strings.ReplaceAll(d, "\\", "/"))
+			if cleanDir == "." || strings.HasPrefix(cleanDir, ".braindump") || seenDirs[cleanDir] {
+				continue
+			}
+			seenDirs[cleanDir] = true
+			out = append(out, ExplorerFile{
+				Path:  cleanDir,
+				Name:  path.Base(cleanDir),
+				IsDir: true,
+			})
+		}
+	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsDir != out[j].IsDir {
 			return out[i].IsDir
@@ -1082,6 +1096,92 @@ func (s *WorkspaceService) RenameNote(ctx context.Context, oldPath string, newPa
 	}
 	_, err = s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
 	return err
+}
+
+// MoveFile moves or renames any user file or folder while rewriting incoming WikiLinks.
+func (s *WorkspaceService) MoveFile(ctx context.Context, oldPath string, newPath string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	oldTrimmed := strings.ReplaceAll(strings.TrimSpace(oldPath), "\\", "/")
+	newTrimmed := strings.ReplaceAll(strings.TrimSpace(newPath), "\\", "/")
+	cleanOld, err := ports.NormalizeMindPath(oldTrimmed, ports.WriteScopeUser, true)
+	if err != nil {
+		return err
+	}
+	cleanNew, err := ports.NormalizeMindPath(newTrimmed, ports.WriteScopeUser, true)
+	if err != nil {
+		return err
+	}
+	if strings.HasSuffix(oldTrimmed, "/") {
+		cleanOld += "/"
+	}
+	if strings.HasSuffix(newTrimmed, "/") {
+		cleanNew += "/"
+	}
+	_, moveErr := s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
+	if moveErr == nil {
+		return nil
+	}
+	oldDir := strings.TrimSuffix(cleanOld, "/")
+	newDir := strings.TrimSuffix(cleanNew, "/")
+	if dirs, dirErr := active.FS.ListDirs(ctx); dirErr == nil {
+		for _, d := range dirs {
+			if d == oldDir {
+				if err := active.FS.CreateDir(ctx, newDir, ports.WriteScopeUser); err != nil {
+					return err
+				}
+				return active.FS.RemoveDir(ctx, oldDir, ports.WriteScopeUser)
+			}
+		}
+	}
+	return moveErr
+}
+
+// CreateFolder creates a user directory inside the active Mind.
+func (s *WorkspaceService) CreateFolder(ctx context.Context, relDir string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	clean, err := ports.NormalizeMindPath(relDir, ports.WriteScopeUser, true)
+	if err != nil {
+		return err
+	}
+	return active.FS.CreateDir(ctx, clean, ports.WriteScopeUser)
+}
+
+// DeleteFolder removes a user directory, its files, and incoming WikiLinks to any deleted notes.
+func (s *WorkspaceService) DeleteFolder(ctx context.Context, relDir string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	clean, err := ports.NormalizeMindPath(relDir, ports.WriteScopeUser, true)
+	if err != nil {
+		return err
+	}
+	entries, err := active.FS.ListFiles(ctx)
+	if err != nil {
+		return err
+	}
+	prefix := clean + "/"
+	for _, entry := range entries {
+		norm := path.Clean(strings.ReplaceAll(entry.RelPath, "\\", "/"))
+		if !strings.HasPrefix(norm, prefix) {
+			continue
+		}
+		if err := active.FS.Remove(ctx, norm, ports.WriteScopeUser); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
+			return err
+		}
+		if strings.HasSuffix(strings.ToLower(norm), ".md") && s.refactorSvc != nil {
+			if _, linkErr := s.refactorSvc.RemoveIncomingLinks(ctx, active.FS, norm); linkErr != nil {
+				return linkErr
+			}
+		}
+	}
+	return active.FS.RemoveDir(ctx, clean, ports.WriteScopeUser)
 }
 
 // DeleteNote removes a user note from the active Mind and cleans up incoming links (events/ cannot be deleted directly here).
