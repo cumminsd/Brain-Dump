@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type FormEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react";
 import { ThemeIcon, type AppIconName } from "../theme";
-import { formatTimePart, type TimeFormat } from "../features/dateHelpers";
+import { formatFileDisplayName, formatTimePart, type TimeFormat } from "../features/dateHelpers";
 import type { RailPanelExtension } from "../plugins";
 
 export type ActivityToolId =
@@ -83,6 +83,8 @@ export interface LeftToolPanelProps {
   renderPluginsPanel?: () => ReactNode;
   pluginRailPanels?: RailPanelExtension[];
   onRefreshCalendar?: () => void;
+  semanticIndexState?: "disabled" | "indexing" | "indexed";
+  semanticIndexProgress?: { completed: number; total: number } | null;
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;
 }
@@ -327,6 +329,8 @@ export function LeftToolPanel({
   renderPluginsPanel,
   pluginRailPanels = [],
   onRefreshCalendar,
+  semanticIndexState,
+  semanticIndexProgress,
   todayDate,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
@@ -1364,6 +1368,71 @@ export function LeftToolPanel({
                   }}
                 />
               </form>
+              {semanticIndexState === "indexing" && (
+                <div
+                  data-testid="search-semantic-indexing"
+                  style={{
+                    fontSize: "11px",
+                    color: "var(--bd-warning-text, #e5c07b)",
+                    background: "var(--bd-warning-bg, #2c251d)",
+                    border: "1px solid var(--bd-warning-border, #5c4729)",
+                    borderRadius: "4px",
+                    padding: "6px 8px",
+                    marginBottom: "8px",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "5px",
+                  }}
+                >
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "6px" }}>
+                    <span style={{ display: "inline-flex", alignItems: "center", gap: "5px" }}>
+                      <ThemeIcon name="search" size={12} />
+                      <span>
+                        {semanticIndexProgress && semanticIndexProgress.total > 0
+                          ? `Indexing semantic search... (${semanticIndexProgress.completed} / ${semanticIndexProgress.total})`
+                          : "Indexing semantic search..."}
+                      </span>
+                    </span>
+                    {semanticIndexProgress && semanticIndexProgress.total > 0 ? (
+                      <span style={{ fontVariantNumeric: "tabular-nums", fontWeight: 600 }}>
+                        {Math.min(
+                          100,
+                          Math.floor((semanticIndexProgress.completed / semanticIndexProgress.total) * 100),
+                        )}
+                        %
+                      </span>
+                    ) : null}
+                  </div>
+                  {semanticIndexProgress && semanticIndexProgress.total > 0 ? (
+                    <div
+                      role="progressbar"
+                      aria-label="Semantic indexing progress"
+                      aria-valuemin={0}
+                      aria-valuemax={semanticIndexProgress.total}
+                      aria-valuenow={semanticIndexProgress.completed}
+                      style={{
+                        width: "100%",
+                        height: "5px",
+                        borderRadius: "999px",
+                        background: "var(--bd-bg-control, #2c313c)",
+                        overflow: "hidden",
+                      }}
+                    >
+                      <div
+                        style={{
+                          width: `${Math.min(
+                            100,
+                            Math.floor((semanticIndexProgress.completed / semanticIndexProgress.total) * 100),
+                          )}%`,
+                          height: "100%",
+                          background: "var(--bd-warning-text, #e5c07b)",
+                          transition: "width 150ms ease",
+                        }}
+                      />
+                    </div>
+                  ) : null}
+                </div>
+              )}
               {isSearching && (
                 <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)", padding: "4px 2px" }}>
                   Searching...
@@ -1375,11 +1444,24 @@ export function LeftToolPanel({
                 </div>
               )}
               <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
-                {searchHits.map((hit) => (
+                {searchHits.map((hit) => {
+                  const normalizedPath = hit.path.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
+                  const isEventHit = normalizedPath.startsWith("events/");
+                  const displayLabel = isEventHit
+                    ? formatFileDisplayName(normalizedPath, {
+                        title: hit.title,
+                        includeSubject: true,
+                        timeFormat,
+                      })
+                    : hit.path;
+                  const openTitle = isEventHit
+                    ? formatFileDisplayName(normalizedPath, { timeFormat })
+                    : hit.title;
+                  return (
                   <li key={`${hit.path}:${hit.lineNumber}`} style={{ marginBottom: "4px" }}>
                     <button
                       type="button"
-                      onClick={() => onOpenUri?.(hit.path, hit.title)}
+                      onClick={() => onOpenUri?.(normalizedPath, openTitle)}
                       style={{
                         width: "100%",
                         textAlign: "left",
@@ -1390,7 +1472,7 @@ export function LeftToolPanel({
                         cursor: "pointer",
                       }}
                     >
-                      <div style={{ fontWeight: 600 }}>{hit.path}</div>
+                      <div style={{ fontWeight: 600 }}>{displayLabel}</div>
                       {(hit.matchType || typeof hit.similarity === "number") && (
                         <div style={{ fontSize: "10px", color: "var(--bd-link-color, #61afef)", marginTop: "2px" }}>
                           {hit.matchType === "hybrid"
@@ -1405,7 +1487,8 @@ export function LeftToolPanel({
                       </div>
                     </button>
                   </li>
-                ))}
+                  );
+                })}
               </ul>
             </div>
           )}

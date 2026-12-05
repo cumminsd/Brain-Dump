@@ -11,6 +11,7 @@ import {
   unpinTab,
   updateTabViewport,
 } from "./tabModel";
+import { formatFileDisplayName } from "../features/dateHelpers";
 
 describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
   it("opens each distinct URI in a brand-new tab without overwriting the active tab, and focuses existing tab if already open", () => {
@@ -112,6 +113,18 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     const titles = state.panes[state.activePaneId].tabs.map((t) => t.title);
     expect(titles).toEqual(["idea", "2026-12-01 12:50", "diagram", "2026-12-01", "Todos"]);
     expect(formatTabTitle("events/2026-12-01T14-50.md", "12h")).toBe("2026-12-01 2:50 PM");
+    expect(formatFileDisplayName("./events/2026-12-01T14-50-00Z.md", { timeFormat: "12h" })).toBe(
+      "2026-12-01 2:50 PM",
+    );
+    expect(formatFileDisplayName("events/2024-04-02T00-00-2.md", { timeFormat: "12h" })).toBe(
+      "2024-04-02 12:00 AM",
+    );
+    expect(formatFileDisplayName("events/2024-04-02T00-00-00-2.md", { timeFormat: "12h" })).toBe(
+      "2024-04-02 12:00 AM",
+    );
+    expect(formatFileDisplayName("events/custom-meeting.md", { timeFormat: "12h" })).toBe(
+      "custom-meeting",
+    );
   });
 
   it("reorders tabs within a pane while keeping pinned tabs to the left", () => {

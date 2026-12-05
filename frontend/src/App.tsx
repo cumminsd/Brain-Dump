@@ -220,7 +220,12 @@ export interface WorkspaceGateway {
   installSemanticModel?: (modelId: string) => Promise<SemanticSearchStatus>;
   selectSemanticModel?: (modelId: string) => Promise<SemanticSearchStatus>;
   subscribeSemanticIndexStatus?: (
-    handler: (ev: { state: "disabled" | "indexing" | "indexed"; modelId?: string }) => void,
+    handler: (ev: {
+      state: "disabled" | "indexing" | "indexed";
+      modelId?: string;
+      completed?: number;
+      total?: number;
+    }) => void,
   ) => () => void;
   subscribeSyncStatus?: (
     handler: (ev: { state: string; label: string; pendingCount?: number; errorMessage?: string }) => void,
@@ -391,12 +396,24 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [semanticStatus, setSemanticStatus] = useState<SemanticSearchStatus | null>(null);
   const [semanticIndexState, setSemanticIndexState] = useState<"disabled" | "indexing" | "indexed">("disabled");
+  const [semanticIndexProgress, setSemanticIndexProgress] = useState<{
+    completed: number;
+    total: number;
+  } | null>(null);
 
   useEffect(() => {
     if (!workspaceGateway?.subscribeSemanticIndexStatus) return;
     return workspaceGateway.subscribeSemanticIndexStatus((ev) => {
       if (ev.state === "indexing" || ev.state === "indexed" || ev.state === "disabled") {
         setSemanticIndexState(ev.state);
+        if (ev.state === "indexing" && typeof ev.total === "number" && ev.total > 0) {
+          setSemanticIndexProgress({
+            completed: typeof ev.completed === "number" ? ev.completed : 0,
+            total: ev.total,
+          });
+        } else if (ev.state !== "indexing") {
+          setSemanticIndexProgress(null);
+        }
       }
     });
   }, [workspaceGateway]);
@@ -2057,6 +2074,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           appVersion: health?.version,
           signedUpdateReady,
           semanticIndexState,
+          semanticIndexProgress,
           onApplySignedUpdate: gateway.applySignedUpdate
             ? () => {
                 void gateway

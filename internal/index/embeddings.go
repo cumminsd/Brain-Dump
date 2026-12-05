@@ -3,15 +3,31 @@ package index
 import (
 	"context"
 	"errors"
+	"runtime"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/darin/braindump/internal/semantic"
 )
 
+type sequentialEmbedder interface {
+	EmbedSequential(ctx context.Context, text string) ([]float32, error)
+}
+
 // SyncEmbeddings updates derived chunk embeddings in file_embeddings for any Markdown file
 // whose sha256 or model_id differs from the cached rows.
 func (idx *Indexer) SyncEmbeddings(ctx context.Context, provider semantic.EmbeddingProvider) (int, error) {
+	return idx.SyncEmbeddingsWithProgress(ctx, provider, nil)
+}
+
+// SyncEmbeddingsWithProgress updates derived chunk embeddings and invokes onProgress(completed, total)
+// initially and after each committed batch.
+func (idx *Indexer) SyncEmbeddingsWithProgress(
+	ctx context.Context,
+	provider semantic.EmbeddingProvider,
+	onProgress func(completed, total int),
+) (int, error) {
 	if provider == nil {
 		return 0, errors.New("index: embedding provider is required")
 	}
@@ -48,70 +64,197 @@ func (idx *Indexer) SyncEmbeddings(ctx context.Context, provider semantic.Embedd
 	}
 	_ = rows.Close()
 
-	updatedFiles := 0
-	for _, f := range stale {
-		if ctx.Err() != nil {
-			return updatedFiles, ctx.Err()
-		}
-		raw, readErr := idx.mindFS.ReadFile(ctx, f.path)
-		if readErr != nil {
-			continue
-		}
-		chunks := semantic.ChunkMarkdown(f.path, string(raw), 800)
-		type encodedChunk struct {
-			chunkIndex int
-			snippet    string
-			vector     []byte
-		}
-		encoded := make([]encodedChunk, 0, len(chunks))
-		for _, ch := range chunks {
-			input := ch.Text
-			if ch.Heading != "" {
-				input = ch.Heading + "\n" + ch.Text
-			}
-			vec, embErr := provider.Embed(ctx, input)
-			if embErr != nil {
-				return updatedFiles, embErr
-			}
-			snippet := ch.Text
-			if len(snippet) > 160 {
-				snippet = strings.TrimSpace(snippet[:160]) + "..."
-			}
-			encoded = append(encoded, encodedChunk{
-				chunkIndex: ch.ChunkIndex,
-				snippet:    snippet,
-				vector:     semantic.EncodeVector(vec),
-			})
-		}
+	var totalFiles int
+	if cntErr := idx.store.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM files WHERE kind IN ('note', 'event')`).Scan(&totalFiles); cntErr != nil {
+		return 0, cntErr
+	}
 
+	if len(stale) == 0 {
+		return 0, nil
+	}
+	alreadyIndexed := totalFiles - len(stale)
+	if alreadyIndexed < 0 {
+		alreadyIndexed = 0
+		totalFiles = len(stale)
+	}
+	if onProgress != nil {
+		onProgress(alreadyIndexed, totalFiles)
+	}
+
+	type encodedChunk struct {
+		chunkIndex int
+		snippet    string
+		vector     []byte
+	}
+	type encodedFile struct {
+		path   string
+		sha256 string
+		chunks []encodedChunk
+	}
+
+	embedFn := provider.Embed
+	workers := 1
+	if seq, ok := provider.(sequentialEmbedder); ok {
+		embedFn = seq.EmbedSequential
+		workers = runtime.GOMAXPROCS(0)
+		if workers < 1 {
+			workers = 1
+		}
+		if len(stale) < workers {
+			workers = len(stale)
+		}
+	}
+
+	workerCtx, cancelWorkers := context.WithCancel(ctx)
+	defer cancelWorkers()
+
+	jobs := make(chan fileRow, len(stale))
+	for _, f := range stale {
+		jobs <- f
+	}
+	close(jobs)
+
+	results := make(chan encodedFile, workers*2)
+	var errMu sync.Mutex
+	var firstErr error
+	setErr := func(e error) {
+		if e == nil {
+			return
+		}
+		errMu.Lock()
+		if firstErr == nil {
+			firstErr = e
+			cancelWorkers()
+		}
+		errMu.Unlock()
+	}
+
+	var wg sync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for f := range jobs {
+				if workerCtx.Err() != nil {
+					setErr(workerCtx.Err())
+					return
+				}
+				raw, readErr := idx.mindFS.ReadFile(workerCtx, f.path)
+				if readErr != nil {
+					continue
+				}
+				chunks := semantic.ChunkMarkdown(f.path, string(raw), 800)
+				encoded := make([]encodedChunk, 0, len(chunks))
+				for _, ch := range chunks {
+					input := ch.Text
+					if ch.Heading != "" {
+						input = ch.Heading + "\n" + ch.Text
+					}
+					vec, embErr := embedFn(workerCtx, input)
+					if embErr != nil {
+						setErr(embErr)
+						return
+					}
+					snippet := ch.Text
+					if len(snippet) > 160 {
+						snippet = strings.TrimSpace(snippet[:160]) + "..."
+					}
+					encoded = append(encoded, encodedChunk{
+						chunkIndex: ch.ChunkIndex,
+						snippet:    snippet,
+						vector:     semantic.EncodeVector(vec),
+					})
+				}
+				select {
+				case results <- encodedFile{path: f.path, sha256: f.sha256, chunks: encoded}:
+				case <-workerCtx.Done():
+					setErr(workerCtx.Err())
+					return
+				}
+			}
+		}()
+	}
+
+	go func() {
+		wg.Wait()
+		close(results)
+	}()
+
+	const commitBatchSize = 10
+	batch := make([]encodedFile, 0, commitBatchSize)
+	updatedFiles := 0
+
+	flushBatch := func() error {
+		if len(batch) == 0 {
+			return nil
+		}
 		idx.store.writeMu.Lock()
+		defer idx.store.writeMu.Unlock()
+
 		tx, txErr := idx.store.db.BeginTx(ctx, nil)
 		if txErr != nil {
-			idx.store.writeMu.Unlock()
-			return updatedFiles, txErr
+			return txErr
 		}
-		if _, delErr := tx.ExecContext(ctx, `DELETE FROM file_embeddings WHERE path = ?`, f.path); delErr != nil {
+		delStmt, err := tx.PrepareContext(ctx, `DELETE FROM file_embeddings WHERE path = ?`)
+		if err != nil {
 			_ = tx.Rollback()
-			idx.store.writeMu.Unlock()
-			return updatedFiles, delErr
+			return err
 		}
-		for _, ec := range encoded {
-			if _, insErr := tx.ExecContext(
-				ctx,
-				`INSERT INTO file_embeddings(path, chunk_index, sha256, model_id, snippet, vector) VALUES (?, ?, ?, ?, ?, ?)`,
-				f.path, ec.chunkIndex, f.sha256, modelID, ec.snippet, ec.vector,
-			); insErr != nil {
+		insStmt, err := tx.PrepareContext(ctx, `INSERT INTO file_embeddings(path, chunk_index, sha256, model_id, snippet, vector) VALUES (?, ?, ?, ?, ?, ?)`)
+		if err != nil {
+			_ = delStmt.Close()
+			_ = tx.Rollback()
+			return err
+		}
+		for _, ef := range batch {
+			if _, delErr := delStmt.ExecContext(ctx, ef.path); delErr != nil {
+				_ = delStmt.Close()
+				_ = insStmt.Close()
 				_ = tx.Rollback()
-				idx.store.writeMu.Unlock()
-				return updatedFiles, insErr
+				return delErr
+			}
+			for _, ec := range ef.chunks {
+				if _, insErr := insStmt.ExecContext(ctx, ef.path, ec.chunkIndex, ef.sha256, modelID, ec.snippet, ec.vector); insErr != nil {
+					_ = delStmt.Close()
+					_ = insStmt.Close()
+					_ = tx.Rollback()
+					return insErr
+				}
 			}
 		}
+		_ = delStmt.Close()
+		_ = insStmt.Close()
 		if commitErr := tx.Commit(); commitErr != nil {
-			idx.store.writeMu.Unlock()
-			return updatedFiles, commitErr
+			return commitErr
 		}
-		idx.store.writeMu.Unlock()
-		updatedFiles++
+		updatedFiles += len(batch)
+		batch = batch[:0]
+		if onProgress != nil {
+			onProgress(alreadyIndexed+updatedFiles, totalFiles)
+		}
+		return nil
+	}
+
+	for ef := range results {
+		batch = append(batch, ef)
+		if len(batch) >= commitBatchSize {
+			if flushErr := flushBatch(); flushErr != nil {
+				cancelWorkers()
+				for range results {
+				}
+				return updatedFiles, flushErr
+			}
+		}
+	}
+	if flushErr := flushBatch(); flushErr != nil {
+		return updatedFiles, flushErr
+	}
+
+	errMu.Lock()
+	errOut := firstErr
+	errMu.Unlock()
+	if errOut != nil {
+		return updatedFiles, errOut
 	}
 	return updatedFiles, nil
 }
@@ -133,9 +276,10 @@ func (idx *Indexer) SearchSemantic(ctx context.Context, provider semantic.Embedd
 	}
 
 	rows, err := idx.store.db.QueryContext(ctx, `
-		SELECT path, snippet, vector
-		FROM file_embeddings
-		WHERE model_id = ?
+		SELECT fe.path, COALESCE(f.title, ''), fe.snippet, fe.vector
+		FROM file_embeddings fe
+		LEFT JOIN files f ON f.path = fe.path
+		WHERE fe.model_id = ?
 	`, provider.ModelID())
 	if err != nil {
 		return nil, err
@@ -144,9 +288,9 @@ func (idx *Indexer) SearchSemantic(ctx context.Context, provider semantic.Embedd
 
 	bestByPath := make(map[string]semantic.SemanticHit)
 	for rows.Next() {
-		var p, snippet string
+		var p, title, snippet string
 		var blob []byte
-		if scanErr := rows.Scan(&p, &snippet, &blob); scanErr != nil {
+		if scanErr := rows.Scan(&p, &title, &snippet, &blob); scanErr != nil {
 			return nil, scanErr
 		}
 		vec, decErr := semantic.DecodeVector(blob)
@@ -157,6 +301,7 @@ func (idx *Indexer) SearchSemantic(ctx context.Context, provider semantic.Embedd
 		if cur, exists := bestByPath[p]; !exists || score > cur.Score {
 			bestByPath[p] = semantic.SemanticHit{
 				Path:    p,
+				Title:   title,
 				Snippet: snippet,
 				Score:   score,
 			}
@@ -179,9 +324,9 @@ func (idx *Indexer) SearchSemantic(ctx context.Context, provider semantic.Embedd
 	if len(out) == 0 {
 		return nil, nil
 	}
-	const minSemanticScore float32 = 0.22
+	const minSemanticScore float32 = 0.36
 	cutoff := minSemanticScore
-	if rel := out[0].Score * 0.65; rel > cutoff {
+	if rel := out[0].Score * 0.75; rel > cutoff {
 		cutoff = rel
 	}
 	filtered := out[:0]

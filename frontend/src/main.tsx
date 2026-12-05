@@ -134,6 +134,8 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
           ev.data as {
             state: "disabled" | "indexing" | "indexed";
             modelId?: string;
+            completed?: number;
+            total?: number;
           },
         );
       }

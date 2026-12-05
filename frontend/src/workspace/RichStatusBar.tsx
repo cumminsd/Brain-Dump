@@ -31,6 +31,7 @@ export interface RichStatusBarProps {
   onApplySignedUpdate?: (version: string) => void;
   onOpenTodos?: () => void;
   semanticIndexState?: "disabled" | "indexing" | "indexed";
+  semanticIndexProgress?: { completed: number; total: number } | null;
   pluginItems?: StatusBarItemExtension[];
 }
 

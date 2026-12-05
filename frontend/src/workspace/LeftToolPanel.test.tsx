@@ -699,4 +699,108 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     fireEvent.drop(archiveFolder);
     expect(onMoveFile).toHaveBeenCalledWith("Projects/Alpha.md", "Archive/Alpha.md");
   });
+
+  it("shows semantic indexing notice near the search bar only while indexing", () => {
+    const baseState = {
+      expanded: true,
+      drawerWidth: 280,
+      activeTool: "search" as const,
+      expandedFolders: [],
+      todoFilterState: {},
+      backlinksDrawerOpen: false,
+      historyDrawerOpen: false,
+    };
+
+    const { rerender } = render(
+      <LeftToolPanel
+        mindName="Main"
+        state={baseState}
+        onChange={vi.fn()}
+        semanticIndexState="indexing"
+        semanticIndexProgress={{ completed: 120, total: 400 }}
+      />,
+    );
+    expect(screen.getByTestId("search-semantic-indexing")).toHaveTextContent(
+      /Indexing semantic search.*120\s*\/\s*400/i,
+    );
+    const bar = screen.getByRole("progressbar", { name: /Semantic indexing progress/i });
+    expect(bar).toHaveAttribute("aria-valuenow", "120");
+    expect(bar).toHaveAttribute("aria-valuemax", "400");
+
+    // Near-complete progress must not round up to 100% while files remain.
+    rerender(
+      <LeftToolPanel
+        mindName="Main"
+        state={baseState}
+        onChange={vi.fn()}
+        semanticIndexState="indexing"
+        semanticIndexProgress={{ completed: 5260, total: 5273 }}
+      />,
+    );
+    expect(screen.getByTestId("search-semantic-indexing")).toHaveTextContent("99%");
+    expect(screen.getByTestId("search-semantic-indexing")).not.toHaveTextContent("100%");
+
+    rerender(
+      <LeftToolPanel
+        mindName="Main"
+        state={baseState}
+        onChange={vi.fn()}
+        semanticIndexState="indexed"
+      />,
+    );
+    expect(screen.queryByTestId("search-semantic-indexing")).not.toBeInTheDocument();
+
+    rerender(
+      <LeftToolPanel
+        mindName="Main"
+        state={baseState}
+        onChange={vi.fn()}
+        semanticIndexState="disabled"
+      />,
+    );
+    expect(screen.queryByTestId("search-semantic-indexing")).not.toBeInTheDocument();
+  });
+
+  it("formats event paths using display name in Search results and when opening", async () => {
+    const onSearch = vi.fn().mockResolvedValue([
+      {
+        path: "events/2026-12-03T14-30-00.md",
+        title: "Peer Reviews",
+        lineNumber: 1,
+        snippet: "Discussed peer reviews",
+        matchType: "hybrid",
+        similarity: 0.82,
+      },
+    ]);
+    const onOpenUri = vi.fn();
+    render(
+      <LeftToolPanel
+        mindName="Main"
+        state={{
+          expanded: true,
+          drawerWidth: 280,
+          activeTool: "search",
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        timeFormat="12h"
+        onSearch={onSearch}
+        onOpenUri={onOpenUri}
+        onChange={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Search notes"), { target: { value: "Peer" } });
+    const btn = await screen.findByRole("button", { name: /2026-12-03 2:30 PM/i });
+    expect(btn).toBeInTheDocument();
+    expect(btn).not.toHaveTextContent("events/2026-12-03T14-30-00.md");
+
+    fireEvent.click(btn);
+    expect(onOpenUri).toHaveBeenCalledWith(
+      "events/2026-12-03T14-30-00.md",
+      "2026-12-03 2:30 PM",
+    );
+  });
 });

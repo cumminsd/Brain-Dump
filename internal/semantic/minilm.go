@@ -159,6 +159,16 @@ func (m *BertEmbeddingModel) Dimensions() int { return m.cfg.HiddenSize }
 
 // Embed tokenizes text and computes an L2-normalized mean-pooled embedding in pure Go.
 func (m *BertEmbeddingModel) Embed(ctx context.Context, text string) ([]float32, error) {
+	return m.embedInternal(ctx, text, true)
+}
+
+// EmbedSequential computes an embedding without spawning per-layer goroutines,
+// ideal when callers already parallelize across files/chunks.
+func (m *BertEmbeddingModel) EmbedSequential(ctx context.Context, text string) ([]float32, error) {
+	return m.embedInternal(ctx, text, false)
+}
+
+func (m *BertEmbeddingModel) embedInternal(ctx context.Context, text string, parallelLinear bool) ([]float32, error) {
 	if ctx.Err() != nil {
 		return nil, ctx.Err()
 	}
@@ -169,6 +179,7 @@ func (m *BertEmbeddingModel) Embed(ctx context.Context, text string) ([]float32,
 	ids := m.tokenizer.Encode(text, maxSeq)
 	seqLen := len(ids)
 	h := m.cfg.HiddenSize
+	interDim := m.cfg.IntermediateSize
 
 	x := make([]float32, seqLen*h)
 	for pos, id := range ids {
@@ -185,17 +196,26 @@ func (m *BertEmbeddingModel) Embed(ctx context.Context, text string) ([]float32,
 	headDim := h / numHeads
 	scale := float32(1.0 / math.Sqrt(float64(headDim)))
 
+	// Reuse scratch buffers across all transformer layers to minimize GC pressure.
+	q := make([]float32, seqLen*h)
+	k := make([]float32, seqLen*h)
+	v := make([]float32, seqLen*h)
+	attn := make([]float32, seqLen*h)
+	scores := make([]float32, seqLen)
+	proj := make([]float32, seqLen*h)
+	inter := make([]float32, seqLen*interDim)
+	ffnOut := make([]float32, seqLen*h)
+
 	for layerIdx := range m.layers {
 		if ctx.Err() != nil {
 			return nil, ctx.Err()
 		}
 		l := &m.layers[layerIdx]
-		q := linearBatch(x, seqLen, h, h, l.qW, l.qB)
-		k := linearBatch(x, seqLen, h, h, l.kW, l.kB)
-		v := linearBatch(x, seqLen, h, h, l.vW, l.vB)
+		linearBatchInto(x, seqLen, h, h, l.qW, l.qB, q, parallelLinear)
+		linearBatchInto(x, seqLen, h, h, l.kW, l.kB, k, parallelLinear)
+		linearBatchInto(x, seqLen, h, h, l.vW, l.vB, v, parallelLinear)
 
-		attn := make([]float32, seqLen*h)
-		scores := make([]float32, seqLen)
+		clear(attn)
 		for head := 0; head < numHeads; head++ {
 			hdOff := head * headDim
 			for i := 0; i < seqLen; i++ {
@@ -231,7 +251,7 @@ func (m *BertEmbeddingModel) Embed(ctx context.Context, text string) ([]float32,
 			}
 		}
 
-		proj := linearBatch(attn, seqLen, h, h, l.attnOutW, l.attnOutB)
+		linearBatchInto(attn, seqLen, h, h, l.attnOutW, l.attnOutB, proj, parallelLinear)
 		for i := range x {
 			x[i] += proj[i]
 		}
@@ -239,11 +259,11 @@ func (m *BertEmbeddingModel) Embed(ctx context.Context, text string) ([]float32,
 			layerNormInPlace(x[pos*h:(pos+1)*h], l.attnLNWeight, l.attnLNBias, m.cfg.LayerNormEps)
 		}
 
-		inter := linearBatch(x, seqLen, h, m.cfg.IntermediateSize, l.interW, l.interB)
+		linearBatchInto(x, seqLen, h, interDim, l.interW, l.interB, inter, parallelLinear)
 		for i, val := range inter {
 			inter[i] = gelu(val)
 		}
-		ffnOut := linearBatch(inter, seqLen, m.cfg.IntermediateSize, h, l.outW, l.outB)
+		linearBatchInto(inter, seqLen, interDim, h, l.outW, l.outB, ffnOut, parallelLinear)
 		for i := range x {
 			x[i] += ffnOut[i]
 		}
@@ -274,16 +294,11 @@ func (m *BertEmbeddingModel) Embed(ctx context.Context, text string) ([]float32,
 	return pooled, nil
 }
 
-func linearBatch(x []float32, seqLen, inDim, outDim int, weight, bias []float32) []float32 {
-	out := make([]float32, seqLen*outDim)
+func linearBatchInto(x []float32, seqLen, inDim, outDim int, weight, bias, out []float32, parallel bool) {
 	workers := runtime.GOMAXPROCS(0)
-	if workers < 1 {
-		workers = 1
-	}
-	// Parallelize across sequence positions when seqLen > 1, or across output rows for short queries (seqLen == 1).
-	if seqLen*inDim*outDim < 65536 || workers == 1 {
+	if !parallel || seqLen*inDim*outDim < 65536 || workers <= 1 {
 		linearRows(x, 0, seqLen, inDim, outDim, weight, bias, out)
-		return out
+		return
 	}
 	if seqLen >= workers {
 		var wg sync.WaitGroup
@@ -304,7 +319,7 @@ func linearBatch(x []float32, seqLen, inDim, outDim int, weight, bias []float32)
 			}(start, end)
 		}
 		wg.Wait()
-		return out
+		return
 	}
 	var wg sync.WaitGroup
 	chunk := (outDim + workers - 1) / workers
@@ -324,7 +339,6 @@ func linearBatch(x []float32, seqLen, inDim, outDim int, weight, bias []float32)
 		}(oStart, oEnd)
 	}
 	wg.Wait()
-	return out
 }
 
 func linearRows(x []float32, sStart, sEnd, inDim, outDim int, weight, bias, out []float32) {

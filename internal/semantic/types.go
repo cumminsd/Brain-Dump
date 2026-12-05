@@ -27,6 +27,7 @@ type LexicalHit struct {
 // SemanticHit represents a vector cosine-similarity match.
 type SemanticHit struct {
 	Path    string
+	Title   string
 	Snippet string
 	Score   float32
 }

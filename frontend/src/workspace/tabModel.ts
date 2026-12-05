@@ -137,7 +137,7 @@ export function formatTabTitle(uriOrTitle: string, timeFormat?: TimeFormat): str
 }
 
 function normalizeRelPath(raw: string): string {
-  const normalized = raw.trim().replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+  const normalized = raw.trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+|\/+$/g, "");
   if (!normalized) {
     return "";
   }

@@ -27,13 +27,17 @@ export function formatTimePart(
   return `${hour12}:${min} ${period}`;
 }
 
+export function normalizeDisplayPath(raw: string): string {
+  return raw.trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
+}
+
 export function formatEventDisplayName(
   raw: string,
   timeFormat: TimeFormat = getConfiguredTimeFormat(),
 ): string {
-  const trimmed = raw.trim();
+  const trimmed = normalizeDisplayPath(raw);
   const fileMatch = trimmed.match(
-    /^(?:events\/)?(\d{4}-\d{2}-\d{2})T(\d{2})[-:](\d{2})(?:[-:]\d{2})?(?:\.md)?$/i,
+    /^(?:events\/)?(\d{4}-\d{2}-\d{2})T(\d{2})[-:](\d{2})(?:[-:]\d{2})?(?:-[^/]+)?(?:Z)?(?:\.md)?$/i,
   );
   if (fileMatch) {
     return `${fileMatch[1]} ${formatTimePart(`${fileMatch[2]}:${fileMatch[3]}`, timeFormat)}`;
@@ -43,6 +47,48 @@ export function formatEventDisplayName(
     return `${displayMatch[1]} ${formatTimePart(displayMatch[2], timeFormat)}${displayMatch[3]}`;
   }
   return raw;
+}
+
+export function formatFileDisplayName(
+  pathOrUri: string,
+  options?: {
+    title?: string;
+    includeSubject?: boolean;
+    timeFormat?: TimeFormat;
+  },
+): string {
+  const timeFormat = options?.timeFormat ?? getConfiguredTimeFormat();
+  const clean = normalizeDisplayPath(pathOrUri);
+  if (clean.startsWith("daily://")) {
+    return clean.slice("daily://".length);
+  }
+  if (clean === "todos://board") {
+    return "Todos";
+  }
+  const base = clean.split("/").pop() ?? clean;
+  const dot = base.lastIndexOf(".");
+  const stem = dot > 0 ? base.slice(0, dot) : base;
+
+  const isEventPath =
+    clean.startsWith("events/") ||
+    /^\d{4}-\d{2}-\d{2}T\d{2}[-:]\d{2}(?:[-:]\d{2})?(?:-[^/]+)?(?:Z)?$/i.test(stem);
+
+  if (isEventPath) {
+    const formatted = formatEventDisplayName(stem, timeFormat);
+    const subject = options?.title?.trim();
+    if (
+      options?.includeSubject &&
+      subject &&
+      subject !== formatted &&
+      subject !== stem &&
+      !/^\d{4}-\d{2}-\d{2}[T ]\d{2}[-:]\d{2}/.test(subject)
+    ) {
+      return `${formatted} — ${subject}`;
+    }
+    return formatted;
+  }
+
+  return options?.title?.trim() || formatEventDisplayName(stem, timeFormat);
 }
 
 export function parseTimestampMs(iso: string): number {

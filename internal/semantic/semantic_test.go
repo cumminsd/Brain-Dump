@@ -104,6 +104,16 @@ func TestCosineSimilarity_VectorRoundTrip_And_RRF(t *testing.T) {
 	if len(fused) != 3 || fused[0].Path != "b.md" || fused[0].MatchType != "hybrid" {
 		t.Fatalf("expected b.md ranked #1 as hybrid, got %+v", fused)
 	}
+
+	// Exact lexical match must outrank semantic-only matches regardless of path sort order.
+	ranked := semantic.ReciprocalRankFusion(
+		[]semantic.LexicalHit{{Path: "zzz-exact.md", Title: "Exact", Snippet: "peer reviews"}},
+		[]semantic.SemanticHit{{Path: "aaa-weak.md", Snippet: "general notes", Score: 0.30}},
+		5,
+	)
+	if len(ranked) != 2 || ranked[0].Path != "zzz-exact.md" {
+		t.Fatalf("expected zzz-exact.md lexical hit to outrank semantic-only aaa-weak.md, got %+v", ranked)
+	}
 }
 
 func TestLoadSafetensorsBertModel_PureGoEmbed(t *testing.T) {

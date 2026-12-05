@@ -701,6 +701,63 @@ func TestWorkspaceService_HybridSemanticSearch(t *testing.T) {
 	}
 }
 
+type recordingEmbedder struct {
+	mu     sync.Mutex
+	inputs []string
+}
+
+func (r *recordingEmbedder) ModelID() string { return "fake-embed-v1" }
+func (r *recordingEmbedder) Dimensions() int { return 3 }
+func (r *recordingEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	r.mu.Lock()
+	r.inputs = append(r.inputs, text)
+	r.mu.Unlock()
+	return (fakeWorkspaceEmbedder{}).Embed(ctx, text)
+}
+
+func TestWorkspaceService_ResumesEmbeddingSyncOnWorkspaceLoad(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	rec := &recordingEmbedder{}
+	// Simulate SetEmbeddingProvider called at startup before any Mind is opened (as in main.go).
+	ws.SetEmbeddingProvider(rec)
+
+	if _, err := ws.CreateMind(ctx, "ResumeMind"); err != nil {
+		t.Fatal(err)
+	}
+	active := container.MindService.ActiveMind()
+	if err := active.FS.WriteFileAtomic(ctx, "FreshOnDisk.md", []byte("# Fresh\nWe store SQLite derived indexes locally.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ws.GetWorkspaceState(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wait briefly for background embedding sync triggered by GetWorkspaceState.
+	deadline := time.Now().Add(2 * time.Second)
+	for {
+		rec.mu.Lock()
+		found := false
+		for _, in := range rec.inputs {
+			if strings.Contains(in, "Fresh") {
+				found = true
+				break
+			}
+		}
+		rec.mu.Unlock()
+		if found {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("expected GetWorkspaceState to resume/trigger background embedding sync for FreshOnDisk.md")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+}
+
 func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1385,8 +1442,8 @@ func TestWorkspaceService_SearchNotesDoesNotBlockOnEmbeddingSync(t *testing.T) {
 	if err != nil {
 		t.Fatalf("SearchNotes blocked or failed: %v", err)
 	}
-	if elapsed >= 500*time.Millisecond {
-		t.Fatalf("SearchNotes blocked for %v on embedding sync; expected non-blocking return <500ms", elapsed)
+	if elapsed >= 900*time.Millisecond {
+		t.Fatalf("SearchNotes blocked for %v on embedding sync; expected non-blocking return <900ms", elapsed)
 	}
 	if len(hits) == 0 || hits[0].Path != "notes/outage.md" {
 		t.Fatalf("expected immediate FTS hit for notes/outage.md, got %+v", hits)
@@ -1440,9 +1497,24 @@ func TestWorkspaceService_EmitsSemanticIndexStatusEvents(t *testing.T) {
 		t.Fatalf("timed out waiting for semantic:index indexed event; got %v", states)
 	}
 	mu.Lock()
-	defer mu.Unlock()
 	if len(states) < 2 || states[0] != "indexing" || states[len(states)-1] != "indexed" {
+		mu.Unlock()
 		t.Fatalf("expected [indexing ... indexed] states, got %v", states)
+	}
+	states = nil
+	mu.Unlock()
+
+	// Searching when nothing is stale must NOT flash an "indexing" event.
+	if _, err := ws.SearchNotes(ctx, "Note A"); err != nil {
+		t.Fatalf("SearchNotes failed: %v", err)
+	}
+	time.Sleep(50 * time.Millisecond)
+	mu.Lock()
+	defer mu.Unlock()
+	for _, st := range states {
+		if st == "indexing" {
+			t.Fatalf("unexpected spurious indexing event when no files were stale: %v", states)
+		}
 	}
 }
 

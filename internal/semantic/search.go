@@ -49,7 +49,11 @@ func DecodeVector(b []byte) ([]float32, error) {
 
 // ReciprocalRankFusion merges lexical and semantic hits using RRF (k = 60).
 func ReciprocalRankFusion(lexical []LexicalHit, semantic []SemanticHit, limit int) []SearchResult {
-	const rrfK = 60.0
+	const (
+		rrfK           = 60.0
+		lexicalWeight  = 2.0
+		semanticWeight = 1.0
+	)
 	type entry struct {
 		result     SearchResult
 		hasLexical bool
@@ -64,7 +68,7 @@ func ReciprocalRankFusion(lexical []LexicalHit, semantic []SemanticHit, limit in
 			byPath[hit.Path] = e
 		}
 		e.hasLexical = true
-		e.result.Score += 1.0 / (rrfK + float64(rank+1))
+		e.result.Score += lexicalWeight / (rrfK + float64(rank+1))
 		if e.result.Snippet == "" {
 			e.result.Snippet = hit.Snippet
 		}
@@ -73,12 +77,15 @@ func ReciprocalRankFusion(lexical []LexicalHit, semantic []SemanticHit, limit in
 	for rank, hit := range semantic {
 		e, ok := byPath[hit.Path]
 		if !ok {
-			e = &entry{result: SearchResult{Path: hit.Path, Snippet: hit.Snippet}}
+			e = &entry{result: SearchResult{Path: hit.Path, Title: hit.Title, Snippet: hit.Snippet}}
 			byPath[hit.Path] = e
 		}
 		e.hasSem = true
-		e.result.Score += 1.0 / (rrfK + float64(rank+1))
+		e.result.Score += semanticWeight / (rrfK + float64(rank+1))
 		e.result.Similarity = float64(hit.Score)
+		if e.result.Title == "" {
+			e.result.Title = hit.Title
+		}
 		if e.result.Snippet == "" {
 			e.result.Snippet = hit.Snippet
 		}

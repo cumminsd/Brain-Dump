@@ -5,7 +5,6 @@ import "dockview/dist/styles/dockview.css";
 import {
   createInitialTabModelState,
   extractPaneForUndock,
-  formatTabTitle,
   isValidWorkspaceTabModelState,
   tabReducer,
   type DropZone,
@@ -29,7 +28,7 @@ import {
   type NoteBacklinkItem,
 } from "./BacklinksHistoryDrawer";
 import { RichStatusBar, type RichStatusBarProps } from "./RichStatusBar";
-import { formatEventDisplayName, fromDatetimeLocalValue, type TimeFormat } from "../features/dateHelpers";
+import { formatFileDisplayName, fromDatetimeLocalValue, type TimeFormat } from "../features/dateHelpers";
 
 export interface RefactorMovedPayload {
   oldPath: string;
@@ -581,9 +580,7 @@ export function WorkspaceLayout({
   const activeTab = activePane?.tabs.find((t) => t.isActive) ?? null;
   const activeUri = activeTab?.uri ?? null;
   const getDisplayTabTitle = (tab: WorkspaceTab): string =>
-    tab.uri.startsWith("events/")
-      ? formatTabTitle(tab.uri, timeFormat)
-      : formatEventDisplayName(tab.title, timeFormat);
+    formatFileDisplayName(tab.uri, { title: tab.title, timeFormat });
 
   const handleUndockPane = async (paneId: string) => {
     const pane = tabState.panes[paneId];
@@ -1149,6 +1146,8 @@ export function WorkspaceLayout({
             state={toolPanel}
             files={files}
             openTodoCount={statusBar.openTodoCount}
+            semanticIndexState={statusBar.semanticIndexState}
+            semanticIndexProgress={statusBar.semanticIndexProgress}
             isRecording={Boolean(statusBar.recordingTimer)}
             timeFormat={timeFormat}
             onChange={setToolPanel}

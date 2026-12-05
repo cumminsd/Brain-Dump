@@ -279,6 +279,7 @@ func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceStat
 	var files []ExplorerFile
 	if active != nil {
 		s.syncAssetPruner(active)
+		s.triggerBackgroundEmbeddingSync(active)
 		activeSummary = &mind.MindSummary{
 			MindID:  active.Manifest.MindID,
 			Name:    active.Manifest.Name,
@@ -596,14 +597,19 @@ func (s *WorkspaceService) SetEmbeddingProvider(provider semantic.EmbeddingProvi
 	}
 }
 
-func (s *WorkspaceService) emitSemanticIndexState(state, modelID string) {
+func (s *WorkspaceService) emitSemanticIndexState(state, modelID string, progress ...int) {
 	if s.bus == nil {
 		return
 	}
-	s.bus.Emit("semantic:index", map[string]any{
+	payload := map[string]any{
 		"state":   state,
 		"modelId": modelID,
-	})
+	}
+	if len(progress) >= 2 {
+		payload["completed"] = progress[0]
+		payload["total"] = progress[1]
+	}
+	s.bus.Emit("semantic:index", payload)
 }
 
 func (s *WorkspaceService) triggerBackgroundEmbeddingSync(active *mind.Mind) <-chan struct{} {
@@ -635,7 +641,6 @@ func (s *WorkspaceService) triggerBackgroundEmbeddingSync(active *mind.Mind) <-c
 	s.embeddingSyncMu.Unlock()
 
 	modelID := emb.ModelID()
-	s.emitSemanticIndexState("indexing", modelID)
 
 	go func() {
 		defer func() {
@@ -661,7 +666,12 @@ func (s *WorkspaceService) triggerBackgroundEmbeddingSync(active *mind.Mind) <-c
 		if err != nil {
 			return
 		}
-		if _, err := idx.SyncEmbeddings(syncCtx, emb); err != nil && !errors.Is(err, context.Canceled) {
+		if _, idxErr := idx.IndexAll(syncCtx); idxErr != nil && !errors.Is(idxErr, context.Canceled) {
+			s.logger.Warn("background index refresh failed", "error", idxErr)
+		}
+		if _, err := idx.SyncEmbeddingsWithProgress(syncCtx, emb, func(completed, total int) {
+			s.emitSemanticIndexState("indexing", modelID, completed, total)
+		}); err != nil && !errors.Is(err, context.Canceled) {
 			s.logger.Warn("background semantic embedding sync failed", "error", err)
 		}
 	}()
@@ -1359,7 +1369,9 @@ func (s *WorkspaceService) SearchNotes(ctx context.Context, query string) ([]Sea
 		return nil, nil
 	}
 	if idx, idxErr := s.ensureIndexer(ctx, active); idxErr == nil {
-		_, _ = idx.IndexAll(ctx)
+		if _, indexErr := idx.IndexAll(ctx); indexErr != nil {
+			s.logger.Warn("search index refresh failed", "error", indexErr)
+		}
 		ftsHits, ftsErr := idx.SearchFTS(ctx, query, 50)
 
 		s.indexerMu.Lock()
@@ -1376,7 +1388,7 @@ func (s *WorkspaceService) SearchNotes(ctx context.Context, query string) ([]Sea
 				}
 				timer.Stop()
 			}
-			semHits, semErr := idx.SearchSemantic(ctx, emb, query, 50)
+			semHits, semErr := idx.SearchSemantic(ctx, emb, query, 25)
 			if semErr != nil {
 				s.logger.Warn("semantic search failed", "error", semErr)
 			}
