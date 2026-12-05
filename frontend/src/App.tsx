@@ -507,6 +507,21 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   noteBuffersRef.current = noteBuffers;
   const todosRef = useRef(todos);
   todosRef.current = todos;
+  const todosBySourcePath = useMemo(() => {
+    const map = new Map<string, ReturnType<typeof mapBackendTodoToItem>[]>();
+    for (const t of todos) {
+      const mapped = mapBackendTodoToItem(t);
+      const list = map.get(t.sourcePath);
+      if (list) {
+        list.push(mapped);
+      } else {
+        map.set(t.sourcePath, [mapped]);
+      }
+    }
+    return map;
+  }, [todos]);
+  const todosBySourcePathRef = useRef(todosBySourcePath);
+  todosBySourcePathRef.current = todosBySourcePath;
   const openSeqRef = useRef(0);
 
   const ensureNoteLoadedRef = useRef<((relPath: string) => void) | null>(null);
@@ -979,16 +994,14 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       const body = withoutFrontmatter.replace(/^#\s+.+(?:\r?\n)?/, "").trim();
       const tsMatch = /events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/.exec(eventPath);
       const createdAt = tsMatch ? `${tsMatch[1]}T${tsMatch[2]}:${tsMatch[3]}:${tsMatch[4] ?? "00"}` : "";
-      const eventTodos = todosRef.current
-        .filter((t) => t.sourcePath === eventPath)
-        .map(mapBackendTodoToItem);
+      const eventTodos = todosBySourcePathRef.current.get(eventPath);
       const entry: DailyEventEntry = {
         id: eventPath,
         path: eventPath,
         title: titleMatch?.[1]?.trim() || eventPath,
         createdAt,
         body,
-        todos: eventTodos.length > 0 ? eventTodos : undefined,
+        todos: eventTodos && eventTodos.length > 0 ? eventTodos : undefined,
       };
       eventCardCacheRef.current[eventPath] = entry;
       return entry;

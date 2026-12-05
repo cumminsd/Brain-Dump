@@ -1,3 +1,4 @@
+import { memo, useState } from "react";
 import { ThemeIcon } from "../theme";
 import { formatDisplayTimestamp, formatShortTime } from "./dateHelpers";
 import type { DailyEventEntry, LinkedEventEntry } from "./types";
@@ -11,11 +12,29 @@ export interface EventCardProps {
   onOpenEvent: (eventPath: string) => void;
 }
 
+const PREVIEW_BODY_MAX_CHARS = 4000;
+const PREVIEW_BODY_MAX_LINES = 60;
+
+function truncatePreviewBody(body: string): string {
+  let end = Math.min(body.length, PREVIEW_BODY_MAX_CHARS);
+  let lines = 0;
+  for (let i = 0; i < end; i++) {
+    if (body.charCodeAt(i) === 10) {
+      lines++;
+      if (lines >= PREVIEW_BODY_MAX_LINES) {
+        end = i;
+        break;
+      }
+    }
+  }
+  return end < body.length ? body.slice(0, end) : body;
+}
+
 /**
  * Shared event card used by both DailyNoteView and NoteEventsFooter so
  * event rendering stays identical across both views.
  */
-export function EventCard({
+export const EventCard = memo(function EventCard({
   event,
   showDate = false,
   testId = "daily-event-card",
@@ -23,6 +42,13 @@ export function EventCard({
   onToggleTodo,
   onOpenEvent,
 }: EventCardProps) {
+  const [bodyScrollable, setBodyScrollable] = useState(false);
+  const displayedBody = event.body
+    ? bodyScrollable
+      ? event.body
+      : truncatePreviewBody(event.body)
+    : "";
+
   return (
     <article className="bd-daily-card" data-testid={testId}>
       <div className="bd-daily-card-header">
@@ -59,16 +85,35 @@ export function EventCard({
 
       <div
         className="bd-event-card-body"
+        tabIndex={-1}
+        onClick={(e) => {
+          if (e.target !== e.currentTarget && (e.target as HTMLElement).closest("input, button, a, label")) {
+            return;
+          }
+          if (bodyScrollable) {
+            e.currentTarget.scrollTop = 0;
+            setBodyScrollable(false);
+          } else {
+            setBodyScrollable(true);
+          }
+        }}
+        onBlur={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            e.currentTarget.scrollTop = 0;
+            setBodyScrollable(false);
+          }
+        }}
         style={{
           lineHeight: 1.5,
           maxHeight: "calc(var(--bd-event-card-max-lines, 20) * 1.5em)",
-          overflowY: "auto",
+          overflowY: bodyScrollable ? "auto" : "hidden",
+          outline: "none",
           display: "flex",
           flexDirection: "column",
           gap: "8px",
         }}
       >
-        {event.body ? <p style={{ whiteSpace: "pre-wrap", margin: 0 }}>{event.body}</p> : null}
+        {displayedBody ? <p style={{ whiteSpace: "pre-wrap", margin: 0 }}>{displayedBody}</p> : null}
 
         {event.links && event.links.length > 0 ? (
           <div className="bd-feature-controls">
@@ -110,4 +155,4 @@ export function EventCard({
       </div>
     </article>
   );
-}
+});

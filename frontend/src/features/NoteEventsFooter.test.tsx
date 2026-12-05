@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NoteEventsFooter } from "./NoteEventsFooter";
 import type { LinkedEventEntry } from "./types";
 
@@ -61,7 +61,21 @@ describe("NoteEventsFooter", () => {
 
     const bodyContainer = items[0].querySelector(".bd-event-card-body") as HTMLElement;
     expect(bodyContainer.style.maxHeight).toContain("--bd-event-card-max-lines");
+    expect(bodyContainer.style.overflowY).toBe("hidden");
+
+    fireEvent.click(bodyContainer);
     expect(bodyContainer.style.overflowY).toBe("auto");
+
+    bodyContainer.scrollTop = 120;
+    fireEvent.click(bodyContainer);
+    expect(bodyContainer.style.overflowY).toBe("hidden");
+    expect(bodyContainer.scrollTop).toBe(0);
+
+    fireEvent.click(bodyContainer);
+    expect(bodyContainer.style.overflowY).toBe("auto");
+
+    fireEvent.blur(bodyContainer);
+    expect(bodyContainer.style.overflowY).toBe("hidden");
   });
 
   it("opens clicked event link and toggles inline todo if handler provided", () => {
@@ -107,5 +121,121 @@ describe("NoteEventsFooter", () => {
       expect(screen.getAllByTestId("note-footer-event")).toHaveLength(35);
     });
     expect(screen.queryByText(/Loading events\.\.\./i)).toBeNull();
+  });
+
+  it("pauses chunked event rendering while scrolling is active and resumes after scroll settles", async () => {
+    vi.useFakeTimers();
+    try {
+      const manyEvents: LinkedEventEntry[] = Array.from({ length: 30 }, (_, i) => ({
+        id: `evt-${i}`,
+        path: `events/2026-11-${String((i % 28) + 1).padStart(2, "0")}T10-00-00.md`,
+        title: `Event ${i + 1}`,
+        createdAt: `2026-11-${String((i % 28) + 1).padStart(2, "0")}T10:00:00`,
+        body: `Body ${i + 1}`,
+      }));
+
+      render(<NoteEventsFooter events={manyEvents} onOpenEvent={vi.fn()} />);
+      const initialCount = screen.getAllByTestId("note-footer-event").length;
+      expect(initialCount).toBeLessThan(30);
+
+      // Simulate active scrolling: chunked rendering should pause while scroll events arrive.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(55);
+      });
+      const countBeforeScrollPause = screen.getAllByTestId("note-footer-event").length;
+      expect(countBeforeScrollPause).toBe(18);
+
+      await act(async () => {
+        document.dispatchEvent(new Event("scroll", { bubbles: false }));
+        await vi.advanceTimersByTimeAsync(200);
+      });
+      expect(screen.getAllByTestId("note-footer-event").length).toBe(countBeforeScrollPause);
+
+      // Once scrolling settles, chunked rendering resumes and completes.
+      for (let i = 0; i < 6; i++) {
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(200);
+        });
+      }
+      expect(screen.getAllByTestId("note-footer-event")).toHaveLength(30);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("virtualizes event cards with height-preserving placeholders when IntersectionObserver is available", () => {
+    const callbacks = new Map<Element, IntersectionObserverCallback>();
+    const observeMock = vi.fn();
+    const disconnectMock = vi.fn();
+
+    class MockIntersectionObserver {
+      private cb: IntersectionObserverCallback;
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb;
+      }
+      observe(el: Element) {
+        callbacks.set(el, this.cb);
+        observeMock(el);
+      }
+      unobserve(el: Element) {
+        callbacks.delete(el);
+      }
+      disconnect() {
+        disconnectMock();
+      }
+    }
+
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+    try {
+      const manyEvents: LinkedEventEntry[] = Array.from({ length: 30 }, (_, i) => ({
+        id: `evt-${i}`,
+        path: `events/2026-11-${String((i % 28) + 1).padStart(2, "0")}T10-00-00.md`,
+        title: `Event ${i + 1}`,
+        createdAt: `2026-11-${String((i % 28) + 1).padStart(2, "0")}T10:00:00`,
+        body: `Body ${i + 1}`,
+      }));
+
+      render(<NoteEventsFooter events={manyEvents} onOpenEvent={vi.fn()} />);
+
+      // Initially only the first batch is mounted; remaining slots are lightweight placeholders.
+      expect(screen.getAllByTestId("note-footer-event").length).toBeLessThan(30);
+      const placeholders = screen.getAllByTestId("note-footer-event-placeholder");
+      expect(placeholders.length).toBeGreaterThan(0);
+
+      // Simulate scrolling a placeholder into the viewport.
+      const targetSlot = placeholders[0].parentElement!;
+      const cb = callbacks.get(targetSlot);
+      expect(cb).toBeDefined();
+      act(() => {
+        cb!(
+          [{ target: targetSlot, isIntersecting: true } as unknown as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+      expect(screen.getAllByTestId("note-footer-event").length).toBeGreaterThan(12);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("truncates huge event bodies in collapsed preview mode and renders full body when clicked", () => {
+    const hugeBody = Array.from({ length: 200 }, (_, i) => `Line ${i + 1}: ${"x".repeat(60)}`).join("\n");
+    const events: LinkedEventEntry[] = [
+      {
+        id: "evt-huge",
+        path: "events/2026-11-28T10-45-00.md",
+        title: "Huge Event",
+        createdAt: "2026-11-28T10:45:00",
+        body: hugeBody,
+      },
+    ];
+
+    render(<NoteEventsFooter events={events} onOpenEvent={vi.fn()} />);
+    const bodyContainer = document.querySelector(".bd-event-card-body") as HTMLElement;
+    const p = bodyContainer.querySelector("p")!;
+    expect(p.textContent!.length).toBeLessThan(5000);
+
+    fireEvent.click(bodyContainer);
+    expect(bodyContainer.querySelector("p")!.textContent).toBe(hugeBody);
   });
 });

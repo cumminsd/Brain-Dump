@@ -415,6 +415,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     const scroller = container.querySelector(".cm-scroller") as HTMLElement;
 
     expect(banner.contains(sourceBtn)).toBe(true);
+    expect(banner.style.paddingRight).toBe("29px");
     expect(dropTarget.contains(banner)).toBe(false);
     expect(banner.nextElementSibling).toBe(dropTarget);
     expect(dropTarget.contains(scroller)).toBe(true);
@@ -573,5 +574,19 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     const secondFooterEl = await screen.findByLabelText("Linked Events Footer");
     expect(secondFooterEl).toBe(firstFooterEl);
     expect(loadEventCard).toHaveBeenCalledTimes(1);
+  });
+
+  it("uses system UI font in live preview and monospace only in source mode", () => {
+    const { container, rerender } = render(
+      <MarkdownLiveEditor value="# Hello\n\nBody text." isEvent={false} sourceMode={false} />,
+    );
+    const content = container.querySelector(".cm-content") as HTMLElement | null;
+    expect(content).not.toBeNull();
+    expect(getComputedStyle(content!).fontFamily).toContain("sans-serif");
+
+    rerender(
+      <MarkdownLiveEditor value="# Hello\n\nBody text." isEvent={false} sourceMode={true} />,
+    );
+    expect(getComputedStyle(content!).fontFamily).toContain("monospace");
   });
 });

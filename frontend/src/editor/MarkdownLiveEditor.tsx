@@ -5,7 +5,7 @@ import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
 import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, WidgetType, dropCursor, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { forwardRef, useEffect, useImperativeHandle, useRef, useState } from "react";
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { ThemeIcon } from "../theme";
 import { getDefaultHighlighter } from "../blocks/highlighter";
@@ -84,7 +84,18 @@ export interface MarkdownLiveEditorProps {
   }>;
 }
 
-function buildEditorTheme(isDark: boolean) {
+const SYSTEM_UI_FONT_FAMILY = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
+const MONOSPACE_FONT_FAMILY = "ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace";
+
+function getEditorTheme(isLight: boolean, isSource: boolean) {
+  if (isLight) {
+    return isSource ? editorLightSourceTheme : editorLightTheme;
+  }
+  return isSource ? editorDarkSourceTheme : editorDarkTheme;
+}
+
+function buildEditorTheme(isDark: boolean, isSource = false) {
+  const fontFamily = isSource ? MONOSPACE_FONT_FAMILY : SYSTEM_UI_FONT_FAMILY;
   return EditorView.theme(
     {
       "&": {
@@ -99,10 +110,14 @@ function buildEditorTheme(isDark: boolean) {
       ".cm-scroller": {
         flex: "1",
         overflowY: "auto",
+        overflowAnchor: "none",
+        overscrollBehavior: "contain",
+        fontFamily,
       },
       ".cm-content": {
         caretColor: "var(--bd-link-color, #61afef)",
-        fontSize: "var(--bd-font-size-document, 15px)",
+        fontFamily,
+        fontSize: isSource ? "var(--bd-font-size-code, 13px)" : "var(--bd-font-size-document, 15px)",
         minHeight: "100%",
         paddingRight: "16px",
       },
@@ -152,17 +167,13 @@ function buildSourceModeExtensions(isLight: boolean) {
     { tag: tags.quote, color: isLight ? "#57606a" : "#7f848e", fontStyle: "italic" },
     { tag: [tags.processingInstruction, tags.meta, tags.punctuation], color: isLight ? "#6e7781" : "#5c6370" },
   ]);
-  const monoTheme = EditorView.theme({
-    ".cm-content": {
-      fontFamily: "var(--bd-font-mono, ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace)",
-      fontSize: "var(--bd-font-size-code, 13px)",
-    },
-  });
-  return [markdown({ base: markdownLanguage }), syntaxHighlighting(highlightStyle), monoTheme];
+  return [markdown({ base: markdownLanguage }), syntaxHighlighting(highlightStyle)];
 }
 
-const editorDarkTheme = buildEditorTheme(true);
-const editorLightTheme = buildEditorTheme(false);
+const editorDarkTheme = buildEditorTheme(true, false);
+const editorLightTheme = buildEditorTheme(false, false);
+const editorDarkSourceTheme = buildEditorTheme(true, true);
+const editorLightSourceTheme = buildEditorTheme(false, true);
 
 const externalValue = Annotation.define<boolean>();
 
@@ -288,6 +299,19 @@ function NoteEventsFooterHost({
   const [events, setEvents] = useState<LinkedEventEntry[]>(initialEvents);
   const [loadingEvents, setLoadingEvents] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
+  const getCallbacksRef = useRef(getCallbacks);
+  getCallbacksRef.current = getCallbacks;
+  const mergedCacheRef = useRef(
+    new Map<string, { base: LinkedEventEntry; cached: DailyEventEntry; merged: LinkedEventEntry }>(),
+  );
+
+  const handleOpenEvent = useCallback((eventPath: string) => {
+    getCallbacksRef.current().onOpenEvent(eventPath);
+  }, []);
+
+  const handleToggleTodo = useCallback((todoId: string, completed: boolean) => {
+    return getCallbacksRef.current().onToggleTodo?.(todoId, completed);
+  }, []);
 
   useEffect(() => {
     getCallbacks().onLoadingChange?.(loadingEvents);
@@ -311,7 +335,14 @@ function NoteEventsFooterHost({
       const mergeCached = () =>
         initialEvents.map((ev) => {
           const cached = callbacks.getCachedCard?.(ev.path);
-          return cached ? { ...ev, ...cached, id: ev.id, path: ev.path } : ev;
+          if (!cached) return ev;
+          const prev = mergedCacheRef.current.get(ev.path);
+          if (prev && prev.base === ev && prev.cached === cached) {
+            return prev.merged;
+          }
+          const merged = { ...ev, ...cached, id: ev.id, path: ev.path };
+          mergedCacheRef.current.set(ev.path, { base: ev, cached, merged });
+          return merged;
         });
       setEvents(mergeCached());
       setLoadingEvents(Boolean(callbacks.isPrefetching?.()));
@@ -367,8 +398,8 @@ function NoteEventsFooterHost({
   return (
     <NoteEventsFooter
       events={events}
-      onOpenEvent={(eventPath) => getCallbacks().onOpenEvent(eventPath)}
-      onToggleTodo={(todoId, completed) => getCallbacks().onToggleTodo?.(todoId, completed)}
+      onOpenEvent={handleOpenEvent}
+      onToggleTodo={handleToggleTodo}
       isLoadingEvents={loadingEvents}
     />
   );
@@ -403,6 +434,8 @@ class NoteEventsFooterWidget extends WidgetType {
     }
     const dom = document.createElement("div");
     dom.className = "cm-note-events-footer-widget";
+    dom.contentEditable = "false";
+    dom.style.contain = "layout style";
     const root = createRoot(dom);
     const initialEvents = parseFooterLinkedEvents(this.rawFooter);
     root.render(<NoteEventsFooterHost initialEvents={initialEvents} getCallbacks={this.getCallbacks} />);
@@ -506,6 +539,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const initialScrollTopRef = useRef(props.initialScrollTop ?? 0);
     const restoringScrollRef = useRef((props.initialScrollTop ?? 0) > 0);
     const userScrolledRef = useRef(false);
+    const lastScrollAtRef = useRef(0);
     const onScrollChangeRef = useRef(props.onScrollChange);
     onScrollChangeRef.current = props.onScrollChange;
     const [eventsLoading, setEventsLoading] = useState(false);
@@ -582,7 +616,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             dropCursor(),
             EditorView.lineWrapping,
             themeCompartmentRef.current.of(
-              initial.themeMode === "light" ? editorLightTheme : editorDarkTheme,
+              getEditorTheme(initial.themeMode === "light", Boolean(initial.sourceMode)),
             ),
             lineNumbersCompartmentRef.current.of(initial.showLineNumbers ? lineNumbers() : []),
             frontmatterCompartmentRef.current.of(initial.sourceMode ? [] : hiddenFrontmatterField),
@@ -836,7 +870,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       const isSource = Boolean(isSourceMode);
       view.dispatch({
         effects: [
-          themeCompartmentRef.current.reconfigure(isLight ? editorLightTheme : editorDarkTheme),
+          themeCompartmentRef.current.reconfigure(getEditorTheme(isLight, isSource)),
           frontmatterCompartmentRef.current.reconfigure(isSource ? [] : hiddenFrontmatterField),
           sourceModeCompartmentRef.current.reconfigure(
             isSource ? buildSourceModeExtensions(isLight) : [],
@@ -918,6 +952,16 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       });
     }, [isSourceMode, props.isEvent, props.themeMode, props.timeFormat]);
 
+    const footerRawForPrefetch = (() => {
+      if (isSourceMode || props.isEvent || !props.loadEventCard) return "";
+      const markerIdx = props.value.lastIndexOf("<!-- braindump:events:start -->");
+      if (markerIdx >= 0) return props.value.slice(markerIdx);
+      const headingIdx = props.value.lastIndexOf("\n## Events");
+      if (headingIdx >= 0) return props.value.slice(headingIdx);
+      if (props.value.startsWith("## Events")) return props.value;
+      return "";
+    })();
+
     useEffect(() => {
       const notifyFooter = () => {
         for (const cb of footerRefreshListenersRef.current) {
@@ -933,7 +977,13 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         return;
       }
 
-      const doc = Text.of(props.value.split(/\r?\n/));
+      if (!footerRawForPrefetch) {
+        prefetchInFlightRef.current = false;
+        setEventsLoading(false);
+        return;
+      }
+
+      const doc = Text.of(footerRawForPrefetch.split(/\r?\n/));
       const span = findProtectedEventsFooterSpan(doc);
       if (!span) {
         prefetchInFlightRef.current = false;
@@ -951,15 +1001,49 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       }
 
       let cancelled = false;
+      let notifyTimer: number | undefined;
+      let batchYieldTimer: number | undefined;
+      const SCROLL_IDLE_MS = 350;
+      const notifyFooterWhenIdle = () => {
+        if (cancelled) return;
+        const elapsed = Date.now() - lastScrollAtRef.current;
+        if (elapsed < SCROLL_IDLE_MS) {
+          if (notifyTimer !== undefined) {
+            window.clearTimeout(notifyTimer);
+          }
+          notifyTimer = window.setTimeout(() => {
+            notifyTimer = undefined;
+            notifyFooterWhenIdle();
+          }, SCROLL_IDLE_MS - elapsed);
+          return;
+        }
+        notifyFooter();
+      };
+
+      const yieldBetweenBatches = () =>
+        new Promise<void>((resolve) => {
+          const elapsed = Date.now() - lastScrollAtRef.current;
+          const delay = elapsed < SCROLL_IDLE_MS ? SCROLL_IDLE_MS - elapsed : 30;
+          batchYieldTimer = window.setTimeout(() => {
+            batchYieldTimer = undefined;
+            resolve();
+          }, delay);
+        });
+
       prefetchInFlightRef.current = true;
       setEventsLoading(true);
       notifyFooter();
 
       const runPrefetch = async () => {
         const BATCH_SIZE = 6;
+        const NOTIFY_EVERY_BATCHES = 8;
         try {
-          for (let i = 0; i < missing.length; i += BATCH_SIZE) {
+          for (let i = 0, batchIdx = 0; i < missing.length; i += BATCH_SIZE, batchIdx++) {
             if (cancelled) return;
+            if (batchIdx > 0) {
+              await yieldBetweenBatches();
+              if (cancelled) return;
+            }
             const slice = missing.slice(i, i + BATCH_SIZE);
             const resolved = await Promise.all(
               slice.map(async (ev) => {
@@ -977,13 +1061,15 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 prefetchedCardsRef.current[item.path] = item.card;
               }
             }
-            notifyFooter();
+            if ((batchIdx + 1) % NOTIFY_EVERY_BATCHES === 0) {
+              notifyFooterWhenIdle();
+            }
           }
         } finally {
           if (!cancelled) {
             prefetchInFlightRef.current = false;
             setEventsLoading(false);
-            notifyFooter();
+            notifyFooterWhenIdle();
           }
         }
       };
@@ -991,8 +1077,14 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       void runPrefetch();
       return () => {
         cancelled = true;
+        if (notifyTimer !== undefined) {
+          window.clearTimeout(notifyTimer);
+        }
+        if (batchYieldTimer !== undefined) {
+          window.clearTimeout(batchYieldTimer);
+        }
       };
-    }, [props.value, props.loadEventCard, isSourceMode, props.isEvent]);
+    }, [footerRawForPrefetch, props.loadEventCard, isSourceMode, props.isEvent]);
 
     useEffect(() => {
       const scroller = viewRef.current?.scrollDOM;
@@ -1002,6 +1094,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       const markUserScrolled = () => {
         userScrolledRef.current = true;
         restoringScrollRef.current = false;
+        lastScrollAtRef.current = Date.now();
       };
 
       const onScroll = () => {
@@ -1012,6 +1105,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           }
           restoringScrollRef.current = false;
         }
+        lastScrollAtRef.current = Date.now();
         onScrollChangeRef.current?.(currentTop);
       };
 
@@ -1103,7 +1197,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             justifyContent: "flex-end",
             alignItems: "center",
             gap: "6px",
-            padding: "0 36px 0 6px",
+            padding: "0 29px 0 6px",
             lineHeight: 1,
             background: "var(--bd-bg-app, #181a1f)",
           }}

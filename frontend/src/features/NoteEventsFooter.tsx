@@ -1,8 +1,77 @@
-import { useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { parseTimestampMs } from "./dateHelpers";
 import { EventCard } from "./EventCard";
 import { useOptimisticTodoToggle } from "./useOptimisticTodoToggle";
-import type { NoteEventsFooterProps } from "./types";
+import type { LinkedEventEntry, NoteEventsFooterProps } from "./types";
+
+const DEFAULT_CARD_HEIGHT_PX = 140;
+
+interface VirtualizedEventSlotProps {
+  event: LinkedEventEntry;
+  initiallyVisible: boolean;
+  observeSlot: (el: Element, onChange: (visible: boolean) => void) => () => void;
+  heightCache: Map<string, number>;
+  isCompleted: (todoId: string, initialCompleted: boolean) => boolean;
+  onToggleTodo: (todoId: string, completed: boolean) => void | Promise<void>;
+  onOpenEvent: (eventPath: string) => void;
+}
+
+const VirtualizedEventSlot = memo(function VirtualizedEventSlot({
+  event,
+  initiallyVisible,
+  observeSlot,
+  heightCache,
+  isCompleted,
+  onToggleTodo,
+  onOpenEvent,
+}: VirtualizedEventSlotProps) {
+  const slotRef = useRef<HTMLDivElement>(null);
+  const [visible, setVisible] = useState(initiallyVisible);
+
+  useEffect(() => {
+    const el = slotRef.current;
+    if (!el) return;
+    return observeSlot(el, (nextVisible) => {
+      setVisible(nextVisible);
+    });
+  }, [observeSlot]);
+
+  useEffect(() => {
+    if (!visible) return;
+    const raf = window.requestAnimationFrame(() => {
+      if (slotRef.current) {
+        const measured = slotRef.current.offsetHeight;
+        if (measured > 0) {
+          heightCache.set(event.id, measured);
+        }
+      }
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [visible, event, heightCache]);
+
+  const placeholderHeight = heightCache.get(event.id) ?? DEFAULT_CARD_HEIGHT_PX;
+
+  return (
+    <div ref={slotRef}>
+      {visible ? (
+        <EventCard
+          event={event}
+          showDate={true}
+          testId="note-footer-event"
+          isCompleted={isCompleted}
+          onToggleTodo={onToggleTodo}
+          onOpenEvent={onOpenEvent}
+        />
+      ) : (
+        <div
+          data-testid="note-footer-event-placeholder"
+          aria-hidden="true"
+          style={{ height: `${placeholderHeight}px` }}
+        />
+      )}
+    </div>
+  );
+});
 
 export function NoteEventsFooter({
   events,
@@ -14,31 +83,118 @@ export function NoteEventsFooter({
   const { isCompleted, toggleError, handleToggle } = useOptimisticTodoToggle(onToggleTodo);
 
   // Hybrid Note ## Events footer must strictly sort newest at top.
+  // Precompute timestamps once per event so sorting large lists avoids O(N log N) regex/Date.parse calls.
   const sortedEvents = useMemo(() => {
-    return [...events].sort(
-      (a, b) => parseTimestampMs(b.createdAt) - parseTimestampMs(a.createdAt),
-    );
+    return events
+      .map((event) => ({ event, ts: parseTimestampMs(event.createdAt) }))
+      .sort((a, b) => b.ts - a.ts)
+      .map((item) => item.event);
   }, [events]);
 
+  const supportsIntersectionObserver = typeof IntersectionObserver !== "undefined";
   const INITIAL_RENDER_COUNT = 12;
-  const RENDER_CHUNK_SIZE = 16;
+  const RENDER_CHUNK_SIZE = 6;
+  const CHUNK_DELAY_MS = 50;
+  const SCROLL_PAUSE_MS = 350;
   const [renderedCount, setRenderedCount] = useState(INITIAL_RENDER_COUNT);
+  const lastScrollAtRef = useRef(0);
+  const sectionRef = useRef<HTMLElement>(null);
+  const heightCacheRef = useRef<Map<string, number>>(new Map());
+  const slotCallbacksRef = useRef<Map<Element, (visible: boolean) => void>>(new Map());
+  const observerRef = useRef<IntersectionObserver | null>(null);
 
   useEffect(() => {
-    if (renderedCount >= sortedEvents.length) return;
-    const raf = window.requestAnimationFrame(() => {
-      setRenderedCount((prev) => Math.min(sortedEvents.length, prev + RENDER_CHUNK_SIZE));
-    });
-    return () => window.cancelAnimationFrame(raf);
-  }, [renderedCount, sortedEvents.length]);
+    if (!supportsIntersectionObserver) return;
+    const scrollRoot = sectionRef.current?.closest(".cm-scroller") ?? null;
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          slotCallbacksRef.current.get(entry.target)?.(entry.isIntersecting);
+        }
+      },
+      { root: scrollRoot, rootMargin: "1000px 0px" },
+    );
+    observerRef.current = observer;
+    const slotCallbacks = slotCallbacksRef.current;
+    for (const el of slotCallbacks.keys()) {
+      observer.observe(el);
+    }
+    return () => {
+      observer.disconnect();
+      observerRef.current = null;
+      slotCallbacks.clear();
+    };
+  }, [supportsIntersectionObserver]);
 
-  const showLoadingBadge = isLoadingEvents || renderedCount < sortedEvents.length;
+  const observeSlot = useCallback((el: Element, onChange: (visible: boolean) => void) => {
+    slotCallbacksRef.current.set(el, onChange);
+    observerRef.current?.observe(el);
+    return () => {
+      slotCallbacksRef.current.delete(el);
+      observerRef.current?.unobserve(el);
+    };
+  }, []);
+
+  useEffect(() => {
+    const onScrollActivity = () => {
+      lastScrollAtRef.current = Date.now();
+    };
+    document.addEventListener("scroll", onScrollActivity, { capture: true, passive: true });
+    document.addEventListener("wheel", onScrollActivity, { capture: true, passive: true });
+    return () => {
+      document.removeEventListener("scroll", onScrollActivity, { capture: true });
+      document.removeEventListener("wheel", onScrollActivity, { capture: true });
+    };
+  }, []);
+
+  useEffect(() => {
+    if (supportsIntersectionObserver) return;
+    if (renderedCount >= sortedEvents.length) return;
+    let timer: number | undefined;
+    let idleId: number | undefined;
+    const scheduleNext = () => {
+      const elapsed = Date.now() - lastScrollAtRef.current;
+      const delay = elapsed < SCROLL_PAUSE_MS ? SCROLL_PAUSE_MS - elapsed : CHUNK_DELAY_MS;
+      timer = window.setTimeout(() => {
+        const sinceScroll = Date.now() - lastScrollAtRef.current;
+        if (sinceScroll < SCROLL_PAUSE_MS) {
+          scheduleNext();
+          return;
+        }
+        const commitChunk = () => {
+          if (Date.now() - lastScrollAtRef.current < SCROLL_PAUSE_MS) {
+            scheduleNext();
+            return;
+          }
+          setRenderedCount((prev) => Math.min(sortedEvents.length, prev + RENDER_CHUNK_SIZE));
+        };
+        if (typeof window.requestIdleCallback === "function") {
+          idleId = window.requestIdleCallback(commitChunk, { timeout: 150 });
+        } else {
+          commitChunk();
+        }
+      }, delay);
+    };
+    scheduleNext();
+    return () => {
+      if (timer !== undefined) {
+        window.clearTimeout(timer);
+      }
+      if (idleId !== undefined && typeof window.cancelIdleCallback === "function") {
+        window.cancelIdleCallback(idleId);
+      }
+    };
+  }, [supportsIntersectionObserver, renderedCount, sortedEvents.length]);
+
+  const showLoadingBadge =
+    isLoadingEvents || (!supportsIntersectionObserver && renderedCount < sortedEvents.length);
 
   return (
     <section
+      ref={sectionRef}
       className="bd-note-events-footer"
       aria-label="Linked Events Footer"
-      style={{ marginTop: "32px" }}
+      style={{ marginTop: "32px", overflowAnchor: "none" }}
     >
       <div className="bd-daily-card-header">
         <h2
@@ -73,6 +229,19 @@ export function NoteEventsFooter({
 
       {sortedEvents.length === 0 ? (
         <p style={{ color: "var(--bd-text-faint, #7f848e)", fontSize: "12px" }}>No linked events yet.</p>
+      ) : supportsIntersectionObserver ? (
+        sortedEvents.map((event, idx) => (
+          <VirtualizedEventSlot
+            key={event.id}
+            event={event}
+            initiallyVisible={idx < INITIAL_RENDER_COUNT}
+            observeSlot={observeSlot}
+            heightCache={heightCacheRef.current}
+            isCompleted={isCompleted}
+            onToggleTodo={handleToggle}
+            onOpenEvent={onOpenEvent}
+          />
+        ))
       ) : (
         sortedEvents.slice(0, renderedCount).map((event) => (
           <EventCard
