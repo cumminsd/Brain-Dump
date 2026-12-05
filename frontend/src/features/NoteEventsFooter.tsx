@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { parseTimestampMs } from "./dateHelpers";
 import { EventCard } from "./EventCard";
 import { useOptimisticTodoToggle } from "./useOptimisticTodoToggle";
@@ -9,6 +9,7 @@ export function NoteEventsFooter({
   onOpenEvent,
   onToggleTodo,
   isLiveUpdating = true,
+  isLoadingEvents = false,
 }: NoteEventsFooterProps) {
   const { isCompleted, toggleError, handleToggle } = useOptimisticTodoToggle(onToggleTodo);
 
@@ -18,6 +19,20 @@ export function NoteEventsFooter({
       (a, b) => parseTimestampMs(b.createdAt) - parseTimestampMs(a.createdAt),
     );
   }, [events]);
+
+  const INITIAL_RENDER_COUNT = 12;
+  const RENDER_CHUNK_SIZE = 16;
+  const [renderedCount, setRenderedCount] = useState(INITIAL_RENDER_COUNT);
+
+  useEffect(() => {
+    if (renderedCount >= sortedEvents.length) return;
+    const raf = window.requestAnimationFrame(() => {
+      setRenderedCount((prev) => Math.min(sortedEvents.length, prev + RENDER_CHUNK_SIZE));
+    });
+    return () => window.cancelAnimationFrame(raf);
+  }, [renderedCount, sortedEvents.length]);
+
+  const showLoadingBadge = isLoadingEvents || renderedCount < sortedEvents.length;
 
   return (
     <section
@@ -37,7 +52,15 @@ export function NoteEventsFooter({
         >
           Events
         </h2>
-        {isLiveUpdating ? (
+        {showLoadingBadge ? (
+          <span
+            className="bd-live-badge"
+            role="status"
+            style={{ fontWeight: 700, color: "var(--bd-pill-text, #e5c07b)" }}
+          >
+            Loading events...
+          </span>
+        ) : isLiveUpdating ? (
           <span className="bd-live-badge">● Live Updating</span>
         ) : null}
       </div>
@@ -51,7 +74,7 @@ export function NoteEventsFooter({
       {sortedEvents.length === 0 ? (
         <p style={{ color: "#7f848e", fontSize: "12px" }}>No linked events yet.</p>
       ) : (
-        sortedEvents.map((event) => (
+        sortedEvents.slice(0, renderedCount).map((event) => (
           <EventCard
             key={event.id}
             event={event}

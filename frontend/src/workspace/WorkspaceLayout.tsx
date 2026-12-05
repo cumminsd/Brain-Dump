@@ -1,4 +1,4 @@
-import { useEffect, useReducer, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
 import { createDockview, themeAbyss, type DockviewApi } from "dockview";
 import "dockview/dist/styles/dockview.css";
@@ -170,6 +170,84 @@ function loadSavedWorkspaceTabState(
   return createInitialTabModelState(initialPanes);
 }
 
+/**
+ * Scrollable pane body that remembers and restores scrollTop per active tab,
+ * including when async content (such as linked event cards) expands scrollHeight.
+ */
+function PaneBody({
+  paneId,
+  activeTabId,
+  scrollPositionsRef,
+  children,
+}: {
+  paneId: string;
+  activeTabId: string | null;
+  scrollPositionsRef: MutableRefObject<Record<string, number>>;
+  children: ReactNode;
+}) {
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const restoringTabRef = useRef<string | null>(null);
+  const userScrolledRef = useRef(false);
+
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (!el || !activeTabId) return;
+    const savedTop = scrollPositionsRef.current[activeTabId] ?? 0;
+    userScrolledRef.current = false;
+    restoringTabRef.current = savedTop > 0 ? activeTabId : null;
+    el.scrollTop = savedTop;
+
+    if (savedTop <= 0 || typeof ResizeObserver === "undefined") {
+      return;
+    }
+
+    const contentEl = el.firstElementChild;
+    if (!contentEl) return;
+
+    const observer = new ResizeObserver(() => {
+      if (userScrolledRef.current || restoringTabRef.current !== activeTabId) {
+        observer.disconnect();
+        return;
+      }
+      el.scrollTop = savedTop;
+      if (el.scrollTop >= savedTop) {
+        restoringTabRef.current = null;
+        observer.disconnect();
+      }
+    });
+    observer.observe(contentEl);
+    return () => {
+      observer.disconnect();
+    };
+  }, [activeTabId, scrollPositionsRef]);
+
+  return (
+    <div
+      ref={scrollRef}
+      data-testid={`workspace-pane-body-${paneId}`}
+      onScroll={(ev) => {
+        if (!activeTabId) return;
+        const currentTop = ev.currentTarget.scrollTop;
+        if (restoringTabRef.current === activeTabId) {
+          const savedTop = scrollPositionsRef.current[activeTabId] ?? 0;
+          if (
+            currentTop < savedTop &&
+            ev.currentTarget.scrollHeight - ev.currentTarget.clientHeight < savedTop
+          ) {
+            return;
+          }
+          userScrolledRef.current = true;
+          restoringTabRef.current = null;
+        }
+        scrollPositionsRef.current[activeTabId] = currentTop;
+      }}
+      style={{ flex: 1, padding: "16px", overflowY: "auto", minHeight: 0 }}
+    >
+      {children}
+    </div>
+  );
+}
+
 export function WorkspaceLayout({
   windowId = "main",
   isDetachedWindow = false,
@@ -219,6 +297,7 @@ export function WorkspaceLayout({
   const [creatingNote, setCreatingNote] = useState(false);
   const [newNotePath, setNewNotePath] = useState("");
   const draggedTabRef = useRef<{ paneId: string; tabId: string } | null>(null);
+  const paneTabScrollTopRef = useRef<Record<string, number>>({});
   const [dropPreview, setDropPreview] = useState<{ paneId: string; zone: DropZone } | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<{
     paneId: string;
@@ -907,7 +986,7 @@ export function WorkspaceLayout({
             draggedTabRef.current = null;
             setDropPreview(null);
           }}
-          style={{ flex: 1, padding: "16px", overflowY: "auto", position: "relative", minHeight: 0 }}
+          style={{ flex: 1, display: "flex", flexDirection: "column", position: "relative", minHeight: 0 }}
         >
           {activeDrop && (
             <div
@@ -926,28 +1005,34 @@ export function WorkspaceLayout({
               }}
             />
           )}
-          {paneActiveTab ? (
-            renderTabContent ? (
-              renderTabContent(paneActiveTab, {
-                openUri: (uri, title) =>
-                  dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } }),
-              })
-            ) : (
-              <div data-testid={`active-editor-${paneActiveTab.uri}`}>
-                <h2 style={{ fontSize: "16px", color: "var(--bd-pill-text, #e5c07b)", marginBottom: "6px" }}>
-                  {paneActiveTab.title}
-                </h2>
-                <div style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
-                  URI: {paneActiveTab.uri} • Ln {paneActiveTab.cursor.line}, Col{" "}
-                  {paneActiveTab.cursor.column}
+          <PaneBody
+            paneId={paneId}
+            activeTabId={paneActiveTab?.tabId ?? null}
+            scrollPositionsRef={paneTabScrollTopRef}
+          >
+            {paneActiveTab ? (
+              renderTabContent ? (
+                renderTabContent(paneActiveTab, {
+                  openUri: (uri, title) =>
+                    dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } }),
+                })
+              ) : (
+                <div data-testid={`active-editor-${paneActiveTab.uri}`}>
+                  <h2 style={{ fontSize: "16px", color: "var(--bd-pill-text, #e5c07b)", marginBottom: "6px" }}>
+                    {paneActiveTab.title}
+                  </h2>
+                  <div style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                    URI: {paneActiveTab.uri} • Ln {paneActiveTab.cursor.line}, Col{" "}
+                    {paneActiveTab.cursor.column}
+                  </div>
                 </div>
+              )
+            ) : (
+              <div style={{ color: "#5c6370", fontSize: "13px" }}>
+                Select a Note, Event, or Daily Note to open a tab.
               </div>
-            )
-          ) : (
-            <div style={{ color: "#5c6370", fontSize: "13px" }}>
-              Select a Note, Event, or Daily Note to open a tab.
-            </div>
-          )}
+            )}
+          </PaneBody>
         </div>
       </section>
     );

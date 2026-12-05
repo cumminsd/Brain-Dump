@@ -647,4 +647,60 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       );
     });
   });
+
+  it("remembers and restores pane scroll position when switching between tabs", () => {
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/scroll-test"
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "notes/one.md",
+                title: "One",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "t2",
+                uri: "notes/two.md",
+                title: "Two",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    const paneBody = screen.getByTestId("workspace-pane-body-pane-1");
+    paneBody.scrollTop = 320;
+    fireEvent.scroll(paneBody);
+
+    fireEvent.click(screen.getByRole("button", { name: "Two" }));
+    expect(paneBody.scrollTop).toBe(0);
+
+    fireEvent.click(screen.getByRole("button", { name: "One" }));
+    expect(paneBody.scrollTop).toBe(320);
+  });
 });

@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { Text } from "@codemirror/state";
 import { createRef, Profiler, useState } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -412,9 +412,166 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     const banner = propsBtn.parentElement as HTMLElement;
     const dropTarget = container.querySelector('[data-file-drop-target="true"]') as HTMLElement;
 
+    const scroller = container.querySelector(".cm-scroller") as HTMLElement;
+
     expect(banner.contains(sourceBtn)).toBe(true);
     expect(dropTarget.contains(banner)).toBe(false);
     expect(banner.nextElementSibling).toBe(dropTarget);
-    expect(dropTarget.style.overflowY).toBe("auto");
+    expect(dropTarget.contains(scroller)).toBe(true);
+    expect(dropTarget.style.overflow).toBe("hidden");
+  });
+
+  it("renders Jump to Events icon for notes (omitted for events) and jumps cursor to ## Events", () => {
+    const ref = createRef<MarkdownLiveEditorHandle>();
+    const { rerender } = render(
+      <MarkdownLiveEditor
+        ref={ref}
+        value={"# Note\n\nBody line.\n\n## Events\n- [[events/2026-12-01T09-00.md|Sync]]\n"}
+        isEvent={false}
+        onOpenProperties={vi.fn()}
+      />,
+    );
+    const jumpBtn = screen.getByRole("button", { name: /Jump to Events/i });
+    fireEvent.click(jumpBtn);
+
+    const view = ref.current?.getView();
+    expect(view).not.toBeNull();
+    const headLine = view!.state.doc.lineAt(view!.state.selection.main.head);
+    expect(headLine.text).toBe("## Events");
+
+    rerender(
+      <MarkdownLiveEditor
+        ref={ref}
+        value={"# Event\n\nBody.\n"}
+        isEvent={true}
+        onOpenProperties={vi.fn()}
+      />,
+    );
+    expect(screen.queryByRole("button", { name: /Jump to Events/i })).toBeNull();
+  });
+
+  it("restores initialScrollTop on .cm-scroller on mount and reports scroll position via onScrollChange", () => {
+    const onScrollChange = vi.fn();
+    const { container } = render(
+      <MarkdownLiveEditor
+        value={"# Long Note\n\nLine 1\nLine 2\n"}
+        initialScrollTop={240}
+        onScrollChange={onScrollChange}
+      />,
+    );
+    const scroller = container.querySelector(".cm-scroller") as HTMLElement;
+    expect(scroller).not.toBeNull();
+    expect(scroller.scrollTop).toBe(240);
+
+    scroller.scrollTop = 480;
+    fireEvent.scroll(scroller);
+    expect(onScrollChange).toHaveBeenCalledWith(480);
+  });
+
+  it("does not clobber initialScrollTop on clamped scroll events before content finishes expanding", () => {
+    const onScrollChange = vi.fn();
+    const { container } = render(
+      <MarkdownLiveEditor
+        value={"# Long Note\n\nLine 1\nLine 2\n"}
+        initialScrollTop={500}
+        onScrollChange={onScrollChange}
+      />,
+    );
+    const scroller = container.querySelector(".cm-scroller") as HTMLElement;
+    Object.defineProperty(scroller, "scrollHeight", { value: 100, configurable: true });
+    Object.defineProperty(scroller, "clientHeight", { value: 100, configurable: true });
+    scroller.scrollTop = 0;
+    fireEvent.scroll(scroller);
+
+    expect(onScrollChange).not.toHaveBeenCalledWith(0);
+  });
+
+  it("shows a Loading events indicator in the top banner and NoteEventsFooter while loadEventCard is pending", async () => {
+    let resolveCard!: (entry: { id: string; path: string; title: string; createdAt: string; body: string } | null) => void;
+    const loadEventCard = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ id: string; path: string; title: string; createdAt: string; body: string } | null>((res) => {
+          resolveCard = res;
+        }),
+    );
+
+    render(
+      <MarkdownLiveEditor
+        value={"# Note\n\nBody.\n\n## Events\n- [[events/2026-12-01T09-00.md|Sync]]\n"}
+        isEvent={false}
+        loadEventCard={loadEventCard}
+      />,
+    );
+
+    const topIndicator = await screen.findByTestId("editor-loading-events-indicator");
+    expect(topIndicator).toHaveTextContent(/Loading events\.\.\./i);
+    expect(topIndicator.style.fontWeight).toBe("700");
+    expect(topIndicator.style.color).toContain("--bd-pill-text");
+    expect(screen.getAllByText(/Loading events\.\.\./i).length).toBeGreaterThanOrEqual(2);
+
+    resolveCard({
+      id: "ev-1",
+      path: "events/2026-12-01T09-00.md",
+      title: "Sync",
+      createdAt: "2026-12-01 09:00",
+      body: "Loaded event body",
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("editor-loading-events-indicator")).toBeNull();
+      expect(screen.queryByText(/Loading events\.\.\./i)).toBeNull();
+    });
+    expect(await screen.findByText(/Loaded event body/i)).toBeInTheDocument();
+  });
+
+  it("eagerly prefetches linked events on mount even when ## Events is far below the top", async () => {
+    const loadEventCard = vi.fn().mockResolvedValue({
+      id: "ev-far",
+      path: "events/2026-12-01T09-00.md",
+      title: "Far Event",
+      createdAt: "2026-12-01 09:00",
+      body: "Prefetched body",
+    });
+    const manyLines = Array.from({ length: 200 }, (_, i) => `Paragraph ${i + 1}`).join("\n\n");
+    render(
+      <MarkdownLiveEditor
+        value={`# Long Note\n\n${manyLines}\n\n## Events\n- [[events/2026-12-01T09-00.md|Far Event]]\n`}
+        isEvent={false}
+        loadEventCard={loadEventCard}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(loadEventCard).toHaveBeenCalledTimes(1);
+    });
+  });
+
+  it("reuses rendered NoteEventsFooter DOM without re-mounting when toggling sourceMode off and back on", async () => {
+    const loadEventCard = vi.fn().mockResolvedValue({
+      id: "ev-1",
+      path: "events/2026-12-01T09-00.md",
+      title: "Sync",
+      createdAt: "2026-12-01 09:00",
+      body: "Cached DOM body",
+    });
+    const md = "# Note\n\nBody.\n\n## Events\n- [[events/2026-12-01T09-00.md|Sync]]\n";
+    const { rerender } = render(
+      <MarkdownLiveEditor value={md} isEvent={false} sourceMode={false} loadEventCard={loadEventCard} />,
+    );
+
+    expect(await screen.findByText(/Cached DOM body/i)).toBeInTheDocument();
+    const firstFooterEl = screen.getByLabelText("Linked Events Footer");
+
+    rerender(
+      <MarkdownLiveEditor value={md} isEvent={false} sourceMode={true} loadEventCard={loadEventCard} />,
+    );
+    expect(screen.queryByLabelText("Linked Events Footer")).toBeNull();
+
+    rerender(
+      <MarkdownLiveEditor value={md} isEvent={false} sourceMode={false} loadEventCard={loadEventCard} />,
+    );
+    const secondFooterEl = await screen.findByLabelText("Linked Events Footer");
+    expect(secondFooterEl).toBe(firstFooterEl);
+    expect(loadEventCard).toHaveBeenCalledTimes(1);
   });
 });

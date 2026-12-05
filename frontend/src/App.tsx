@@ -480,6 +480,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const loadingNotesRef = useRef<Set<string>>(new Set());
   const movedAwayPathsRef = useRef<Set<string>>(new Set());
   const loadingDailyRef = useRef<Set<string>>(new Set());
+  const tabScrollTopRef = useRef<Record<string, number>>({});
+  const eventCardCacheRef = useRef<Record<string, DailyEventEntry>>({});
+  const noteBuffersRef = useRef(noteBuffers);
+  noteBuffersRef.current = noteBuffers;
+  const todosRef = useRef(todos);
+  todosRef.current = todos;
   const openSeqRef = useRef(0);
 
   const ensureNoteLoadedRef = useRef<((relPath: string) => void) | null>(null);
@@ -886,7 +892,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
           failedNotesRef.current.add(relPath);
           loadedNotesRef.current[relPath] = false;
           setLoadedNotes((prev) => ({ ...prev, [relPath]: false }));
-          setError(err instanceof Error ? err.message : `Failed to open ${relPath}`);
+          const msg = err instanceof Error ? err.message : String(err);
+          setError(msg ? `Failed to open ${relPath}: ${msg}` : `Failed to open ${relPath}`);
         })
         .finally(() => {
           loadingNotesRef.current.delete(relPath);
@@ -926,9 +933,13 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 
   const loadEventCard = useCallback(
     async (eventPath: string): Promise<DailyEventEntry | null> => {
-      const liveContent = noteBuffers[eventPath];
+      const liveContent = noteBuffersRef.current[eventPath];
       let content = typeof liveContent === "string" ? liveContent : undefined;
       if (content === undefined) {
+        const cached = eventCardCacheRef.current[eventPath];
+        if (cached) {
+          return cached;
+        }
         if (!workspaceGateway) {
           return null;
         }
@@ -947,10 +958,10 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       const body = withoutFrontmatter.replace(/^#\s+.+(?:\r?\n)?/, "").trim();
       const tsMatch = /events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/.exec(eventPath);
       const createdAt = tsMatch ? `${tsMatch[1]}T${tsMatch[2]}:${tsMatch[3]}:${tsMatch[4] ?? "00"}` : "";
-      const eventTodos = todos
+      const eventTodos = todosRef.current
         .filter((t) => t.sourcePath === eventPath)
         .map(mapBackendTodoToItem);
-      return {
+      const entry: DailyEventEntry = {
         id: eventPath,
         path: eventPath,
         title: titleMatch?.[1]?.trim() || eventPath,
@@ -958,8 +969,10 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         body,
         todos: eventTodos.length > 0 ? eventTodos : undefined,
       };
+      eventCardCacheRef.current[eventPath] = entry;
+      return entry;
     },
-    [noteBuffers, todos, workspaceGateway],
+    [workspaceGateway],
   );
 
   useEffect(() => {
@@ -994,6 +1007,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       pendingSavesRef.current = {};
       loadedNotesRef.current = {};
       failedNotesRef.current.clear();
+      tabScrollTopRef.current = {};
+      eventCardCacheRef.current = {};
       setLoadedNotes({});
       setNoteBuffers({});
       setDailyNotesByDate({});
@@ -1059,9 +1074,18 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         return;
       }
       const deletedActive = mindId === workspace?.activeMind?.mindId;
+      const deletedRoot = workspace?.minds.find((m) => m.mindId === mindId)?.rootDir;
       setCreatingMind(true);
       try {
         const nextState = await workspaceGateway.deleteMind(mindId);
+        if (deletedRoot) {
+          try {
+            globalThis.localStorage?.removeItem(`braindump.workspaceLayout.${windowId}.${deletedRoot}`);
+            globalThis.localStorage?.removeItem(`braindump.toolPanel.${windowId}.${deletedRoot}`);
+          } catch {
+            // ignore storage failures
+          }
+        }
         setConfirmDeleteMindId(null);
         setMindManagerOpen(false);
         if (deletedActive) {
@@ -1652,10 +1676,29 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           </div>
         );
       }
+      if (loadedNotes[tab.uri] !== true && noteBuffers[tab.uri] === undefined) {
+        return (
+          <div
+            data-testid="note-loading-indicator"
+            style={{
+              padding: "16px",
+              color: "var(--bd-text-muted, #abb2bf)",
+              fontSize: "13px",
+            }}
+          >
+            Loading {tab.title}...
+          </div>
+        );
+      }
       const value = noteBuffers[tab.uri] ?? `# ${tab.title}\n`;
       return (
         <MarkdownLiveEditor
+          key={tab.tabId}
           value={value}
+          initialScrollTop={tabScrollTopRef.current[tab.tabId] ?? 0}
+          onScrollChange={(top) => {
+            tabScrollTopRef.current[tab.tabId] = top;
+          }}
           showLineNumbers={showLineNumbers}
           timeFormat={preferences.timeFormat}
           onOpenProperties={() => setEditingPropertiesUri(tab.uri)}
@@ -2109,19 +2152,6 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         isOpen={preferencesOpen}
         preferences={preferences}
         onChangePreferences={handleChangePreferences}
-        onCreateMind={
-          workspaceGateway
-            ? () => {
-                setNewMindName("");
-                setMindManagerOpen(true);
-              }
-            : undefined
-        }
-        onOpenMigrationWizard={
-          workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
-            ? () => setMigrationOpen(true)
-            : undefined
-        }
         onOpenSyncSettings={
           workspaceGateway?.getSyncSettings && workspaceGateway?.saveSyncSettings
             ? () => setSyncSettingsOpen(true)
@@ -2359,6 +2389,28 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                 </button>
               </div>
             </form>
+            {workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration && (
+              <div
+                style={{
+                  display: "flex",
+                  justifyContent: "flex-start",
+                  borderTop: "1px solid var(--bd-border, #2c313a)",
+                  paddingTop: "10px",
+                }}
+              >
+                <button
+                  type="button"
+                  className="bd-btn"
+                  disabled={creatingMind}
+                  onClick={() => {
+                    setMindManagerOpen(false);
+                    setMigrationOpen(true);
+                  }}
+                >
+                  Import Obsidian Vault...
+                </button>
+              </div>
+            )}
           </div>
         </div>
       )}
@@ -2390,6 +2442,18 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               const target = state.minds.find((m) => m.name === targetMindName);
               if (target) {
                 state = await workspaceGateway.switchMind(target.mindId);
+              }
+            }
+            if (state.activeMind?.rootDir) {
+              try {
+                globalThis.localStorage?.removeItem(
+                  `braindump.workspaceLayout.${windowId}.${state.activeMind.rootDir}`,
+                );
+                globalThis.localStorage?.removeItem(
+                  `braindump.toolPanel.${windowId}.${state.activeMind.rootDir}`,
+                );
+              } catch {
+                // ignore storage failures
               }
             }
             await activateMindState(state);

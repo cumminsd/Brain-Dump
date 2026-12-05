@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NoteEventsFooter } from "./NoteEventsFooter";
 import type { LinkedEventEntry } from "./types";
 
@@ -87,5 +87,25 @@ describe("NoteEventsFooter", () => {
   it("renders empty state when no events are linked", () => {
     render(<NoteEventsFooter events={[]} onOpenEvent={vi.fn()} />);
     expect(screen.getByText(/No linked events yet/i)).toBeInTheDocument();
+  });
+
+  it("progressively renders large event lists in chunks instead of blocking initial mount", async () => {
+    const manyEvents: LinkedEventEntry[] = Array.from({ length: 35 }, (_, i) => ({
+      id: `evt-${i}`,
+      path: `events/2026-11-${String((i % 28) + 1).padStart(2, "0")}T10-00-00.md`,
+      title: `Event ${i + 1}`,
+      createdAt: `2026-11-${String((i % 28) + 1).padStart(2, "0")}T10:00:00`,
+      body: `Body ${i + 1}`,
+    }));
+
+    render(<NoteEventsFooter events={manyEvents} onOpenEvent={vi.fn()} />);
+
+    expect(screen.getAllByTestId("note-footer-event").length).toBeLessThan(35);
+    expect(screen.getByText(/Loading events\.\.\./i)).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getAllByTestId("note-footer-event")).toHaveLength(35);
+    });
+    expect(screen.queryByText(/Loading events\.\.\./i)).toBeNull();
   });
 });

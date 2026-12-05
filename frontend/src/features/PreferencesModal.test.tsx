@@ -22,7 +22,6 @@ describe("PreferencesModal & roundDateToMinutes", () => {
   it("renders theme, link color, font sizes, event rounding, line numbers, and tools", () => {
     const onChangePreferences = vi.fn();
     const onClose = vi.fn();
-    const onOpenMigrationWizard = vi.fn();
     const onOpenSyncSettings = vi.fn();
 
     render(
@@ -30,7 +29,6 @@ describe("PreferencesModal & roundDateToMinutes", () => {
         isOpen={true}
         preferences={{ ...DEFAULT_PREFERENCES, eventTimeRounding: 15, showLineNumbers: false }}
         onChangePreferences={onChangePreferences}
-        onOpenMigrationWizard={onOpenMigrationWizard}
         onOpenSyncSettings={onOpenSyncSettings}
         onClose={onClose}
       />,
@@ -116,8 +114,8 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     );
 
     // Integrations & Done
-    fireEvent.click(screen.getByRole("button", { name: /Import Obsidian Vault/i }));
-    expect(onOpenMigrationWizard).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: /Import Obsidian Vault/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Create New Mind/i })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Cloud Sync & E2EE/i }));
     expect(onOpenSyncSettings).toHaveBeenCalledTimes(1);

@@ -84,6 +84,7 @@ export interface NoteEventsFooterProps {
   onOpenEvent: (eventPath: string) => void;
   onToggleTodo?: (todoId: string, completed: boolean) => Promise<void> | void;
   isLiveUpdating?: boolean;
+  isLoadingEvents?: boolean;
 }
 
 export type QuickCaptureMode = "event" | "todo";

@@ -478,7 +478,7 @@ describe("Brain Dump Workspace Shell", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    fireEvent.click(screen.getByTestId("status-mind-name"));
     fireEvent.click(await screen.findByRole("button", { name: /Import Obsidian Vault/i }));
 
     fireEvent.change(await screen.findByLabelText(/Obsidian Vault Path/i), {
@@ -2127,5 +2127,55 @@ describe("Brain Dump Workspace Shell", () => {
       expect(installSemanticModel).toHaveBeenCalledWith("all-MiniLM-L6-v2");
     });
     expect(await within(dialog).findByText(/Active Model: all-MiniLM-L6-v2/i)).toBeInTheDocument();
+  });
+
+  it("shows a loading indicator while a note is being loaded", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.2.0-dev",
+        ready: true,
+        checkedAt: "2026-12-04T16:40:00Z",
+      }),
+    };
+    let resolveNote!: (doc: { relPath: string; title: string; content: string; isEvent: boolean }) => void;
+    const readNote = vi.fn().mockImplementation(
+      () =>
+        new Promise<{ relPath: string; title: string; content: string; isEvent: boolean }>((res) => {
+          resolveNote = res;
+        }),
+    );
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [{ path: "Paul.md", name: "Paul.md", title: "Paul" }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "Paul.md", name: "Paul.md", title: "Paul" }]),
+      readNote,
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-04", date: "2026-12-04", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+    await screen.findByRole("button", { name: /^Explorer$/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /Paul\.md/i }));
+
+    expect(await screen.findByTestId("note-loading-indicator")).toHaveTextContent(/Loading Paul/i);
+
+    resolveNote({
+      relPath: "Paul.md",
+      title: "Paul",
+      content: "# Paul\n\nLoaded note body.\n",
+      isEvent: false,
+    });
+    expect(await screen.findByText(/Loaded note body\./i)).toBeInTheDocument();
   });
 });

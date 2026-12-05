@@ -181,12 +181,19 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 			return ExecuteResult{}, ctx.Err()
 		}
 		rewrittenBody := rewriteAssetLinks(ev.SourcePath, ev.Body, scanned.assetMetaByRel, scanned.assetsByBase, assetTargetBySource)
+		rewrittenBody = stripAttendeeWikiLinks(rewrittenBody)
 		resolvedLinks := make([]string, 0, len(ev.LinkedNotes))
+		seenResolved := make(map[string]struct{}, len(ev.LinkedNotes))
 		for _, target := range ev.LinkedNotes {
 			notePath, pathErr := resolveAndValidateTargetNotePath(target, noteByExact, notesByBase)
 			if pathErr != nil {
 				return ExecuteResult{}, fmt.Errorf("event %s invalid link %q: %w", ev.EventPath, target, pathErr)
 			}
+			key := strings.ToLower(notePath)
+			if _, dup := seenResolved[key]; dup {
+				continue
+			}
+			seenResolved[key] = struct{}{}
 			resolvedLinks = append(resolvedLinks, strings.TrimSuffix(notePath, ".md"))
 			noteLinksMap[notePath] = append(noteLinksMap[notePath], events.LinkedEventRef{
 				RelPath:    ev.EventPath,
@@ -350,6 +357,56 @@ func renderMigratedEvent(title string, linkedNotes []string, body string) string
 		sb.WriteString("\n" + trimmedBody + "\n")
 	}
 	return sb.String()
+}
+
+func stripAttendeeWikiLinks(body string) string {
+	if body == "" || !strings.Contains(body, "[[") {
+		return body
+	}
+	lines := strings.Split(body, "\n")
+	var fsState fenceState
+	for i, line := range lines {
+		if fsState.step(line) {
+			continue
+		}
+		if !isAttendeeLinkLine(line) {
+			continue
+		}
+		lines[i] = wikiLinkRe.ReplaceAllStringFunc(line, func(full string) string {
+			inner := strings.TrimSpace(full[2 : len(full)-2])
+			if idx := strings.Index(inner, "|"); idx >= 0 {
+				alias := strings.TrimSpace(inner[idx+1:])
+				if alias != "" {
+					return alias
+				}
+				inner = strings.TrimSpace(inner[:idx])
+			}
+			if idx := strings.Index(inner, "#"); idx >= 0 {
+				inner = strings.TrimSpace(inner[:idx])
+			}
+			base := strings.TrimSuffix(path.Base(inner), ".md")
+			if base == "" || base == "." {
+				return inner
+			}
+			return base
+		})
+	}
+	return strings.Join(lines, "\n")
+}
+
+func isAttendeeLinkLine(line string) bool {
+	trimmed := strings.TrimSpace(line)
+	if trimmed == "" || strings.Contains(trimmed, "![[") || !wikiLinkRe.MatchString(trimmed) {
+		return false
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "attendees:") || strings.HasPrefix(lower, "participants:") ||
+		strings.HasPrefix(lower, "**attendees:**") || strings.HasPrefix(lower, "**participants:**") {
+		return true
+	}
+	rest := wikiLinkRe.ReplaceAllString(trimmed, "")
+	rest = strings.Trim(rest, " \t,;|&-•")
+	return rest == ""
 }
 
 func ensureMDExt(p string) string {

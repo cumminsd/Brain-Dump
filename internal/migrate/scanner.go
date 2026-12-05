@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/darin/braindump/internal/assets"
 	"github.com/darin/braindump/internal/index"
@@ -21,6 +22,7 @@ var (
 	dailyFilenameRe     = regexp.MustCompile(`^(\d{4}-\d{2}-\d{2})\.md$`)
 	headingPrefixRe     = regexp.MustCompile(`^(#{1,6})\s+(.+?)\s*$`)
 	wikiLinkRe          = regexp.MustCompile(`\[\[([^\]]+)\]\]`)
+	headingEmbedRe      = regexp.MustCompile(`^(?:[-*]\s+)?!?\[\[([^\]#|]+)#([^\]]+)\]\]\s*$`)
 	markdownLinkRe      = regexp.MustCompile(`!?\[[^\]]*\]\(([^)\s]+)(?:\s+"[^"]*")?\)`)
 	timeTokenRe         = regexp.MustCompile(`\b(\d{1,2}):(\d{2})(?::(\d{2}))?\b`)
 	historicalHeadingRe = regexp.MustCompile(`^(?:\[\[)?(\d{4}-\d{2}-\d{2})(?:\]\])?(?:\s+(\d{1,2}:\d{2}(?::\d{2})?))?\s*[-—–:]\s*(.+?)\s*$`)
@@ -166,6 +168,18 @@ func scanVault(ctx context.Context, sourceDir, targetMindName string, loc *time.
 	usedEventPaths := make(map[string]bool)
 	referencedAssets := make(map[string]struct{})
 
+	type loadedMD struct {
+		rel     string
+		content string
+		dateStr string
+		isDaily bool
+	}
+	var dailyMDs []loadedMD
+	var noteMDs []loadedMD
+	noteContents := make(map[string]string)
+	noteByTarget := make(map[string]string)
+	noteByBase := make(map[string][]string)
+
 	for _, rel := range mdFiles {
 		if ctx.Err() != nil {
 			return scannedVault{}, ctx.Err()
@@ -190,23 +204,60 @@ func scanVault(ctx context.Context, sourceDir, targetMindName string, loc *time.
 
 		base := path.Base(rel)
 		if m := dailyFilenameRe.FindStringSubmatch(base); m != nil {
-			report.DailyNotesScanned++
-			dateStr := m[1]
-			eventsOut, scratchOut, dailyWarnings := parseDailyNote(rel, dateStr, content, loc, fallbackNow, usedEventPaths)
-			report.PlannedEvents = append(report.PlannedEvents, eventsOut...)
-			report.ScratchItems = append(report.ScratchItems, scratchOut...)
-			report.Warnings = append(report.Warnings, dailyWarnings...)
+			dailyMDs = append(dailyMDs, loadedMD{
+				rel:     rel,
+				content: content,
+				dateStr: m[1],
+				isDaily: true,
+			})
 			continue
 		}
+		noteMDs = append(noteMDs, loadedMD{rel: rel, content: content})
+		noteContents[rel] = content
+		targetKey := strings.ToLower(strings.TrimSuffix(rel, ".md"))
+		noteByTarget[targetKey] = rel
+		baseKey := strings.ToLower(strings.TrimSuffix(base, ".md"))
+		noteByBase[baseKey] = append(noteByBase[baseKey], rel)
+	}
 
+	extractedNoteLines := make(map[string]map[int]bool)
+	extractedNoteCount := make(map[string]int)
+
+	resolver := &noteSectionResolver{
+		noteContents:       noteContents,
+		noteByTarget:       noteByTarget,
+		noteByBase:         noteByBase,
+		extractedNoteLines: extractedNoteLines,
+		extractedNoteCount: extractedNoteCount,
+	}
+
+	for _, dm := range dailyMDs {
+		if ctx.Err() != nil {
+			return scannedVault{}, ctx.Err()
+		}
+		report.DailyNotesScanned++
+		eventsOut, scratchOut, lookAtNote, dailyWarnings := parseDailyNote(dm.rel, dm.dateStr, dm.content, loc, fallbackNow, usedEventPaths, resolver)
+		report.PlannedEvents = append(report.PlannedEvents, eventsOut...)
+		report.ScratchItems = append(report.ScratchItems, scratchOut...)
+		if lookAtNote != nil {
+			report.PlannedNotes = append(report.PlannedNotes, *lookAtNote)
+		}
+		report.Warnings = append(report.Warnings, dailyWarnings...)
+	}
+
+	for _, nm := range noteMDs {
+		if ctx.Err() != nil {
+			return scannedVault{}, ctx.Err()
+		}
 		report.NotesScanned++
-		cleaned, extracted, histWarnings := extractHistoricalMeetings(rel, content, loc, fallbackNow, usedEventPaths)
+		remaining := stripExtractedLines(nm.content, extractedNoteLines[nm.rel])
+		cleaned, extracted, histWarnings := extractHistoricalMeetings(nm.rel, remaining, loc, fallbackNow, usedEventPaths)
 		report.PlannedEvents = append(report.PlannedEvents, extracted...)
 		report.Warnings = append(report.Warnings, histWarnings...)
 		report.PlannedNotes = append(report.PlannedNotes, PlannedNote{
-			SourcePath:            rel,
-			TargetPath:            rel,
-			ExtractedMeetingCount: len(extracted),
+			SourcePath:            nm.rel,
+			TargetPath:            nm.rel,
+			ExtractedMeetingCount: extractedNoteCount[nm.rel] + len(extracted),
 			CleanedBody:           cleaned,
 		})
 	}
@@ -239,7 +290,265 @@ func scanVault(ctx context.Context, sourceDir, targetMindName string, loc *time.
 	}, nil
 }
 
-func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallbackNow time.Time, usedEventPaths map[string]bool) ([]PlannedEvent, []ScratchItem, []string) {
+type noteSectionResolver struct {
+	noteContents       map[string]string
+	noteByTarget       map[string]string
+	noteByBase         map[string][]string
+	extractedNoteLines map[string]map[int]bool
+	extractedNoteCount map[string]int
+}
+
+func (r *noteSectionResolver) candidateNoteRels(rawTarget string) []string {
+	if r == nil {
+		return nil
+	}
+	clean := strings.TrimSpace(rawTarget)
+	clean = strings.TrimPrefix(clean, "./")
+	clean = strings.TrimSuffix(clean, ".md")
+	var out []string
+	seen := make(map[string]struct{})
+	add := func(rel string) {
+		if _, ok := seen[rel]; ok {
+			return
+		}
+		seen[rel] = struct{}{}
+		out = append(out, rel)
+	}
+	key := strings.ToLower(clean)
+	if rel, ok := r.noteByTarget[key]; ok {
+		add(rel)
+	}
+	baseKey := strings.ToLower(path.Base(clean))
+	for _, rel := range r.noteByBase[baseKey] {
+		add(rel)
+	}
+	return out
+}
+
+func (r *noteSectionResolver) extractHeadingSection(rawNoteTarget, rawHeading string) (noteRel string, body string, alreadyExtracted bool, ok bool) {
+	candidates := r.candidateNoteRels(rawNoteTarget)
+	if len(candidates) == 0 {
+		return "", "", false, false
+	}
+	wantHeading := normalizeHeadingMatch(rawHeading)
+	wantLoose := stripAnchorPunct(wantHeading)
+	if wantHeading == "" {
+		return "", "", false, false
+	}
+
+	for _, rel := range candidates {
+		content := r.noteContents[rel]
+		lines := strings.Split(content, "\n")
+		used := r.extractedNoteLines[rel]
+		var fsState fenceState
+		for i := 0; i < len(lines); i++ {
+			line := lines[i]
+			if fsState.step(line) {
+				continue
+			}
+			hm := headingPrefixRe.FindStringSubmatch(line)
+			if hm == nil || len(hm[1]) < 1 {
+				continue
+			}
+			level := len(hm[1])
+			headingText := strings.TrimSpace(hm[2])
+			norm := normalizeHeadingMatch(headingText)
+			if norm != wantHeading && (wantLoose == "" || stripAnchorPunct(norm) != wantLoose) {
+				continue
+			}
+			if used != nil && used[i] {
+				return rel, "", true, true
+			}
+
+			var bodyLines []string
+			j := i + 1
+			var subFence fenceState
+			for j < len(lines) {
+				nextLine := lines[j]
+				if !subFence.step(nextLine) {
+					if nextHM := headingPrefixRe.FindStringSubmatch(nextLine); nextHM != nil && len(nextHM[1]) <= level {
+						break
+					}
+				}
+				bodyLines = append(bodyLines, nextLine)
+				j++
+			}
+
+			if r.extractedNoteLines[rel] == nil {
+				r.extractedNoteLines[rel] = make(map[int]bool)
+			}
+			for k := i; k < j; k++ {
+				r.extractedNoteLines[rel][k] = true
+			}
+			r.extractedNoteCount[rel]++
+			return rel, strings.TrimSpace(strings.Join(bodyLines, "\n")), false, true
+		}
+	}
+	return "", "", false, false
+}
+
+func stripAnchorPunct(norm string) string {
+	var b strings.Builder
+	b.Grow(len(norm))
+	for _, r := range norm {
+		switch {
+		case r == '\'' || r == '’':
+			// Drop apostrophes without splitting contractions/possessives (e.g. Bob's -> bobs).
+			continue
+		case unicode.IsPunct(r) || unicode.IsSymbol(r):
+			b.WriteByte(' ')
+		default:
+			b.WriteRune(r)
+		}
+	}
+	return strings.Join(strings.Fields(b.String()), " ")
+}
+
+func normalizeHeadingMatch(s string) string {
+	s = wikiLinkRe.ReplaceAllStringFunc(s, func(match string) string {
+		inner := strings.TrimSpace(match[2 : len(match)-2])
+		if idx := strings.Index(inner, "|"); idx >= 0 {
+			alias := strings.TrimSpace(inner[idx+1:])
+			if alias != "" {
+				return alias
+			}
+			inner = strings.TrimSpace(inner[:idx])
+		}
+		return inner
+	})
+	s = strings.NewReplacer("**", "", "__", "", "`", "").Replace(s)
+	s = strings.TrimSpace(s)
+	s = strings.ToLower(s)
+	return strings.Join(strings.Fields(s), " ")
+}
+
+func stripExtractedLines(content string, removed map[int]bool) string {
+	if len(removed) == 0 {
+		return content
+	}
+	lines := strings.Split(content, "\n")
+	var kept []string
+	blankRun := 0
+	for i, line := range lines {
+		if removed[i] {
+			continue
+		}
+		if strings.TrimSpace(line) == "" {
+			blankRun++
+			if blankRun > 1 {
+				continue
+			}
+		} else {
+			blankRun = 0
+		}
+		kept = append(kept, line)
+	}
+	out := strings.TrimSpace(strings.Join(kept, "\n"))
+	if out != "" {
+		out += "\n"
+	}
+	return out
+}
+
+func hasWikiLinkOutsideFence(s string) bool {
+	var fs fenceState
+	for _, line := range strings.Split(s, "\n") {
+		if fs.step(line) {
+			continue
+		}
+		if wikiLinkRe.MatchString(line) {
+			return true
+		}
+	}
+	return false
+}
+
+func isBareWikiLinkHeading(headingText string) bool {
+	if !wikiLinkRe.MatchString(headingText) {
+		return false
+	}
+	rest := wikiLinkRe.ReplaceAllString(headingText, "")
+	rest = strings.Trim(rest, " \t-&—–:|")
+	return rest == ""
+}
+
+func isMeetingMarkerHeading(headingText string) bool {
+	t := strings.TrimRight(strings.TrimSpace(headingText), ": ")
+	return strings.EqualFold(t, "meeting") || strings.EqualFold(t, "meetings")
+}
+
+func isMeetingPlaceholderHeading(headingText string) bool {
+	t := strings.TrimRight(strings.TrimSpace(headingText), ": ")
+	return strings.EqualFold(t, "meeting description")
+}
+
+func isJournalHeading(headingText string) bool {
+	t := strings.TrimRight(strings.TrimSpace(headingText), ": ")
+	return strings.EqualFold(t, "journal")
+}
+
+func isEffectivelyEmptyBody(body string) bool {
+	if strings.TrimSpace(body) == "" {
+		return true
+	}
+	inHTMLComment := false
+	for _, rawLine := range strings.Split(body, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		if inHTMLComment {
+			if strings.Contains(line, "-->") {
+				inHTMLComment = false
+			}
+			continue
+		}
+		if strings.HasPrefix(line, "<!--") {
+			if !strings.Contains(line, "-->") {
+				inHTMLComment = true
+			}
+			continue
+		}
+		// Bare list bullets or horizontal rules (---, ***, ___) carry no real note content.
+		if line == "-" || line == "*" || line == "+" {
+			continue
+		}
+		if isHorizontalRule(line) {
+			continue
+		}
+		return false
+	}
+	return true
+}
+
+func isHorizontalRule(line string) bool {
+	if len(line) < 3 {
+		return false
+	}
+	ch := line[0]
+	if ch != '-' && ch != '*' && ch != '_' {
+		return false
+	}
+	count := 0
+	for i := 0; i < len(line); i++ {
+		if line[i] == ' ' || line[i] == '\t' {
+			continue
+		}
+		if line[i] != ch {
+			return false
+		}
+		count++
+	}
+	return count >= 3
+}
+
+func parseDailyNote(
+	relPath, dateStr, content string,
+	loc *time.Location,
+	fallbackNow time.Time,
+	usedEventPaths map[string]bool,
+	resolver *noteSectionResolver,
+) ([]PlannedEvent, []ScratchItem, *PlannedNote, []string) {
 	lines := strings.Split(content, "\n")
 	var eventsOut []PlannedEvent
 	var scratchOut []ScratchItem
@@ -249,6 +558,8 @@ func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallba
 	var fsState fenceState
 
 	type section struct {
+		level       int
+		headingLine string
 		headingText string
 		lineNum     int
 		lines       []string
@@ -282,8 +593,21 @@ func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallba
 				continue
 			}
 			if level >= 2 {
+				isSubheading := current != nil &&
+					!isMeetingMarkerHeading(current.headingText) &&
+					(level > current.level || (level == current.level && wikiLinkRe.MatchString(current.headingText))) &&
+					!wikiLinkRe.MatchString(text) &&
+					!isMeetingMarkerHeading(text) &&
+					!isMeetingPlaceholderHeading(text) &&
+					!isJournalHeading(text)
+				if isSubheading {
+					current.lines = append(current.lines, line)
+					continue
+				}
 				flushSection()
 				current = &section{
+					level:       level,
+					headingLine: line,
 					headingText: text,
 					lineNum:     i + 1,
 				}
@@ -299,22 +623,151 @@ func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallba
 	}
 	flushSection()
 
-	if preBody := strings.TrimSpace(strings.Join(preHeadingLines, "\n")); preBody != "" {
-		scratchOut = append(scratchOut, ScratchItem{
-			ID:            fmt.Sprintf("%s#0", relPath),
-			SourcePath:    relPath,
-			Date:          dateStr,
-			Heading:       "Daily Notes",
-			Preview:       truncateRunes(preBody, 120),
-			DefaultAction: suggestScratchAction("Daily Notes", preBody),
-			Body:          preBody,
+	convertedEmbeds := 0
+	hasIrregular := false
+	var leftoverLines []string
+
+	meetingSectionIdx := -1
+	for idx, sec := range sections {
+		if isMeetingMarkerHeading(sec.headingText) {
+			meetingSectionIdx = idx
+			break
+		}
+	}
+
+	appendJournalEvent := func(body string) {
+		occurredAt, _, warn := parseDateAndOptionalTime(dateStr, "", loc, fallbackNow)
+		if warn != "" {
+			warnings = append(warnings, fmt.Sprintf("%s: %s", relPath, warn))
+		}
+		occurredAt = time.Date(occurredAt.Year(), occurredAt.Month(), occurredAt.Day(), 0, nextSeqMinute, 0, 0, loc)
+		nextSeqMinute++
+		eventsOut = append(eventsOut, PlannedEvent{
+			EventPath:  allocateEventPath(occurredAt, usedEventPaths),
+			Title:      "Journal",
+			OccurredAt: occurredAt,
+			SourcePath: relPath,
+			Body:       body,
+			Historical: false,
 		})
 	}
 
-	for _, sec := range sections {
-		body := strings.TrimSpace(strings.Join(sec.lines, "\n"))
+	processLinesForEmbeds := func(secLines []string, parentLinked []string, baseLineNum int) (remaining []string, hadEmbed bool, hadUnresolved bool) {
+		var subFence fenceState
+		for idx, l := range secLines {
+			if subFence.step(l) {
+				remaining = append(remaining, l)
+				continue
+			}
+			trimmed := strings.TrimSpace(l)
+			if em := headingEmbedRe.FindStringSubmatch(trimmed); em != nil {
+				targetNote := strings.TrimSpace(em[1])
+				targetHeading := strings.TrimSpace(em[2])
+				noteRel, extractedBody, alreadyExtracted, ok := resolver.extractHeadingSection(targetNote, targetHeading)
+				if !ok {
+					if pipeIdx := strings.LastIndex(targetHeading, "|"); pipeIdx > 0 {
+						withoutAlias := strings.TrimSpace(targetHeading[:pipeIdx])
+						if r2, b2, dup2, ok2 := resolver.extractHeadingSection(targetNote, withoutAlias); ok2 {
+							noteRel, extractedBody, alreadyExtracted, ok = r2, b2, dup2, true
+							targetHeading = withoutAlias
+						}
+					}
+				}
+				if ok {
+					hadEmbed = true
+					convertedEmbeds++
+					if !alreadyExtracted {
+						occurredAt, hasExplicitTime, warn := parseDateAndOptionalTime(dateStr, targetHeading, loc, fallbackNow)
+						if warn != "" {
+							warnings = append(warnings, fmt.Sprintf("%s:%d: %s", relPath, baseLineNum+idx, warn))
+						}
+						if !hasExplicitTime {
+							occurredAt = time.Date(occurredAt.Year(), occurredAt.Month(), occurredAt.Day(), 0, nextSeqMinute, 0, 0, loc)
+							nextSeqMinute++
+						}
+						noteLink := strings.TrimSuffix(noteRel, ".md")
+						linkedNotes := []string{noteLink}
+						for _, pl := range parentLinked {
+							if !strings.EqualFold(pl, noteLink) && !strings.EqualFold(path.Base(pl), path.Base(noteLink)) {
+								linkedNotes = append(linkedNotes, pl)
+							}
+						}
+						title := formatEventTitle(extractMeetingTitle(targetHeading), linkedNotes)
+						eventPath := allocateEventPath(occurredAt, usedEventPaths)
+						eventsOut = append(eventsOut, PlannedEvent{
+							EventPath:   eventPath,
+							Title:       title,
+							OccurredAt:  occurredAt,
+							SourcePath:  relPath,
+							LinkedNotes: linkedNotes,
+							Body:        extractedBody,
+							Historical:  false,
+						})
+					}
+					continue
+				}
+				hasIrregular = true
+				hadUnresolved = true
+				warnings = append(warnings, fmt.Sprintf("%s:%d: unresolved heading link %q", relPath, baseLineNum+idx, trimmed))
+			}
+			remaining = append(remaining, l)
+		}
+		return remaining, hadEmbed, hadUnresolved
+	}
+
+	preRemaining, _, preUnresolved := processLinesForEmbeds(preHeadingLines, nil, 1)
+	preBody := strings.TrimSpace(strings.Join(preRemaining, "\n"))
+	if !isEffectivelyEmptyBody(preBody) {
+		if meetingSectionIdx >= 0 && !preUnresolved && !hasWikiLinkOutsideFence(preBody) {
+			appendJournalEvent(preBody)
+		} else {
+			if hasWikiLinkOutsideFence(preBody) {
+				hasIrregular = true
+			}
+			leftoverLines = append(leftoverLines, preRemaining...)
+			if !hasIrregular && convertedEmbeds == 0 {
+				scratchOut = append(scratchOut, ScratchItem{
+					ID:            fmt.Sprintf("%s#0", relPath),
+					SourcePath:    relPath,
+					Date:          dateStr,
+					Heading:       "Daily Notes",
+					Preview:       truncateRunes(preBody, 120),
+					DefaultAction: suggestScratchAction("Daily Notes", preBody),
+					Body:          preBody,
+				})
+			}
+		}
+	}
+
+	for idx, sec := range sections {
 		linked := extractWikiTargetsFromText(sec.headingText)
-		if len(linked) > 0 {
+		remLines, hadEmbed, hadUnresolved := processLinesForEmbeds(sec.lines, linked, sec.lineNum+1)
+		remBody := strings.TrimSpace(strings.Join(remLines, "\n"))
+
+		if isMeetingMarkerHeading(sec.headingText) || isMeetingPlaceholderHeading(sec.headingText) {
+			if isEffectivelyEmptyBody(remBody) {
+				continue
+			}
+			// Fall through only if there is unexpected text directly under ## Meeting / ### Meeting Description.
+		}
+
+		if (isJournalHeading(sec.headingText) || (meetingSectionIdx >= 0 && idx < meetingSectionIdx)) && len(linked) == 0 && !hadUnresolved {
+			if !isEffectivelyEmptyBody(remBody) {
+				body := remBody
+				if !isJournalHeading(sec.headingText) && sec.headingText != "" {
+					body = sec.headingLine + "\n" + remBody
+				}
+				appendJournalEvent(body)
+			}
+			continue
+		}
+
+		if hadEmbed && isEffectivelyEmptyBody(remBody) {
+			// Heading was purely a wrapper for converted event embed(s).
+			continue
+		}
+
+		if len(linked) > 0 && !hadUnresolved {
 			occurredAt, hasExplicitTime, warn := parseDateAndOptionalTime(dateStr, sec.headingText, loc, fallbackNow)
 			if warn != "" {
 				warnings = append(warnings, fmt.Sprintf("%s:%d: %s", relPath, sec.lineNum, warn))
@@ -323,7 +776,12 @@ func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallba
 				occurredAt = time.Date(occurredAt.Year(), occurredAt.Month(), occurredAt.Day(), 0, nextSeqMinute, 0, 0, loc)
 				nextSeqMinute++
 			}
-			title := extractMeetingTitle(sec.headingText)
+			title := formatEventTitle(extractMeetingTitle(sec.headingText), linked)
+			if isBareWikiLinkHeading(sec.headingText) {
+				if baseTitle := path.Base(linked[0]); baseTitle != "" && baseTitle != "." {
+					title = baseTitle
+				}
+			}
 			eventPath := allocateEventPath(occurredAt, usedEventPaths)
 			eventsOut = append(eventsOut, PlannedEvent{
 				EventPath:   eventPath,
@@ -331,27 +789,47 @@ func parseDailyNote(relPath, dateStr, content string, loc *time.Location, fallba
 				OccurredAt:  occurredAt,
 				SourcePath:  relPath,
 				LinkedNotes: linked,
-				Body:        body,
+				Body:        remBody,
 				Historical:  false,
 			})
 			continue
 		}
 
-		if body == "" && sec.headingText == "" {
+		if isEffectivelyEmptyBody(remBody) && sec.headingText == "" {
 			continue
 		}
-		scratchOut = append(scratchOut, ScratchItem{
-			ID:            fmt.Sprintf("%s#%d", relPath, sec.lineNum),
-			SourcePath:    relPath,
-			Date:          dateStr,
-			Heading:       sec.headingText,
-			Preview:       truncateRunes(body, 120),
-			DefaultAction: suggestScratchAction(sec.headingText, body),
-			Body:          body,
-		})
+		if len(linked) > 0 || hasWikiLinkOutsideFence(remBody) {
+			hasIrregular = true
+		}
+		leftoverLines = append(leftoverLines, sec.headingLine)
+		leftoverLines = append(leftoverLines, remLines...)
+
+		if !hasIrregular && convertedEmbeds == 0 {
+			scratchOut = append(scratchOut, ScratchItem{
+				ID:            fmt.Sprintf("%s#%d", relPath, sec.lineNum),
+				SourcePath:    relPath,
+				Date:          dateStr,
+				Heading:       sec.headingText,
+				Preview:       truncateRunes(remBody, 120),
+				DefaultAction: suggestScratchAction(sec.headingText, remBody),
+				Body:          remBody,
+			})
+		}
 	}
 
-	return eventsOut, scratchOut, warnings
+	var lookAtNote *PlannedNote
+	leftoverBody := strings.TrimSpace(strings.Join(leftoverLines, "\n"))
+	if leftoverBody != "" && (convertedEmbeds > 0 || hasIrregular) {
+		lookAtNote = &PlannedNote{
+			SourcePath:  relPath,
+			TargetPath:  path.Join("look at", dateStr+".md"),
+			CleanedBody: leftoverBody + "\n",
+		}
+		// Routed to look at/ for manual review instead of duplicating in ScratchItems.
+		scratchOut = nil
+	}
+
+	return eventsOut, scratchOut, lookAtNote, warnings
 }
 
 // suggestScratchAction returns a best-guess ScratchAction for an unlinked daily-note section
@@ -387,7 +865,7 @@ func extractHistoricalMeetings(relPath, content string, loc *time.Location, fall
 			if match := historicalHeadingRe.FindStringSubmatch(headingText); match != nil {
 				dateStr := match[1]
 				timeStr := match[2]
-				title := strings.TrimSpace(match[3])
+				title := formatEventTitle(strings.TrimSpace(match[3]), []string{noteTarget})
 				occurredAt, _, warn := parseDateAndOptionalTime(dateStr, timeStr, loc, fallbackNow)
 				if warn != "" {
 					warnings = append(warnings, fmt.Sprintf("%s:%d: %s", relPath, i+1, warn))
@@ -494,6 +972,26 @@ func extractWikiTargetsFromText(s string) []string {
 		out = append(out, inner)
 	}
 	return out
+}
+
+func formatEventTitle(desc string, linkedNotes []string) string {
+	desc = strings.TrimSpace(desc)
+	if len(linkedNotes) == 0 {
+		return desc
+	}
+	noteName := strings.TrimSpace(path.Base(linkedNotes[0]))
+	if noteName == "" || noteName == "." {
+		return desc
+	}
+	if desc == "" || strings.EqualFold(desc, noteName) {
+		return noteName
+	}
+	lowerDesc := strings.ToLower(desc)
+	lowerNote := strings.ToLower(noteName)
+	if strings.HasPrefix(lowerDesc, lowerNote+" - ") || strings.HasPrefix(lowerDesc, lowerNote+" — ") {
+		return desc
+	}
+	return noteName + " - " + desc
 }
 
 func extractMeetingTitle(heading string) string {

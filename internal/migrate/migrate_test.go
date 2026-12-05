@@ -469,3 +469,638 @@ func TestExecuteReportsProgress(t *testing.T) {
 		t.Fatalf("expected final progress complete/100%%, got %+v", last)
 	}
 }
+
+func TestService_DailyNoteEmbedsExtractNoteSectionsAndFlagIrregularToLookAt(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("Projects/Beta.md", `# Beta
+
+Overview that must stay.
+
+### 2026-11-20 09:30 - Architecture Sync
+Reviewed storage layer.
+- [ ] Benchmark WAL [category:: Perf]
+
+### 2026-11-21 - Quick Checkin
+All good.
+
+### Other Section
+Other note content that must stay.
+`)
+
+	write("daily notes/2026-11-20.md", `# 2026-11-20
+
+### [[Projects/Beta]]
+![[Projects/Beta#2026-11-20 09:30 - Architecture Sync]]
+
+### [[Missing Note]]
+![[Missing Note#2026-11-20 - Broken Link]]
+
+Some direct text written in the daily note.
+[[Projects/Beta]]
+`)
+
+	write("daily notes/2026-11-21.md", `# 2026-11-21
+
+### [[Projects/Beta]]
+![[Projects/Beta#2026-11-21 - Quick Checkin]]
+`)
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 8, 40, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dstFS := testkit.NewInMemoryMindFS()
+	res, err := svc.Execute(ctx, vault, dstFS, "RealVaultMind", migrate.ExecuteOptions{Location: loc})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if res.EventsWritten != 2 {
+		t.Fatalf("expected exactly 2 events (no duplicates), got %d", res.EventsWritten)
+	}
+
+	ev1, err := dstFS.ReadFile(ctx, "events/2026-11-20T09-30.md")
+	if err != nil {
+		t.Fatalf("expected events/2026-11-20T09-30.md: %v", err)
+	}
+	ev1Str := string(ev1)
+	if !strings.Contains(ev1Str, "Reviewed storage layer.") || !strings.Contains(ev1Str, "Benchmark WAL") {
+		t.Fatalf("expected extracted body in 2026-11-20 event, got:\n%s", ev1Str)
+	}
+	if strings.Contains(ev1Str, "![[Projects/Beta#") {
+		t.Fatalf("event must not contain embed link trash:\n%s", ev1Str)
+	}
+
+	ev2, err := dstFS.ReadFile(ctx, "events/2026-11-21T00-00.md")
+	if err != nil {
+		t.Fatalf("expected events/2026-11-21T00-00.md: %v", err)
+	}
+	if !strings.Contains(string(ev2), "All good.") {
+		t.Fatalf("expected extracted body in 2026-11-21 event, got:\n%s", string(ev2))
+	}
+
+	betaRaw, err := dstFS.ReadFile(ctx, "Projects/Beta.md")
+	if err != nil {
+		t.Fatalf("read Projects/Beta.md: %v", err)
+	}
+	betaStr := string(betaRaw)
+	if strings.Contains(betaStr, "Reviewed storage layer.") || strings.Contains(betaStr, "All good.") {
+		t.Fatalf("extracted event sections should be removed from Projects/Beta.md:\n%s", betaStr)
+	}
+	if !strings.Contains(betaStr, "Overview that must stay.") || !strings.Contains(betaStr, "### Other Section") || !strings.Contains(betaStr, "Other note content that must stay.") {
+		t.Fatalf("non-event note content must remain in Projects/Beta.md:\n%s", betaStr)
+	}
+	if !strings.Contains(betaStr, "## Events") || !strings.Contains(betaStr, "2026-11-20T09-30") || !strings.Contains(betaStr, "2026-11-21T00-00") {
+		t.Fatalf("expected ## Events footer linking both events in Projects/Beta.md:\n%s", betaStr)
+	}
+
+	// Clean daily note (2026-11-21) must NOT produce a look at/ file.
+	if _, err := dstFS.ReadFile(ctx, "look at/2026-11-21.md"); err == nil {
+		t.Fatalf("did not expect look at/2026-11-21.md for clean daily note")
+	}
+
+	// Irregular daily note (2026-11-20) must be saved in look at/ with converted links stripped and leftovers kept.
+	lookAtRaw, err := dstFS.ReadFile(ctx, "look at/2026-11-20.md")
+	if err != nil {
+		t.Fatalf("expected look at/2026-11-20.md for irregular daily note: %v", err)
+	}
+	lookAtStr := string(lookAtRaw)
+	if strings.Contains(lookAtStr, "![[Projects/Beta#2026-11-20 09:30 - Architecture Sync]]") || strings.Contains(lookAtStr, "### [[Projects/Beta]]") {
+		t.Fatalf("converted event link and its empty heading should be removed from look at/2026-11-20.md:\n%s", lookAtStr)
+	}
+	if !strings.Contains(lookAtStr, "![[Missing Note#2026-11-20 - Broken Link]]") || !strings.Contains(lookAtStr, "Some direct text written in the daily note.") || !strings.Contains(lookAtStr, "[[Projects/Beta]]") {
+		t.Fatalf("expected broken link, direct text, and plain note link preserved in look at/2026-11-20.md:\n%s", lookAtStr)
+	}
+}
+
+func TestService_DailyNoteDirectInlineEventUnderBareWikiHeading(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("Projects/Beta.md", "# Beta\n\nOverview.\n")
+	write("daily notes/2026-11-22.md", `# 2026-11-22
+
+### [[Projects/Beta]]
+Direct meeting notes inside the daily note itself.
+- [ ] Follow up with Beta team
+`)
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 9, 15, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dstFS := testkit.NewInMemoryMindFS()
+	res, err := svc.Execute(ctx, vault, dstFS, "InlineEventMind", migrate.ExecuteOptions{Location: loc})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if res.EventsWritten != 1 {
+		t.Fatalf("expected 1 event written from inline daily note section, got %d", res.EventsWritten)
+	}
+	evRaw, err := dstFS.ReadFile(ctx, "events/2026-11-22T00-00.md")
+	if err != nil {
+		t.Fatalf("expected events/2026-11-22T00-00.md: %v", err)
+	}
+	if !strings.Contains(string(evRaw), "Direct meeting notes inside the daily note itself.") || !strings.Contains(string(evRaw), "Follow up with Beta team") {
+		t.Fatalf("expected inline event body and todo preserved, got:\n%s", string(evRaw))
+	}
+	betaRaw, err := dstFS.ReadFile(ctx, "Projects/Beta.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(betaRaw), "## Events") || !strings.Contains(string(betaRaw), "2026-11-22T00-00") {
+		t.Fatalf("expected ## Events footer link in Projects/Beta.md, got:\n%s", string(betaRaw))
+	}
+	if _, err := dstFS.ReadFile(ctx, "look at/2026-11-22.md"); err == nil {
+		t.Fatalf("did not expect look at/2026-11-22.md when inline event was cleanly converted")
+	}
+}
+
+func TestService_DailyNoteJournalAndMeetingSections(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("Projects/Beta.md", `# Beta
+
+### 2026-11-23 09:00 - Standup
+Standup notes.
+
+### 2026-11-24 10:00 - Sync
+Sync notes.
+`)
+
+	// Case 1: explicit ## Journal + ## Meeting header.
+	write("daily notes/2026-11-23.md", `# 2026-11-23
+
+## Journal
+Slept well. Focused on migration logic today.
+
+## Meeting
+### [[Projects/Beta]]
+![[Projects/Beta#2026-11-23 09:00 - Standup]]
+`)
+
+	// Case 2: journal text directly above ## Meetings without a ## Journal header.
+	write("daily notes/2026-11-24.md", `# 2026-11-24
+
+Woke up early and reviewed PRs.
+
+## Meetings
+### [[Projects/Beta]]
+![[Projects/Beta#2026-11-24 10:00 - Sync]]
+`)
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 9, 25, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dstFS := testkit.NewInMemoryMindFS()
+	res, err := svc.Execute(ctx, vault, dstFS, "JournalMind", migrate.ExecuteOptions{Location: loc})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	// 2 Journal events + 2 Meeting events = 4 events.
+	if res.EventsWritten != 4 {
+		t.Fatalf("expected 4 events (2 journals + 2 meetings), got %d", res.EventsWritten)
+	}
+
+	j23, err := dstFS.ReadFile(ctx, "events/2026-11-23T00-00.md")
+	if err != nil {
+		t.Fatalf("expected journal event events/2026-11-23T00-00.md: %v", err)
+	}
+	if !strings.Contains(string(j23), "# Journal") || !strings.Contains(string(j23), "Slept well. Focused on migration logic today.") {
+		t.Fatalf("unexpected 2026-11-23 journal event:\n%s", string(j23))
+	}
+
+	j24, err := dstFS.ReadFile(ctx, "events/2026-11-24T00-00.md")
+	if err != nil {
+		t.Fatalf("expected journal event events/2026-11-24T00-00.md: %v", err)
+	}
+	if !strings.Contains(string(j24), "# Journal") || !strings.Contains(string(j24), "Woke up early and reviewed PRs.") {
+		t.Fatalf("unexpected 2026-11-24 journal event:\n%s", string(j24))
+	}
+
+	for _, d := range []string{"2026-11-23", "2026-11-24"} {
+		if _, err := dstFS.ReadFile(ctx, "look at/"+d+".md"); err == nil {
+			t.Fatalf("did not expect look at/%s.md for clean Journal + Meeting daily note", d)
+		}
+	}
+}
+
+func TestService_DailyNoteIgnoresEmptyJournalAndMeetingBoilerplate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("Projects/Beta.md", `# Beta
+
+### 2026-11-25 09:00 - Review
+Review notes.
+`)
+
+	write("daily notes/2026-11-25.md", `# 2026-11-25
+
+## Journal:
+-
+---
+
+## Meetings:
+---
+
+### Meeting Description
+-
+
+### [[Projects/Beta]]
+![[Projects/Beta#2026-11-25 09:00 - Review]]
+`)
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 9, 35, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Scan(ctx, vault, "CleanDryRunMind")
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(report.ScratchItems) != 0 {
+		t.Fatalf("expected 0 scratch items for empty Journal/Meetings boilerplate, got %+v", report.ScratchItems)
+	}
+	if len(report.PlannedEvents) != 1 || report.PlannedEvents[0].Title != "Beta - Review" {
+		t.Fatalf("expected only 1 'Beta - Review' event (no empty Journal event), got %+v", report.PlannedEvents)
+	}
+	if len(report.PlannedNotes) != 1 || report.PlannedNotes[0].TargetPath != "Projects/Beta.md" {
+		t.Fatalf("expected only Projects/Beta.md in PlannedNotes (no look at/ file), got %+v", report.PlannedNotes)
+	}
+}
+
+func TestService_DailyNoteKeepsSubheadingsInsideParentMeetingAndJournal(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("Engineering Leaders.md", "# Engineering Leaders\n\nTeam charter.\n")
+	write("daily notes/2026-12-01.md", `# 2026-12-01
+
+## Journal
+### Morning Focus
+Finish Q4 roadmap.
+
+## Meetings
+### [[Engineering Leaders]]
+Discussed staffing.
+
+#### Key Outcomes
+- Approved two headcount requisitions.
+
+### Decisions Made
+- Deploy via cloud tool.
+`)
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 9, 55, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Scan(ctx, vault, "SubheadingMind")
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(report.ScratchItems) != 0 {
+		t.Fatalf("expected 0 scratch items (Key Outcomes & Morning Focus belong to parent events), got %+v", report.ScratchItems)
+	}
+	if len(report.PlannedEvents) != 2 {
+		t.Fatalf("expected 2 events (Journal + Engineering Leaders), got %d: %+v", len(report.PlannedEvents), report.PlannedEvents)
+	}
+	if !strings.Contains(report.PlannedEvents[0].Body, "### Morning Focus") {
+		t.Fatalf("expected ### Morning Focus inside Journal event body, got:\n%s", report.PlannedEvents[0].Body)
+	}
+	if !strings.Contains(report.PlannedEvents[1].Body, "#### Key Outcomes") || !strings.Contains(report.PlannedEvents[1].Body, "Approved two headcount requisitions.") || !strings.Contains(report.PlannedEvents[1].Body, "### Decisions Made") {
+		t.Fatalf("expected #### Key Outcomes and ### Decisions Made inside Engineering Leaders event body, got:\n%s", report.PlannedEvents[1].Body)
+	}
+}
+
+func TestService_ResolvesObsidianWikiBracketsInNoteHeadings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("SPG.md", `# SPG
+
+### [[2025-11-12]] - Multi-Tenancy
+Multi-tenancy notes here.
+
+### [[2025-11-13]] - Bob's Q4 Review (Draft)
+Q4 review notes.
+
+### [[2025-11-14]] - Platform | Security
+Pipe heading notes.
+`)
+
+	write("Daily Notes/2025-11-12.md", `## Meetings:
+
+### [[SPG]] - Multi-Tenancy
+![[SPG#2025-11-12 - Multi-Tenancy]]
+`)
+
+	write("Daily Notes/2025-11-13.md", `## Meetings:
+
+### [[SPG]] - Bob's Q4 Review
+![[SPG#2025-11-13 - Bobs Q4 Review Draft]]
+`)
+
+	write("Daily Notes/2025-11-14.md", `## Meetings:
+
+### [[SPG]] - Platform | Security
+![[SPG#2025-11-14 - Platform | Security]]
+`)
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 10, 15, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Scan(ctx, vault, "BracketMatchMind")
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(report.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings when note heading has [[YYYY-MM-DD]] brackets, got %+v", report.Warnings)
+	}
+	if len(report.PlannedEvents) != 3 || !strings.Contains(report.PlannedEvents[0].Body, "Multi-tenancy notes here.") || !strings.Contains(report.PlannedEvents[1].Body, "Q4 review notes.") || !strings.Contains(report.PlannedEvents[2].Body, "Pipe heading notes.") {
+		t.Fatalf("expected 3 extracted events with bodies, got %+v", report.PlannedEvents)
+	}
+}
+
+func TestService_ResolvesHeadingAcrossDuplicateNoteBasenames(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("Bob Purcell.md", "### [[2025-11-12]] - 1:1\nOld notes.\n")
+	write("People/Bob Purcell.md", "### [[2026-06-08]] - 1:1\nJune 2026 1:1 notes.\n")
+	write("Daily Notes/2026-06-08.md", "## Meetings:\n\n### [[Bob Purcell|Bob]] - 1:1\n![[Bob Purcell#2026-06-08 - 1:1]]\n")
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 10, 30, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Scan(ctx, vault, "DupBaseMind")
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(report.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings when heading lives in People/Bob Purcell.md, got %+v", report.Warnings)
+	}
+	if len(report.PlannedEvents) != 2 || !strings.Contains(report.PlannedEvents[0].Body, "June 2026 1:1 notes.") {
+		t.Fatalf("expected extracted event from People/Bob Purcell.md (+ historical from Bob Purcell.md), got %+v", report.PlannedEvents)
+	}
+	dstFS := testkit.NewInMemoryMindFS()
+	if _, err := svc.Execute(ctx, vault, dstFS, "DupBaseMind", migrate.ExecuteOptions{Location: loc}); err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	evRaw, err := dstFS.ReadFile(ctx, "events/2026-06-08T00-00.md")
+	if err != nil {
+		t.Fatalf("expected events/2026-06-08T00-00.md: %v", err)
+	}
+	evStr := string(evRaw)
+	if !strings.Contains(evStr, "# Bob Purcell - 1:1") {
+		t.Fatalf("expected title '# Bob Purcell - 1:1', got:\n%s", evStr)
+	}
+	if strings.Count(evStr, "[[") != 1 || !strings.Contains(evStr, "[[People/Bob Purcell]]") {
+		t.Fatalf("expected exactly 1 link [[People/Bob Purcell]], got:\n%s", evStr)
+	}
+}
+
+func TestService_ConvertsAttendeeWikiLinksToPlainNamesInEventBody(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("Architecture.md", "# Architecture\n")
+	write("SPG.md", `# SPG
+
+### [[2026-11-13]] - Security Hardening
+[[Joshua Bendson|Josh]], [[Maria Rosario Strauch|Rosario]], [[People/Dahiana Fuentes|Dahi]], [[Jesse Kimble]]
+Attendee Count: 5
+See [[Architecture]] for details.
+`)
+	write("Daily Notes/2026-11-13.md", "## Meetings:\n\n### [[SPG]] - Security Hardening\n![[SPG#2026-11-13 - Security Hardening]]\n")
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 16, 30, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dstFS := testkit.NewInMemoryMindFS()
+	if _, err := svc.Execute(ctx, vault, dstFS, "AttendeeMind", migrate.ExecuteOptions{Location: loc}); err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	evRaw, err := dstFS.ReadFile(ctx, "events/2026-11-13T00-00.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	evStr := string(evRaw)
+	if !strings.Contains(evStr, "Josh, Rosario, Dahi, Jesse Kimble") {
+		t.Fatalf("expected attendee links converted to plain names, got:\n%s", evStr)
+	}
+	if !strings.Contains(evStr, "See [[Architecture]] for details.") {
+		t.Fatalf("expected non-attendee prose link preserved, got:\n%s", evStr)
+	}
+}
+
+func TestService_IgnoresDuplicateEmbedOfSameHeadingWithoutWarning(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+
+	write := func(rel, content string) {
+		t.Helper()
+		full := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(content), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("Titan Timber Structures.md", "### [[2024-06-03]] - Looking at Rebuilding Patio\nPatio rebuild notes.\n")
+	write("Daily Notes/2024-06-03.md", `## Meetings:
+
+### [[Titan Timber Structures]]
+![[Titan Timber Structures#2024-06-03 - Looking at Rebuilding Patio]]
+
+### [[Titan Timber Structures]]
+![[Titan Timber Structures#2024-06-03 - Looking at Rebuilding Patio]]
+`)
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 11, 30, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Scan(ctx, vault, "DupEmbedMind")
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(report.Warnings) != 0 {
+		t.Fatalf("expected 0 warnings for duplicate embed, got %+v", report.Warnings)
+	}
+	if len(report.PlannedEvents) != 1 || !strings.Contains(report.PlannedEvents[0].Body, "Patio rebuild notes.") {
+		t.Fatalf("expected 1 deduplicated event, got %+v", report.PlannedEvents)
+	}
+	if len(report.PlannedNotes) != 1 || report.PlannedNotes[0].TargetPath != "Titan Timber Structures.md" {
+		t.Fatalf("expected no look at/ file for duplicate embed, got %+v", report.PlannedNotes)
+	}
+}

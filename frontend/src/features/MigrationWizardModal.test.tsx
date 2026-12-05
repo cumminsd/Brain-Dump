@@ -478,4 +478,42 @@ describe("MigrationWizardModal", () => {
     resolveExecute(makeExecutionResult());
     expect(await screen.findByText(/Verification Summary/i)).toBeInTheDocument();
   });
+
+  it("renders warnings in a bounded scroll container and keeps footer action buttons pinned", async () => {
+    const warnings = Array.from({ length: 40 }, (_, i) => `Warning item ${i + 1}`);
+    const unreferencedAssets = Array.from({ length: 10 }, (_, i) => `orphan-${i + 1}.png`);
+    const onPreview = vi.fn().mockResolvedValue(
+      makePreviewReport({ warnings, unreferencedAssets, scratchItems: [] }),
+    );
+
+    render(
+      <MigrationWizardModal
+        isOpen
+        onClose={vi.fn()}
+        onPreview={onPreview}
+        onExecute={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Obsidian Vault Path/i), {
+      target: { value: "/vault" },
+    });
+    fireEvent.change(screen.getByLabelText(/New Mind Name/i), {
+      target: { value: "WorkMind" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Scan Vault \(Dry Run\)/i }));
+
+    const warningsList = await screen.findByTestId("migration-warnings-list");
+    expect(warningsList.style.overflowY).toBe("auto");
+    expect(warningsList.style.maxHeight).toBeTruthy();
+    expect(warningsList.style.resize).toBe("vertical");
+
+    const assetsList = screen.getByTestId("migration-unreferenced-assets-list");
+    expect(assetsList.style.overflowY).toBe("auto");
+    expect(assetsList.style.resize).toBe("vertical");
+
+    const scrollBody = screen.getByTestId("migration-step2-scroll-body");
+    expect(scrollBody.style.overflowY).toBe("auto");
+    expect(screen.getByRole("button", { name: /Import to New Mind/i })).toBeInTheDocument();
+  });
 });

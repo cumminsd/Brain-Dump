@@ -351,61 +351,94 @@ export function MigrationWizardModal({
         {step === 2 && previewReport && (
           <div className="bd-todo-group" style={{ gap: "12px", flex: 1, minHeight: 0 }}>
             <div
-              style={{
-                display: "grid",
-                gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))",
-                gap: "8px",
-                flexShrink: 0,
-              }}
+              data-testid="migration-step2-scroll-body"
+              className="bd-todo-group"
+              style={{ gap: "12px", flex: 1, minHeight: 0, overflowY: "auto", paddingRight: "2px" }}
             >
-              <StatCard label="Daily Notes Scanned" value={previewReport.dailyNotesScanned} />
-              <StatCard label="Notes Scanned" value={previewReport.notesScanned} />
-              <StatCard label="Planned Events" value={previewReport.plannedEventsCount} />
-              <StatCard label="Planned Notes" value={previewReport.plannedNotesCount} />
-              <StatCard label="Planned Assets" value={previewReport.plannedAssetsCount} />
-            </div>
+              <div
+                style={{
+                  display: "grid",
+                  gridTemplateColumns: "repeat(auto-fit, minmax(110px, 1fr))",
+                  gap: "8px",
+                  flexShrink: 0,
+                }}
+              >
+                <StatCard label="Daily Notes Scanned" value={previewReport.dailyNotesScanned} />
+                <StatCard label="Notes Scanned" value={previewReport.notesScanned} />
+                <StatCard label="Planned Events" value={previewReport.plannedEventsCount} />
+                <StatCard label="Planned Notes" value={previewReport.plannedNotesCount} />
+                <StatCard label="Planned Assets" value={previewReport.plannedAssetsCount} />
+              </div>
 
-            {previewReport.warnings.length > 0 && (
-              <div className="bd-todo-group">
-                <span className="bd-todo-group-header" style={{ color: "#e5c07b" }}>
-                  Warnings ({previewReport.warnings.length})
-                </span>
-                {previewReport.warnings.map((warning, idx) => (
+              {previewReport.warnings.length > 0 && (
+                <div className="bd-todo-group" style={{ flexShrink: 0 }}>
+                  <span className="bd-todo-group-header" style={{ color: "#e5c07b" }}>
+                    Warnings ({previewReport.warnings.length})
+                  </span>
                   <div
-                    key={`${warning}-${idx}`}
+                    data-testid="migration-warnings-list"
                     style={{
                       display: "flex",
-                      alignItems: "center",
+                      flexDirection: "column",
                       gap: "6px",
-                      background: "#2c251d",
-                      border: "1px solid #5c4729",
-                      color: "#e5c07b",
-                      borderRadius: "4px",
-                      padding: "6px 8px",
-                      fontSize: "12px",
+                      height:
+                        previewReport.scratchItems.length === 0 &&
+                        previewReport.unreferencedAssets.length === 0
+                          ? "320px"
+                          : "180px",
+                      minHeight: "80px",
+                      maxHeight: "65vh",
+                      overflowY: "auto",
+                      resize: "vertical",
+                      paddingRight: "2px",
                     }}
                   >
-                    <ThemeIcon name="warning" size={13} />
-                    <span>{warning}</span>
+                    {previewReport.warnings.map((warning, idx) => (
+                      <div
+                        key={`${warning}-${idx}`}
+                        style={{
+                          display: "flex",
+                          alignItems: "center",
+                          gap: "6px",
+                          background: "#2c251d",
+                          border: "1px solid #5c4729",
+                          color: "#e5c07b",
+                          borderRadius: "4px",
+                          padding: "6px 8px",
+                          fontSize: "12px",
+                          flexShrink: 0,
+                        }}
+                      >
+                        <ThemeIcon name="warning" size={13} />
+                        <span>{warning}</span>
+                      </div>
+                    ))}
                   </div>
-                ))}
-              </div>
-            )}
+                </div>
+              )}
 
             {previewReport.unreferencedAssets.length > 0 && (
-              <div className="bd-todo-group">
+              <div className="bd-todo-group" style={{ flexShrink: 0 }}>
                 <span className="bd-todo-group-header">
                   Unreferenced Assets ({previewReport.unreferencedAssets.length})
                 </span>
                 <div
+                  data-testid="migration-unreferenced-assets-list"
                   style={{
                     background: "var(--bd-bg-elevated, #21252b)",
                     border: "1px solid var(--bd-border, #2c313a)",
                     borderRadius: "4px",
                     padding: "6px 10px",
                     fontSize: "12px",
-                    maxHeight: "180px",
+                    height:
+                      previewReport.scratchItems.length === 0 &&
+                      previewReport.warnings.length === 0
+                        ? "320px"
+                        : "180px",
+                    minHeight: "80px",
+                    maxHeight: "65vh",
                     overflowY: "auto",
+                    resize: "vertical",
                   }}
                 >
                   {previewReport.unreferencedAssets.map((asset) => (
@@ -425,7 +458,13 @@ export function MigrationWizardModal({
                 <div
                   data-testid="migration-scratch-list"
                   className="bd-todo-group"
-                  style={{ flex: 1, minHeight: "120px", overflowY: "auto", gap: "8px" }}
+                  style={{
+                    flex: 1,
+                    minHeight: "120px",
+                    overflowY: "auto",
+                    resize: "vertical",
+                    gap: "8px",
+                  }}
                 >
                   {previewReport.scratchItems.map((item) => {
                     const labelTarget = item.heading || item.sourcePath;
@@ -471,6 +510,7 @@ export function MigrationWizardModal({
                 </div>
               </div>
             )}
+            </div>
 
             {error ? (
               <div role="alert" className="bd-alert-error">
