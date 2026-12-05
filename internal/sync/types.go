@@ -31,6 +31,7 @@ const (
 	ResolutionKeepLocal  ConflictResolution = "keep_local"
 	ResolutionKeepRemote ConflictResolution = "keep_remote"
 	ResolutionKeepBoth   ConflictResolution = "keep_both"
+	ResolutionUseMerged  ConflictResolution = "use_merged"
 )
 
 // StatusEvent is emitted to WindowEventBus ("sync:status") for the Status Bar.
@@ -52,6 +53,11 @@ type ConflictItem struct {
 	RemoteUpdatedAt time.Time `json:"remoteUpdatedAt"`
 	LocalPreview    string    `json:"localPreview"`
 	RemotePreview   string    `json:"remotePreview"`
+	LocalContent    string    `json:"localContent,omitempty"`
+	RemoteContent   string    `json:"remoteContent,omitempty"`
+	BaseContent     string    `json:"baseContent,omitempty"`
+	MergedPreview   string    `json:"mergedPreview,omitempty"`
+	IsBinary        bool      `json:"isBinary,omitempty"`
 }
 
 // SyncResult summarizes one sync pass or conflict-resolution pass.

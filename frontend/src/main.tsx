@@ -97,8 +97,8 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   testSyncConnection: (cfg, creds) =>
     Call.ByName(`${WORKSPACE_SVC}.TestSyncConnection`, cfg, creds),
   triggerSync: () => Call.ByName(`${WORKSPACE_SVC}.TriggerSync`),
-  resolveSyncConflicts: (resolutions) =>
-    Call.ByName(`${WORKSPACE_SVC}.ResolveSyncConflicts`, resolutions),
+  resolveSyncConflicts: (resolutions, mergedContents) =>
+    Call.ByName(`${WORKSPACE_SVC}.ResolveSyncConflictsWithMerge`, resolutions, mergedContents ?? {}),
   subscribeSyncStatus: (handler) => {
     const cancel = Events.On("sync:status", (ev: { data?: unknown }) => {
       if (ev?.data && typeof ev.data === "object") {

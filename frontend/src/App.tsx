@@ -211,6 +211,7 @@ export interface WorkspaceGateway {
   }>;
   resolveSyncConflicts?: (
     resolutions: Record<string, ConflictResolutionChoice>,
+    mergedContents?: Record<string, string>,
   ) => Promise<{
     status: { state: string; label: string; pendingCount?: number; errorMessage?: string };
     conflicts: SyncConflictItem[];
@@ -2536,8 +2537,10 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           isOpen={conflictModalOpen}
           conflicts={syncConflicts}
           onClose={() => setConflictModalOpen(false)}
-          onResolve={async (resolutions) => {
-            const res = await workspaceGateway.resolveSyncConflicts!(resolutions);
+          onResolve={async (resolutions, mergedContents) => {
+            const res = mergedContents
+              ? await workspaceGateway.resolveSyncConflicts!(resolutions, mergedContents)
+              : await workspaceGateway.resolveSyncConflicts!(resolutions);
             const remaining = res.conflicts ?? [];
             setSyncConflicts(remaining);
             setSyncStatus(mapBackendSyncStatus(res.status));

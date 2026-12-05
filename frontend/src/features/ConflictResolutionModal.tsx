@@ -1,7 +1,7 @@
 import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ThemeIcon } from "../theme";
 
-export type ConflictResolutionChoice = "keep_local" | "keep_remote" | "keep_both";
+export type ConflictResolutionChoice = "keep_local" | "keep_remote" | "keep_both" | "use_merged";
 
 export interface SyncConflictItem {
   path: string;
@@ -9,13 +9,43 @@ export interface SyncConflictItem {
   remoteUpdatedAt: string;
   localPreview: string;
   remotePreview: string;
+  localContent?: string;
+  remoteContent?: string;
+  baseContent?: string;
+  mergedPreview?: string;
+  isBinary?: boolean;
 }
 
 export interface ConflictResolutionModalProps {
   isOpen: boolean;
   conflicts: SyncConflictItem[];
-  onResolve: (resolutions: Record<string, ConflictResolutionChoice>) => Promise<void>;
+  onResolve: (
+    resolutions: Record<string, ConflictResolutionChoice>,
+    mergedContents?: Record<string, string>,
+  ) => Promise<void>;
   onClose: () => void;
+}
+
+function hasConflictMarkers(text: string): boolean {
+  return /^(<<<<<<< |=======$|>>>>>>> )/m.test(text);
+}
+
+function stripConflictMarkersKeepBoth(text: string): string {
+  return text
+    .split("\n")
+    .filter((line) => !line.startsWith("<<<<<<< ") && line !== "=======" && !line.startsWith(">>>>>>> "))
+    .join("\n");
+}
+
+function buildInitialMergedContents(conflicts: SyncConflictItem[]): Record<string, string> {
+  const initial: Record<string, string> = {};
+  for (const conflict of conflicts) {
+    if (!conflict.isBinary) {
+      initial[conflict.path] =
+        conflict.mergedPreview ?? conflict.localContent ?? conflict.localPreview ?? "";
+    }
+  }
+  return initial;
 }
 
 function buildInitialResolutions(
@@ -38,12 +68,16 @@ export function ConflictResolutionModal({
   const [resolutions, setResolutions] = useState<Record<string, ConflictResolutionChoice>>(() =>
     buildInitialResolutions(conflicts),
   );
+  const [mergedContents, setMergedContents] = useState<Record<string, string>>(() =>
+    buildInitialMergedContents(conflicts),
+  );
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
     if (isOpen) {
       setResolutions(buildInitialResolutions(conflicts));
+      setMergedContents(buildInitialMergedContents(conflicts));
       setError(null);
       setIsBusy(false);
     }
@@ -74,17 +108,35 @@ export function ConflictResolutionModal({
     }));
   };
 
+  const hasUnresolvedMarkers = conflicts.some((conflict) => {
+    const choice = resolutions[conflict.path] ?? "keep_local";
+    if (choice !== "use_merged") return false;
+    return hasConflictMarkers(mergedContents[conflict.path] ?? "");
+  });
+
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (isBusy || conflicts.length === 0) {
+    if (isBusy || conflicts.length === 0 || hasUnresolvedMarkers) {
       return;
     }
 
     setIsBusy(true);
     setError(null);
     try {
-      const merged = { ...buildInitialResolutions(conflicts), ...resolutions };
-      await onResolve(merged);
+      const finalResolutions = { ...buildInitialResolutions(conflicts), ...resolutions };
+      const selectedMerged: Record<string, string> = {};
+      let hasManualMerge = false;
+      for (const conflict of conflicts) {
+        if (finalResolutions[conflict.path] === "use_merged") {
+          hasManualMerge = true;
+          selectedMerged[conflict.path] = mergedContents[conflict.path] ?? "";
+        }
+      }
+      if (hasManualMerge) {
+        await onResolve(finalResolutions, selectedMerged);
+      } else {
+        await onResolve(finalResolutions);
+      }
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to apply conflict resolutions");
@@ -178,6 +230,9 @@ export function ConflictResolutionModal({
                       <option value="keep_local">Keep Local</option>
                       <option value="keep_remote">Keep Remote</option>
                       <option value="keep_both">Keep Both (Conflict Copy)</option>
+                      {!conflict.isBinary && (conflict.mergedPreview !== undefined || conflict.localContent !== undefined) ? (
+                        <option value="use_merged">Merge Manually</option>
+                      ) : null}
                     </select>
                   </div>
 
@@ -216,7 +271,7 @@ export function ConflictResolutionModal({
                           overflowY: "auto",
                         }}
                       >
-                        {conflict.localPreview}
+                        {conflict.localContent ?? conflict.localPreview}
                       </pre>
                     </div>
 
@@ -248,10 +303,98 @@ export function ConflictResolutionModal({
                           overflowY: "auto",
                         }}
                       >
-                        {conflict.remotePreview}
+                        {conflict.remoteContent ?? conflict.remotePreview}
                       </pre>
                     </div>
                   </div>
+
+                  {choice === "use_merged" ? (
+                    <div
+                      style={{
+                        background: "var(--bd-bg-app, #21252b)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
+                        borderRadius: "4px",
+                        padding: "8px",
+                        display: "flex",
+                        flexDirection: "column",
+                        gap: "6px",
+                      }}
+                    >
+                      <div className="bd-daily-card-header" style={{ fontSize: "11px" }}>
+                        <strong style={{ color: "var(--bd-link-color, #61afef)" }}>
+                          Merged Result
+                        </strong>
+                        <div style={{ display: "flex", gap: "6px", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            className="bd-btn"
+                            disabled={isBusy}
+                            onClick={() =>
+                              setMergedContents((prev) => ({
+                                ...prev,
+                                [conflict.path]: conflict.localContent ?? conflict.localPreview,
+                              }))
+                            }
+                          >
+                            Use Local
+                          </button>
+                          <button
+                            type="button"
+                            className="bd-btn"
+                            disabled={isBusy}
+                            onClick={() =>
+                              setMergedContents((prev) => ({
+                                ...prev,
+                                [conflict.path]: conflict.remoteContent ?? conflict.remotePreview,
+                              }))
+                            }
+                          >
+                            Use Remote
+                          </button>
+                          <button
+                            type="button"
+                            className="bd-btn"
+                            disabled={isBusy}
+                            onClick={() =>
+                              setMergedContents((prev) => ({
+                                ...prev,
+                                [conflict.path]: stripConflictMarkersKeepBoth(
+                                  prev[conflict.path] ?? "",
+                                ),
+                              }))
+                            }
+                          >
+                            Keep Both Sections
+                          </button>
+                        </div>
+                      </div>
+                      <textarea
+                        aria-label={`Merged result for ${conflict.path}`}
+                        className="bd-input"
+                        rows={8}
+                        disabled={isBusy}
+                        value={mergedContents[conflict.path] ?? ""}
+                        onChange={(e) =>
+                          setMergedContents((prev) => ({
+                            ...prev,
+                            [conflict.path]: e.target.value,
+                          }))
+                        }
+                        style={{
+                          width: "100%",
+                          fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
+                          fontSize: "11px",
+                          lineHeight: 1.45,
+                          resize: "vertical",
+                        }}
+                      />
+                      {hasConflictMarkers(mergedContents[conflict.path] ?? "") ? (
+                        <div style={{ fontSize: "11px", color: "var(--bd-danger-text, #e06c75)" }}>
+                          Remove conflict markers (&lt;&lt;&lt;&lt;&lt;&lt;&lt;, =======, &gt;&gt;&gt;&gt;&gt;&gt;&gt;) before applying.
+                        </div>
+                      ) : null}
+                    </div>
+                  ) : null}
                 </div>
               );
             })
@@ -270,7 +413,7 @@ export function ConflictResolutionModal({
             <button
               type="submit"
               className="bd-btn bd-btn-primary"
-              disabled={isBusy || conflicts.length === 0}
+              disabled={isBusy || conflicts.length === 0 || hasUnresolvedMarkers}
             >
               {isBusy ? "Applying..." : "Apply Resolutions"}
             </button>

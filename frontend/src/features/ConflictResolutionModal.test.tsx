@@ -147,4 +147,53 @@ describe("ConflictResolutionModal", () => {
       expect(onClose).toHaveBeenCalledTimes(2);
     });
   });
+
+  it("supports interactive manual merge with conflict-marker guard and Keep Both Sections helper", async () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+    const mergeConflict: SyncConflictItem[] = [
+      {
+        path: "notes/shared.md",
+        localUpdatedAt: "2026-12-05T10:00:00Z",
+        remoteUpdatedAt: "2026-12-05T10:05:00Z",
+        localPreview: "Local line",
+        remotePreview: "Remote line",
+        localContent: "# Shared\n\nLocal line\n",
+        remoteContent: "# Shared\n\nRemote line\n",
+        mergedPreview: "# Shared\n\n<<<<<<< Local\nLocal line\n=======\nRemote line\n>>>>>>> Remote\n",
+      },
+    ];
+
+    render(
+      <ConflictResolutionModal
+        isOpen
+        conflicts={mergeConflict}
+        onResolve={onResolve}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Resolution for notes/shared.md"), {
+      target: { value: "use_merged" },
+    });
+
+    const editor = screen.getByLabelText("Merged result for notes/shared.md") as HTMLTextAreaElement;
+    expect(editor.value).toContain("<<<<<<< Local");
+    expect(screen.getByRole("button", { name: /Apply Resolutions/i })).toBeDisabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Keep Both Sections/i }));
+    expect(editor.value).not.toContain("<<<<<<< Local");
+    expect(editor.value).toContain("Local line");
+    expect(editor.value).toContain("Remote line");
+    expect(screen.getByRole("button", { name: /Apply Resolutions/i })).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", { name: /Apply Resolutions/i }));
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledWith(
+        { "notes/shared.md": "use_merged" },
+        { "notes/shared.md": editor.value },
+      );
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

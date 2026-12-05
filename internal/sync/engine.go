@@ -19,7 +19,10 @@ import (
 	"github.com/darin/braindump/internal/sync/remote"
 )
 
-const syncStateFile = ".braindump/sync-state.json"
+const (
+	syncStateFile = ".braindump/sync-state.json"
+	syncBaseDir   = ".braindump/sync-base"
+)
 
 type localSyncState struct {
 	LastSyncedAt time.Time         `json:"lastSyncedAt"`
@@ -75,7 +78,7 @@ func (e *Engine) SyncOnce(
 	store remote.RemoteStore,
 	pendingDeletes []string,
 ) (SyncResult, error) {
-	return e.syncInternal(ctx, mindID, e2eeEnabled, store, pendingDeletes, nil)
+	return e.syncInternal(ctx, mindID, e2eeEnabled, store, pendingDeletes, nil, nil)
 }
 
 // ResolveConflicts applies explicit per-file conflict resolutions and completes sync.
@@ -86,12 +89,29 @@ func (e *Engine) ResolveConflicts(
 	store remote.RemoteStore,
 	resolutions map[string]ConflictResolution,
 ) (SyncResult, error) {
+	return e.ResolveConflictsWithContent(ctx, mindID, e2eeEnabled, store, resolutions, nil)
+}
+
+// ResolveConflictsWithContent applies per-file conflict resolutions, including user-merged text content, and completes sync.
+func (e *Engine) ResolveConflictsWithContent(
+	ctx context.Context,
+	mindID string,
+	e2eeEnabled bool,
+	store remote.RemoteStore,
+	resolutions map[string]ConflictResolution,
+	mergedContents map[string]string,
+) (SyncResult, error) {
 	for relPath, res := range resolutions {
-		if res != ResolutionKeepLocal && res != ResolutionKeepRemote && res != ResolutionKeepBoth {
+		if res != ResolutionKeepLocal && res != ResolutionKeepRemote && res != ResolutionKeepBoth && res != ResolutionUseMerged {
 			return SyncResult{}, fmt.Errorf("%w: %q for %s", ErrInvalidResolution, res, relPath)
 		}
+		if res == ResolutionUseMerged {
+			if _, ok := mergedContents[relPath]; !ok {
+				return SyncResult{}, fmt.Errorf("%w: missing merged content for %s", ErrInvalidResolution, relPath)
+			}
+		}
 	}
-	return e.syncInternal(ctx, mindID, e2eeEnabled, store, nil, resolutions)
+	return e.syncInternal(ctx, mindID, e2eeEnabled, store, nil, resolutions, mergedContents)
 }
 
 func (e *Engine) failWithState(mindID string, state State, label string, err error) (SyncResult, error) {
@@ -112,6 +132,7 @@ func (e *Engine) syncInternal(
 	store remote.RemoteStore,
 	pendingDeletes []string,
 	resolutions map[string]ConflictResolution,
+	mergedContents map[string]string,
 ) (SyncResult, error) {
 	if store == nil {
 		return SyncResult{}, errors.New("sync: RemoteStore is required")
@@ -242,11 +263,12 @@ func (e *Engine) syncInternal(
 	sort.Strings(allPaths)
 
 	type plannedAction struct {
-		kind     string // "upload", "download", "delete_remote", "delete_local", "keep_both", "noop"
-		relPath  string
-		loc      localFile
-		rem      decodedEntry
-		copyPath string
+		kind       string // "upload", "download", "delete_remote", "delete_local", "keep_both", "write_and_upload", "noop"
+		relPath    string
+		loc        localFile
+		rem        decodedEntry
+		copyPath   string
+		mergedData []byte
 	}
 
 	now := e.clock.Now().UTC()
@@ -337,25 +359,71 @@ func (e *Engine) syncInternal(
 				case ResolutionKeepBoth:
 					copyPath := uniqueConflictCopyPath(relPath, now, localByPath)
 					actions = append(actions, plannedAction{kind: "keep_both", relPath: relPath, loc: loc, rem: rem, copyPath: copyPath})
+				case ResolutionUseMerged:
+					mergedText := mergedContents[relPath]
+					actions = append(actions, plannedAction{kind: "write_and_upload", relPath: relPath, loc: loc, rem: rem, mergedData: []byte(mergedText)})
 				}
 				continue
 			}
 
-			localPreview, _ := e.readPreview(ctx, relPath)
+			localRaw, localReadErr := e.fs.ReadFile(ctx, relPath)
+			localPreview := ""
+			if localReadErr == nil {
+				localPreview = previewText(localRaw, 400)
+			}
+
+			var remotePlain []byte
+			var dlErr error
 			remotePreview := "[unavailable]"
-			if remotePlain, dlErr := e.downloadRemoteFile(ctx, rem.entry.ObjectKey, rem.plainSHA, cipher, store); dlErr != nil {
+			remotePlain, dlErr = e.downloadRemoteFile(ctx, rem.entry.ObjectKey, rem.plainSHA, cipher, store)
+			if dlErr != nil {
 				e.logger.Warn("failed fetching remote conflict preview", "path", relPath, "err", dlErr)
 				remotePreview = fmt.Sprintf("[preview unavailable: %v]", dlErr)
 			} else {
 				remotePreview = previewText(remotePlain, 400)
 			}
-			conflicts = append(conflicts, ConflictItem{
+
+			item := ConflictItem{
 				Path:            relPath,
 				LocalUpdatedAt:  loc.modTime,
 				RemoteUpdatedAt: rem.entry.UpdatedAt,
 				LocalPreview:    localPreview,
 				RemotePreview:   remotePreview,
-			})
+			}
+
+			if localReadErr == nil && dlErr == nil && isMergeableText(relPath, localRaw) && isMergeableText(relPath, remotePlain) {
+				item.LocalContent = string(localRaw)
+				item.RemoteContent = string(remotePlain)
+				baseText := ""
+				if knownSHA != "" {
+					if baseRaw, ok := e.loadBaseSnapshot(ctx, knownSHA); ok && isMergeableText(relPath, baseRaw) {
+						baseText = string(baseRaw)
+						item.BaseContent = baseText
+						mergedText, hasConflict := ThreeWayMerge(baseText, item.LocalContent, item.RemoteContent)
+						if !hasConflict {
+							actions = append(actions, plannedAction{
+								kind:       "write_and_upload",
+								relPath:    relPath,
+								loc:        loc,
+								rem:        rem,
+								mergedData: []byte(mergedText),
+							})
+							continue
+						}
+						item.MergedPreview = mergedText
+					} else {
+						mergedText, _ := ThreeWayMerge("", item.LocalContent, item.RemoteContent)
+						item.MergedPreview = mergedText
+					}
+				} else {
+					mergedText, _ := ThreeWayMerge("", item.LocalContent, item.RemoteContent)
+					item.MergedPreview = mergedText
+				}
+			} else {
+				item.IsBinary = true
+			}
+
+			conflicts = append(conflicts, item)
 		}
 	}
 
@@ -406,6 +474,7 @@ func (e *Engine) syncInternal(
 			}
 			if act.loc.sha256 != "" {
 				nextKnown[act.relPath] = act.loc.sha256
+				e.ensureBaseSnapshotFromDisk(ctx, act.relPath, act.loc.sha256)
 			}
 
 		case "delete_remote":
@@ -457,6 +526,7 @@ func (e *Engine) syncInternal(
 			}
 			nextFiles[rKey] = entry
 			nextKnown[act.relPath] = act.loc.sha256
+			e.saveBaseSnapshot(ctx, act.relPath, act.loc.sha256, raw)
 			result.Uploaded++
 			emitProgress()
 
@@ -468,9 +538,26 @@ func (e *Engine) syncInternal(
 			if wErr := e.fs.WriteFileAtomic(ctx, act.relPath, plain, writeScopeForPath(act.relPath)); wErr != nil {
 				return e.failWithState(mindID, StateAuthError, "Local Write Error", wErr)
 			}
+			plainSHA := sha256Hex(plain)
 			nextFiles[act.rem.remoteKey] = act.rem.entry
-			nextKnown[act.relPath] = sha256Hex(plain)
+			nextKnown[act.relPath] = plainSHA
+			e.saveBaseSnapshot(ctx, act.relPath, plainSHA, plain)
 			result.Downloaded++
+			emitProgress()
+
+		case "write_and_upload":
+			if wErr := e.fs.WriteFileAtomic(ctx, act.relPath, act.mergedData, writeScopeForPath(act.relPath)); wErr != nil {
+				return e.failWithState(mindID, StateAuthError, "Local Write Error", wErr)
+			}
+			mergedSHA := sha256Hex(act.mergedData)
+			entry, rKey, upErr := e.uploadLocalFile(ctx, act.relPath, act.mergedData, mergedSHA, act.rem.remoteKey, cipher, store, now)
+			if upErr != nil {
+				return e.failWithState(mindID, StateOffline, "Upload Failed", upErr)
+			}
+			nextFiles[rKey] = entry
+			nextKnown[act.relPath] = mergedSHA
+			e.saveBaseSnapshot(ctx, act.relPath, mergedSHA, act.mergedData)
+			result.Uploaded++
 			emitProgress()
 
 		case "keep_both":
@@ -688,6 +775,44 @@ func (e *Engine) saveLocalState(ctx context.Context, st localSyncState) error {
 		return err
 	}
 	return e.fs.WriteFileAtomic(ctx, syncStateFile, raw, ports.WriteScopeSystem)
+}
+
+func (e *Engine) loadBaseSnapshot(ctx context.Context, sha string) ([]byte, bool) {
+	if sha == "" {
+		return nil, false
+	}
+	raw, err := e.fs.ReadFile(ctx, path.Join(syncBaseDir, sha))
+	if err != nil {
+		return nil, false
+	}
+	return raw, true
+}
+
+func (e *Engine) saveBaseSnapshot(ctx context.Context, relPath, sha string, data []byte) {
+	if sha == "" || !isMergeableText(relPath, data) {
+		return
+	}
+	if _, ok := e.loadBaseSnapshot(ctx, sha); ok {
+		return
+	}
+	basePath := path.Join(syncBaseDir, sha)
+	if err := e.fs.WriteFileAtomic(ctx, basePath, data, ports.WriteScopeSystem); err != nil {
+		e.logger.Warn("failed caching sync base snapshot", "path", relPath, "err", err)
+	}
+}
+
+func (e *Engine) ensureBaseSnapshotFromDisk(ctx context.Context, relPath, sha string) {
+	if sha == "" {
+		return
+	}
+	if _, ok := e.loadBaseSnapshot(ctx, sha); ok {
+		return
+	}
+	raw, err := e.fs.ReadFile(ctx, relPath)
+	if err != nil {
+		return
+	}
+	e.saveBaseSnapshot(ctx, relPath, sha, raw)
 }
 
 func (e *Engine) emitStatus(ev StatusEvent) {

@@ -10,4 +10,9 @@ export interface ConflictItem {
     "remoteUpdatedAt": string;
     "localPreview": string;
     "remotePreview": string;
+    "localContent"?: string;
+    "remoteContent"?: string;
+    "baseContent"?: string;
+    "mergedPreview"?: string;
+    "isBinary"?: boolean;
 }

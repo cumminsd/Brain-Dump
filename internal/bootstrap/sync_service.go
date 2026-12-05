@@ -409,23 +409,41 @@ func (s *WorkspaceService) TestSyncConnection(ctx context.Context, cfg SyncSetti
 
 // TriggerSync executes one bidirectional sync pass for the active Mind.
 func (s *WorkspaceService) TriggerSync(ctx context.Context) (SyncRunResultDTO, error) {
-	return s.runSync(ctx, nil)
+	return s.runSync(ctx, nil, nil)
 }
 
 // ResolveSyncConflicts applies per-file conflict resolutions and finishes syncing.
 func (s *WorkspaceService) ResolveSyncConflicts(ctx context.Context, resolutions map[string]string) (SyncRunResultDTO, error) {
+	return s.ResolveSyncConflictsWithMerge(ctx, resolutions, nil)
+}
+
+// ResolveSyncConflictsWithMerge applies per-file conflict resolutions (including merged text content) and finishes syncing.
+func (s *WorkspaceService) ResolveSyncConflictsWithMerge(
+	ctx context.Context,
+	resolutions map[string]string,
+	mergedContents map[string]string,
+) (SyncRunResultDTO, error) {
 	parsed := make(map[string]sync.ConflictResolution, len(resolutions))
 	for p, r := range resolutions {
 		cr := sync.ConflictResolution(r)
-		if cr != sync.ResolutionKeepLocal && cr != sync.ResolutionKeepRemote && cr != sync.ResolutionKeepBoth {
+		if cr != sync.ResolutionKeepLocal && cr != sync.ResolutionKeepRemote && cr != sync.ResolutionKeepBoth && cr != sync.ResolutionUseMerged {
 			return SyncRunResultDTO{}, fmt.Errorf("%w: %q for %s", sync.ErrInvalidResolution, r, p)
+		}
+		if cr == sync.ResolutionUseMerged {
+			if _, ok := mergedContents[p]; !ok {
+				return SyncRunResultDTO{}, fmt.Errorf("%w: missing merged content for %s", sync.ErrInvalidResolution, p)
+			}
 		}
 		parsed[p] = cr
 	}
-	return s.runSync(ctx, parsed)
+	return s.runSync(ctx, parsed, mergedContents)
 }
 
-func (s *WorkspaceService) runSync(ctx context.Context, resolutions map[string]sync.ConflictResolution) (SyncRunResultDTO, error) {
+func (s *WorkspaceService) runSync(
+	ctx context.Context,
+	resolutions map[string]sync.ConflictResolution,
+	mergedContents map[string]string,
+) (SyncRunResultDTO, error) {
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
 		return SyncRunResultDTO{}, err
@@ -477,7 +495,7 @@ func (s *WorkspaceService) runSync(ctx context.Context, resolutions map[string]s
 
 	var res sync.SyncResult
 	if resolutions != nil {
-		res, err = eng.ResolveConflicts(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, resolutions)
+		res, err = eng.ResolveConflictsWithContent(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, resolutions, mergedContents)
 	} else {
 		res, err = eng.SyncOnce(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, nil)
 	}

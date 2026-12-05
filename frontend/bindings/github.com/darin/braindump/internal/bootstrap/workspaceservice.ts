@@ -324,6 +324,13 @@ export function ResolveSyncConflicts(resolutions: { [_ in string]?: string } | n
 }
 
 /**
+ * ResolveSyncConflictsWithMerge applies per-file conflict resolutions (including merged text content) and finishes syncing.
+ */
+export function ResolveSyncConflictsWithMerge(resolutions: { [_ in string]?: string } | null, mergedContents: { [_ in string]?: string } | null): $CancellablePromise<$models.SyncRunResultDTO> {
+    return $Call.ByID(878357462, resolutions, mergedContents);
+}
+
+/**
  * ResolveWikiLink resolves a [[WikiLink]] target by exact path, filename stem, or YAML frontmatter alias/aliases.
  */
 export function ResolveWikiLink(target: string): $CancellablePromise<string> {
