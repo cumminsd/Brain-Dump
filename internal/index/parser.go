@@ -228,6 +228,18 @@ func parseFrontmatterBlock(lines []string) (Frontmatter, []fmLinkEntry, int, int
 		case "audio":
 			fm.Audio = unquoteYAMLValue(rest)
 			audioLine = lineNum
+		case "exclude_todos", "ignore_todos":
+			val := strings.ToLower(strings.TrimSpace(unquoteYAMLValue(rest)))
+			if val == "true" || val == "1" || val == "yes" {
+				fm.ExcludeTodos = true
+			} else if val == "false" || val == "0" || val == "no" {
+				fm.ExcludeTodos = false
+			}
+		case "todos":
+			val := strings.ToLower(strings.TrimSpace(unquoteYAMLValue(rest)))
+			if val == "false" || val == "0" || val == "no" {
+				fm.ExcludeTodos = true
+			}
 		case "links":
 			if rest == "" {
 				activeListKey = "links"
@@ -820,8 +832,8 @@ func ParseMarkdown(relPath string, raw []byte) (*ParsedDocument, error) {
 			i = end - 1
 		}
 
-		// 5. Extract inline Todo (- [ ] / - [x]).
-		if prefixOffset < len(line) && !codeMask[prefixOffset] {
+		// 5. Extract inline Todo (- [ ] / - [x]) unless excluded by frontmatter.
+		if !fm.ExcludeTodos && prefixOffset < len(line) && !codeMask[prefixOffset] {
 			if todo, ok := parseTodoLine(cleanRel, line, lineNum, prefixOffset, codeMask, todoBodyOccurrences); ok {
 				doc.Todos = append(doc.Todos, todo)
 			}

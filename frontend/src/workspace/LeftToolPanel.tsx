@@ -682,11 +682,13 @@ export function LeftToolPanel({
             flexDirection: "column",
             padding: "10px",
             fontSize: "var(--bd-font-size-system, 12px)",
-            overflowY: "auto",
+            overflow: "hidden",
+            minHeight: 0,
           }}
         >
           <div
             style={{
+              flexShrink: 0,
               fontSize: "11px",
               textTransform: "uppercase",
               color: "#7f848e",
@@ -766,11 +768,13 @@ export function LeftToolPanel({
                   display: "flex",
                   flexDirection: "column",
                   gap: "6px",
-                  minHeight: "100%",
+                  flex: 1,
+                  minHeight: 0,
+                  overflow: "hidden",
                   outline: dropTargetFolder === "" ? "1px dashed var(--bd-link-color, #61afef)" : "none",
                 }}
               >
-                <div style={{ display: "flex", alignItems: "center", gap: "4px" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: "4px", flexShrink: 0 }}>
                   <div style={{ position: "relative", flex: 1, minWidth: 0 }}>
                     <input
                       type="search"
@@ -840,7 +844,7 @@ export function LeftToolPanel({
                     No matching files.
                   </div>
                 ) : (
-                  <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
+                  <ul style={{ listStyle: "none", padding: 0, margin: 0, flex: 1, minHeight: 0, overflowY: "auto" }}>
                   {visibleRows.map(({ item, depth }) => {
                     const indentPx = 6 + depth * 14;
                     if (item.isProtectedEvents) {
@@ -994,8 +998,28 @@ export function LeftToolPanel({
             );
           })()}
 
+          {state.activeTool !== "explorer" && (
+            <div
+              style={{
+                flex: 1,
+                minHeight: 0,
+                overflowY:
+                  state.activeTool === "todos" || state.activeTool === "calendar" ? "hidden" : "auto",
+                display: "flex",
+                flexDirection: "column",
+              }}
+            >
           {state.activeTool === "calendar" && (
-            <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+            <div
+              style={{
+                display: "flex",
+                flexDirection: "column",
+                gap: "10px",
+                flex: 1,
+                minHeight: 0,
+                overflow: "hidden",
+              }}
+            >
               <div
                 style={{
                   display: "flex",
@@ -1126,7 +1150,8 @@ export function LeftToolPanel({
                   const isSelected = cell.date === selectedDate;
                   const isToday = cell.date === resolvedToday;
                   const dayEventCount = eventsByDate.get(cell.date)?.length ?? 0;
-                  const dotCount = Math.min(dayEventCount, 5);
+                  const dotCount =
+                    dayEventCount === 0 ? 0 : dayEventCount <= 2 ? 1 : dayEventCount <= 5 ? 2 : 3;
                   return (
                     <button
                       key={cell.date}
@@ -1205,6 +1230,9 @@ export function LeftToolPanel({
                   display: "flex",
                   flexDirection: "column",
                   gap: "6px",
+                  flex: 1,
+                  minHeight: 0,
+                  overflow: "hidden",
                 }}
               >
                 <div
@@ -1212,10 +1240,21 @@ export function LeftToolPanel({
                     fontSize: "0.85em",
                     fontWeight: 600,
                     color: "var(--bd-text-muted, #9da5b4)",
+                    flexShrink: 0,
                   }}
                 >
                   {selectedDayEvents.length > 0 ? `Events · ${selectedDate}` : `No events · ${selectedDate}`}
                 </div>
+                <div
+                  style={{
+                    flex: 1,
+                    minHeight: 0,
+                    overflowY: "auto",
+                    display: "flex",
+                    flexDirection: "column",
+                    gap: "6px",
+                  }}
+                >
                 {selectedDayEvents.map((ev) => (
                   <button
                     key={ev.path}
@@ -1269,6 +1308,7 @@ export function LeftToolPanel({
                     </span>
                   </button>
                 ))}
+                </div>
               </div>
 
               <button
@@ -1277,6 +1317,7 @@ export function LeftToolPanel({
                   onOpenUri?.(`daily://${selectedDate}`, selectedDate);
                 }}
                 style={{
+                  flexShrink: 0,
                   background: "var(--bd-bg-active, #2c313c)",
                   color: "var(--bd-link-color, #61afef)",
                   border: "1px solid var(--bd-border, #282c34)",
@@ -1450,8 +1491,7 @@ export function LeftToolPanel({
             ) : null,
           )}
 
-          {state.activeTool !== "explorer" &&
-            state.activeTool !== "calendar" &&
+          {state.activeTool !== "calendar" &&
             state.activeTool !== "todos" &&
             state.activeTool !== "search" &&
             state.activeTool !== "settings" &&
@@ -1462,6 +1502,8 @@ export function LeftToolPanel({
                 Active tool: <strong>{state.activeTool}</strong>
               </div>
             )}
+            </div>
+          )}
 
           <div
             role="separator"

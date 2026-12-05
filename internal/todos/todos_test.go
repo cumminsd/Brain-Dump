@@ -423,3 +423,47 @@ func TestService_UpdateTodoProperties_ErrorPathsAndProtectedDirs(t *testing.T) {
 		t.Fatalf("expected ErrInvalidTodoInput for newline in property key, got %v", err)
 	}
 }
+
+func TestParseDocument_SkipsTodosWhenFrontmatterExcludesTodos(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		raw  string
+		want int
+	}{
+		{
+			name: "exclude_todos true",
+			raw:  "---\nexclude_todos: true\n---\n\n# Example\n- [ ] Sample checkbox\n",
+			want: 0,
+		},
+		{
+			name: "ignore_todos true",
+			raw:  "---\nignore_todos: true\n---\n\n# Example\n- [ ] Sample checkbox\n",
+			want: 0,
+		},
+		{
+			name: "todos false",
+			raw:  "---\ntodos: false\n---\n\n# Example\n- [ ] Sample checkbox\n",
+			want: 0,
+		},
+		{
+			name: "exclude_todos false",
+			raw:  "---\nexclude_todos: false\n---\n\n# Real\n- [ ] Real task\n",
+			want: 1,
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := todos.ParseDocument("notes/example.md", []byte(tc.raw))
+			if err != nil {
+				t.Fatalf("ParseDocument failed: %v", err)
+			}
+			if len(got) != tc.want {
+				t.Fatalf("len(got) = %d, want %d: %+v", len(got), tc.want, got)
+			}
+		})
+	}
+}

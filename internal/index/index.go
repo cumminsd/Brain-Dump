@@ -164,13 +164,14 @@ type ParsedEventMeta struct {
 }
 
 type Frontmatter struct {
-	Type      string
-	ID        string
-	CreatedAt string
-	Title     string
-	Links     []string
-	Tags      []string
-	Audio     string
+	Type         string
+	ID           string
+	CreatedAt    string
+	Title        string
+	Links        []string
+	Tags         []string
+	Audio        string
+	ExcludeTodos bool
 }
 
 type ParsedDocument struct {

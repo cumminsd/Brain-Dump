@@ -2117,7 +2117,16 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         markdown={editingPropertiesUri ? (noteBuffers[editingPropertiesUri] ?? "") : ""}
         onSave={(nextMarkdown) => {
           if (editingPropertiesUri) {
-            handleNoteChange(editingPropertiesUri, nextMarkdown);
+            const targetUri = editingPropertiesUri;
+            handleNoteChange(targetUri, nextMarkdown);
+            if (workspaceGateway?.saveNote) {
+              void workspaceGateway
+                .saveNote(targetUri, nextMarkdown)
+                .then(() => refreshWorkspaceFilesAndTodos())
+                .catch(() => {
+                  // Debounced save in handleNoteChange will surface persistent errors.
+                });
+            }
           }
         }}
         onClose={() => setEditingPropertiesUri(null)}

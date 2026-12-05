@@ -102,8 +102,12 @@ export function TodoBoardView({
   }, [todos, filter, search, groupBy, isCompleted]);
 
   return (
-    <section className="bd-feature-panel" aria-label={title}>
-      <header className="bd-feature-toolbar">
+    <section
+      className="bd-feature-panel"
+      aria-label={title}
+      style={{ height: "100%", minHeight: 0, overflow: "hidden" }}
+    >
+      <header className="bd-feature-toolbar" style={{ flexShrink: 0 }}>
         <strong>{title}</strong>
         <div className="bd-feature-controls">
           <input
@@ -138,79 +142,91 @@ export function TodoBoardView({
         </div>
       </header>
 
-      {toggleError ? (
-        <div role="alert" className="bd-alert-error">
-          Failed to update todo: {toggleError}
-        </div>
-      ) : null}
-
-      {groups.length === 0 ? (
-        <p style={{ color: "#7f848e" }}>No todos match the current filter.</p>
-      ) : (
-        groups.map((group) => (
-          <div
-            key={group.key}
-            className="bd-todo-group"
-            data-testid={`todo-group-${group.key}`}
-          >
-            <div className="bd-todo-group-header">
-              {group.label} ({group.items.length})
-            </div>
-            {group.items.map((todo) => {
-              const completed = isCompleted(todo.id, todo.completed);
-              return (
-                <div
-                  key={todo.id}
-                  className={`bd-todo-row${completed ? " bd-todo-row--completed" : ""}`}
-                >
-                  <div className="bd-todo-main">
-                    <input
-                      type="checkbox"
-                      checked={completed}
-                      aria-label={`Toggle todo ${todo.text}`}
-                      onChange={(e) => {
-                        void handleToggle(todo.id, e.target.checked);
-                      }}
-                    />
-                    <span className="bd-todo-text">{todo.text}</span>
-                    {todo.category ? (
-                      <span className="bd-pill bd-pill-category">{todo.category}</span>
-                    ) : null}
-                    {todo.priority ? (
-                      <span className="bd-pill bd-pill-priority">
-                        priority: {todo.priority}
-                      </span>
-                    ) : null}
-                    {todo.due ? <span className="bd-pill">due: {todo.due}</span> : null}
-                    {todo.properties
-                      ? Object.entries(todo.properties)
-                          .filter(([k]) => !["category", "priority", "due"].includes(k.toLowerCase()))
-                          .map(([key, value]) => {
-                            const customRenderer = resolvePropertyRenderer?.(key);
-                            return (
-                              <span key={key} className="bd-pill">
-                                {customRenderer
-                                  ? customRenderer({ todoId: todo.id, key, value })
-                                  : `${key}: ${value}`}
-                              </span>
-                            );
-                          })
-                      : null}
-                  </div>
-                  <button
-                    type="button"
-                    className="bd-btn-link"
-                    onClick={() => onOpenSource(todo.sourcePath)}
-                  >
-                    {todo.sourceLabel}
-                    {todo.linkedNoteLabel ? ` • ${todo.linkedNoteLabel}` : ""}
-                  </button>
-                </div>
-              );
-            })}
+      <div
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          display: "flex",
+          flexDirection: "column",
+          gap: "12px",
+        }}
+      >
+        {toggleError ? (
+          <div role="alert" className="bd-alert-error">
+            Failed to update todo: {toggleError}
           </div>
-        ))
-      )}
+        ) : null}
+
+        {groups.length === 0 ? (
+          <p style={{ color: "#7f848e" }}>No todos match the current filter.</p>
+        ) : (
+          groups.map((group) => (
+            <div
+              key={group.key}
+              className="bd-todo-group"
+              data-testid={`todo-group-${group.key}`}
+            >
+              <div className="bd-todo-group-header">
+                {group.label} ({group.items.length})
+              </div>
+              {group.items.map((todo) => {
+                const completed = isCompleted(todo.id, todo.completed);
+                return (
+                  <div
+                    key={todo.id}
+                    className={`bd-todo-row${completed ? " bd-todo-row--completed" : ""}`}
+                  >
+                    <div className="bd-todo-main">
+                      <input
+                        type="checkbox"
+                        checked={completed}
+                        aria-label={`Toggle todo ${todo.text}`}
+                        onChange={(e) => {
+                          void handleToggle(todo.id, e.target.checked);
+                        }}
+                      />
+                      <span className="bd-todo-text">{todo.text}</span>
+                      {todo.category ? (
+                        <span className="bd-pill bd-pill-category">{todo.category}</span>
+                      ) : null}
+                      {todo.priority ? (
+                        <span className="bd-pill bd-pill-priority">
+                          priority: {todo.priority}
+                        </span>
+                      ) : null}
+                      {todo.due ? <span className="bd-pill">due: {todo.due}</span> : null}
+                      {todo.properties
+                        ? Object.entries(todo.properties)
+                            .filter(([k]) => !["category", "priority", "due"].includes(k.toLowerCase()))
+                            .map(([key, value]) => {
+                              const customRenderer = resolvePropertyRenderer?.(key);
+                              return (
+                                <span key={key} className="bd-pill">
+                                  {customRenderer
+                                    ? customRenderer({ todoId: todo.id, key, value })
+                                    : `${key}: ${value}`}
+                                </span>
+                              );
+                            })
+                        : null}
+                    </div>
+                    <button
+                      type="button"
+                      className="bd-btn-link"
+                      style={{ paddingLeft: "20px", fontSize: "11px" }}
+                      onClick={() => onOpenSource(todo.sourcePath)}
+                    >
+                      {todo.sourceLabel}
+                      {todo.linkedNoteLabel ? ` • ${todo.linkedNoteLabel}` : ""}
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+          ))
+        )}
+      </div>
     </section>
   );
 }

@@ -243,7 +243,7 @@ function PaneBody({
         }
         scrollPositionsRef.current[activeTabId] = currentTop;
       }}
-      style={{ flex: 1, padding: "16px", overflowY: "auto", minHeight: 0 }}
+      style={{ flex: 1, padding: "4px 0 0 16px", overflowY: "auto", minHeight: 0 }}
     >
       {children}
     </div>
@@ -709,7 +709,8 @@ export function WorkspaceLayout({
             alignItems: "center",
             borderBottom: "1px solid var(--bd-border, #282c34)",
             fontSize: "var(--bd-font-size-tabs, 12px)",
-            overflowX: "auto",
+            overflow: "hidden",
+            minWidth: 0,
           }}
         >
           {pane.tabs.map((tab, tabIdx) => (
@@ -774,7 +775,11 @@ export function WorkspaceLayout({
                 display: "flex",
                 alignItems: "center",
                 gap: "6px",
-                padding: "6px 10px",
+                padding: "6px 8px",
+                flex: "1 1 0",
+                minWidth: "48px",
+                maxWidth: "180px",
+                overflow: "hidden",
                 background: tab.isActive
                   ? "var(--bd-bg-app, #181a1f)"
                   : "var(--bd-bg-surface, #14161a)",
@@ -790,6 +795,7 @@ export function WorkspaceLayout({
             >
               <button
                 type="button"
+                title={getDisplayTabTitle(tab)}
                 onClick={(ev) => {
                   ev.stopPropagation();
                   dispatch({ type: "ACTIVATE_TAB", paneId, tabId: tab.tabId });
@@ -800,6 +806,13 @@ export function WorkspaceLayout({
                   color: "inherit",
                   cursor: "pointer",
                   fontSize: "var(--bd-font-size-tabs, 12px)",
+                  flex: 1,
+                  minWidth: 0,
+                  overflow: "hidden",
+                  textOverflow: "ellipsis",
+                  whiteSpace: "nowrap",
+                  textAlign: "left",
+                  padding: 0,
                 }}
               >
                 {getDisplayTabTitle(tab)}
@@ -826,6 +839,7 @@ export function WorkspaceLayout({
                     display: "inline-flex",
                     alignItems: "center",
                     padding: "2px",
+                    flexShrink: 0,
                   }}
                 >
                   <ThemeIcon name="pin" size={12} />
@@ -847,6 +861,7 @@ export function WorkspaceLayout({
                     display: "inline-flex",
                     alignItems: "center",
                     padding: "2px",
+                    flexShrink: 0,
                   }}
                 >
                   <ThemeIcon name="close" size={12} />
@@ -854,142 +869,6 @@ export function WorkspaceLayout({
               )}
             </div>
           ))}
-
-          <div
-            style={{
-              marginLeft: "auto",
-              display: "flex",
-              alignItems: "center",
-              gap: "4px",
-              padding: "0 6px",
-            }}
-          >
-            <button
-              type="button"
-              aria-label={`Split Pane ${paneId}`}
-              title="Split Pane Right"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                handleSplitPane(paneId, "horizontal");
-              }}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "#9da5b4",
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-              }}
-            >
-              <ThemeIcon name="splitPane" size={13} />
-            </button>
-
-            <button
-              type="button"
-              aria-label={`Split Pane Down ${paneId}`}
-              title="Split Pane Down"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                handleSplitPane(paneId, "vertical");
-              }}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "#9da5b4",
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-              }}
-            >
-              <ThemeIcon name="splitPaneDown" size={13} />
-            </button>
-
-            <button
-              type="button"
-              aria-label="Close Unpinned Tabs"
-              title="Close Unpinned Tabs"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                dispatch({ type: "CLOSE_ALL_UNPINNED", paneId });
-              }}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "#9da5b4",
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-              }}
-            >
-              <ThemeIcon name="closeUnpinned" size={13} />
-            </button>
-
-            <button
-              type="button"
-              aria-label="Toggle Backlinks Drawer"
-              title="Toggle Note-to-Note Backlinks"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                setToolPanel((prev) => ({
-                  ...prev,
-                  backlinksDrawerOpen: !prev.backlinksDrawerOpen,
-                }));
-              }}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: toolPanel.backlinksDrawerOpen ? "#61afef" : "#9da5b4",
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-              }}
-            >
-              <ThemeIcon name="link" size={13} />
-            </button>
-
-            <button
-              type="button"
-              aria-label="Toggle History Drawer"
-              title="Toggle 30-Day File History"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                setToolPanel((prev) => ({
-                  ...prev,
-                  historyDrawerOpen: !prev.historyDrawerOpen,
-                }));
-              }}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: toolPanel.historyDrawerOpen ? "#e5c07b" : "#9da5b4",
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-              }}
-            >
-              <ThemeIcon name="history" size={13} />
-            </button>
-
-            <button
-              type="button"
-              aria-label="Undock to New Window"
-              title="Undock to New Window"
-              onClick={(ev) => {
-                ev.stopPropagation();
-                void handleUndockPane(paneId);
-              }}
-              style={{
-                background: "transparent",
-                border: "none",
-                color: "#9da5b4",
-                cursor: "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-              }}
-            >
-              <ThemeIcon name="undock" size={13} />
-            </button>
-          </div>
         </div>
 
         <div
@@ -1483,6 +1362,136 @@ export function WorkspaceLayout({
             }}
           >
             {tabContextMenu.tab.pinned ? "Unpin" : "Pin"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = tabContextMenu;
+              setTabContextMenu(null);
+              dispatch({ type: "CLOSE_ALL_UNPINNED", paneId: target.paneId });
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            Close Unpinned Tabs
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = tabContextMenu;
+              setTabContextMenu(null);
+              handleSplitPane(target.paneId, "horizontal");
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            Split Right
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = tabContextMenu;
+              setTabContextMenu(null);
+              handleSplitPane(target.paneId, "vertical");
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            Split Down
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = tabContextMenu;
+              setTabContextMenu(null);
+              void handleUndockPane(target.paneId);
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            Undock to New Window
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setTabContextMenu(null);
+              setToolPanel((prev) => ({
+                ...prev,
+                backlinksDrawerOpen: !prev.backlinksDrawerOpen,
+              }));
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            {toolPanel.backlinksDrawerOpen ? "Hide Backlinks Drawer" : "Toggle Backlinks Drawer"}
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              setTabContextMenu(null);
+              setToolPanel((prev) => ({
+                ...prev,
+                historyDrawerOpen: !prev.historyDrawerOpen,
+              }));
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            {toolPanel.historyDrawerOpen ? "Hide History Drawer" : "Toggle History Drawer"}
           </button>
           {((!tabContextMenu.tab.uri.startsWith("events/") && onRenameFile) ||
             (tabContextMenu.tab.uri.startsWith("events/") && onRescheduleEvent)) &&

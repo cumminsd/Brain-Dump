@@ -59,6 +59,20 @@ export interface FrontmatterModalProps {
   onClose: () => void;
 }
 
+export function isTodosExcluded(entries: FrontmatterEntry[]): boolean {
+  for (const entry of entries) {
+    const k = entry.key.trim().toLowerCase();
+    const v = entry.value.trim().toLowerCase();
+    if ((k === "exclude_todos" || k === "ignore_todos") && (v === "true" || v === "1" || v === "yes")) {
+      return true;
+    }
+    if (k === "todos" && (v === "false" || v === "0" || v === "no")) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function FrontmatterModal({
   isOpen,
   title,
@@ -224,7 +238,7 @@ export function FrontmatterModal({
           )}
         </div>
 
-        <div>
+        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
           <button
             type="button"
             onClick={() => setEntries((prev) => [...prev, { key: "", value: "" }])}
@@ -240,6 +254,37 @@ export function FrontmatterModal({
           >
             + Add property
           </button>
+          <label
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "6px",
+              cursor: "pointer",
+              color: "var(--bd-text-muted, #abb2bf)",
+              fontSize: "0.9em",
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={isTodosExcluded(entries)}
+              onChange={(ev) => {
+                const exclude = ev.target.checked;
+                setEntries((prev) => {
+                  const filtered = prev.filter((e) => {
+                    const k = e.key.trim().toLowerCase();
+                    if (k === "exclude_todos" || k === "ignore_todos") return false;
+                    if (k === "todos") {
+                      const v = e.value.trim().toLowerCase();
+                      return !(v === "false" || v === "0" || v === "no");
+                    }
+                    return true;
+                  });
+                  return exclude ? [...filtered, { key: "exclude_todos", value: "true" }] : filtered;
+                });
+              }}
+            />
+            <span>Exclude checkboxes from Todo list</span>
+          </label>
         </div>
 
         {error && (

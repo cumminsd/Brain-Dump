@@ -51,4 +51,25 @@ describe("FrontmatterModal", () => {
     expect(onSave).toHaveBeenCalledWith("---\ntitle: Arch Updated\nowner: Darin\n---\n\nBody");
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("toggles exclude_todos: true via the Exclude checkboxes from Todo list checkbox", () => {
+    const onSave = vi.fn();
+    render(
+      <FrontmatterModal
+        isOpen={true}
+        title="notes/Example.md"
+        markdown={"# Example\n- [ ] Sample checkbox\n"}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const toggle = screen.getByLabelText(/Exclude checkboxes from Todo list/i) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+    expect(onSave).toHaveBeenCalledWith("---\nexclude_todos: true\n---\n# Example\n- [ ] Sample checkbox\n");
+  });
 });

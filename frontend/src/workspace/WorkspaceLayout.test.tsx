@@ -72,16 +72,19 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(screen.queryByRole("button", { name: /^Close Sara-Chen$/i })).not.toBeInTheDocument();
 
     // Close Unpinned Tabs removes Project-Alpha.md while preserving pinned Sara-Chen.md
-    fireEvent.click(screen.getByRole("button", { name: /Close Unpinned Tabs/i }));
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-Coworkers/Sara-Chen.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Close Unpinned Tabs/i }));
     expect(screen.queryByTestId("workspace-tab-Projects/Project-Alpha.md")).not.toBeInTheDocument();
     expect(screen.getByTestId("workspace-tab-Coworkers/Sara-Chen.md")).toBeInTheDocument();
 
-    // Split Pane creates a second pane in the multi-pane workspace grid
-    fireEvent.click(screen.getByRole("button", { name: /Split Pane pane-main/i }));
+    // Split Right creates a second pane in the multi-pane workspace grid
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-Coworkers/Sara-Chen.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Split Right/i }));
     expect(screen.getByTestId("workspace-pane-pane-split-1")).toBeInTheDocument();
 
     // Undock active pane to new window
-    fireEvent.click(screen.getAllByRole("button", { name: /Undock to New Window/i })[0]);
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-Coworkers/Sara-Chen.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Undock to New Window/i }));
     expect(gateway.undockPaneToNewWindow).toHaveBeenCalledTimes(1);
   });
 
@@ -150,7 +153,8 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       render(<WorkspaceLayout mindName="M" mindPath="/m" files={files} statusBar={statusBar} gateway={gateway} />);
       fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
       fireEvent.click(screen.getByText("A.md"));
-      fireEvent.click(screen.getAllByRole("button", { name: /Undock to New Window/i })[0]);
+      fireEvent.contextMenu(screen.getByTestId("workspace-tab-A.md"));
+      fireEvent.click(screen.getByRole("menuitem", { name: /Undock to New Window/i }));
       expect(await screen.findByRole("alertdialog")).toHaveTextContent(/undock.*window limit reached/i);
       expect(screen.getByTestId("workspace-tab-A.md")).toBeInTheDocument();
     });
@@ -575,15 +579,17 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       />,
     );
 
-    // Split Pane Right moves active tab (Second.md) into pane-split-1 without duplicating it
-    fireEvent.click(screen.getByRole("button", { name: /Split Pane pane-main/i }));
+    // Split Right moves active tab (Second.md) into pane-split-1 without duplicating it
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-notes/Second.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Split Right/i }));
     const split1 = screen.getByTestId("workspace-pane-pane-split-1");
     expect(split1).toBeInTheDocument();
     expect(screen.getAllByTestId("workspace-tab-notes/Second.md")).toHaveLength(1);
     expect(split1.querySelector('[data-testid="workspace-tab-notes/Second.md"]')).not.toBeNull();
 
-    // Split Pane Down on pane-main moves its now-active tab (Third.md) into a vertical split below pane-main
-    fireEvent.click(screen.getByRole("button", { name: /Split Pane Down pane-main/i }));
+    // Split Down on pane-main moves its now-active tab (Third.md) into a vertical split below pane-main
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-notes/Third.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Split Down/i }));
     const split2 = screen.getByTestId("workspace-pane-pane-split-2");
     expect(split2).toBeInTheDocument();
     expect(screen.getAllByTestId("workspace-tab-notes/Third.md")).toHaveLength(1);
@@ -837,5 +843,66 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     await waitFor(() => {
       expect(onRenameFile).toHaveBeenCalledWith("Projects/Alpha.md", "Projects/Beta.md");
     });
+  });
+
+  it("shrinks tabs with ellipsis instead of wrapping and moves tab-row icons into the tab context menu", () => {
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/tab-shrink-test"
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "notes/A-Very-Long-Note-Title-That-Should-Truncate.md",
+                title: "A Very Long Note Title That Should Truncate",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    // Tab row no longer renders Split/Undock/Backlinks/History/Close Unpinned buttons inline
+    expect(screen.queryByRole("button", { name: /Split Pane/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Undock to New Window/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Toggle Backlinks Drawer/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Toggle History Drawer/i })).toBeNull();
+    expect(screen.queryByRole("button", { name: /Close Unpinned Tabs/i })).toBeNull();
+
+    const tabEl = screen.getByTestId("workspace-tab-notes/A-Very-Long-Note-Title-That-Should-Truncate.md");
+    expect(tabEl.style.flex).toContain("1 1 0");
+    expect(tabEl.style.minWidth).toBe("48px");
+    const titleBtn = within(tabEl).getByRole("button", {
+      name: /^A Very Long Note Title That Should Truncate$/i,
+    });
+    expect(titleBtn.style.textOverflow).toBe("ellipsis");
+    expect(titleBtn.style.whiteSpace).toBe("nowrap");
+    expect(titleBtn.style.overflow).toBe("hidden");
+
+    // All pane actions are available in the tab right-click context menu
+    fireEvent.contextMenu(tabEl);
+    expect(screen.getByRole("menuitem", { name: /Split Right/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Split Down/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Close Unpinned Tabs/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Toggle Backlinks Drawer/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Toggle History Drawer/i })).toBeInTheDocument();
+    expect(screen.getByRole("menuitem", { name: /Undock to New Window/i })).toBeInTheDocument();
   });
 });

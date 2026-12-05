@@ -204,7 +204,7 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       expect(screen.getByTestId("calendar-dot-2026-12-01")).toBeInTheDocument();
       expect(screen.getAllByTestId("calendar-dot-item-2026-12-01")).toHaveLength(1);
       expect(screen.getByTestId("calendar-dot-2026-12-15")).toBeInTheDocument();
-      expect(screen.getAllByTestId("calendar-dot-item-2026-12-15")).toHaveLength(2);
+      expect(screen.getAllByTestId("calendar-dot-item-2026-12-15")).toHaveLength(1);
       expect(screen.queryByTestId("calendar-dot-2026-12-02")).not.toBeInTheDocument();
 
       // Default selected day is todayDate (2026-12-01)
@@ -243,13 +243,20 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       expect(screen.getByTestId("calendar-day-2024-01-15")).toBeInTheDocument();
     });
 
-    it("caps calendar event dots at 5 for busy days and calls onRefreshCalendar when opened", () => {
+    it("renders 1 dot for 1-2 events, 2 dots for 3-5 events, and 3 dots for >5 events, and calls onRefreshCalendar when opened", () => {
       const onRefreshCalendar = vi.fn();
-      const busyEvents = Array.from({ length: 7 }, (_, i) => ({
-        path: `events/2026-12-10T0${i + 1}-00-00.md`,
-        name: `2026-12-10T0${i + 1}-00-00.md`,
-        title: `Meeting ${i + 1}`,
-      }));
+      const busyEvents = [
+        ...Array.from({ length: 7 }, (_, i) => ({
+          path: `events/2026-12-10T0${i + 1}-00-00.md`,
+          name: `2026-12-10T0${i + 1}-00-00.md`,
+          title: `Meeting ${i + 1}`,
+        })),
+        ...Array.from({ length: 4 }, (_, i) => ({
+          path: `events/2026-12-11T0${i + 1}-00-00.md`,
+          name: `2026-12-11T0${i + 1}-00-00.md`,
+          title: `Mid ${i + 1}`,
+        })),
+      ];
 
       const { rerender } = render(
         <LeftToolPanel
@@ -292,7 +299,8 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
         />,
       );
 
-      expect(screen.getAllByTestId("calendar-dot-item-2026-12-10")).toHaveLength(5);
+      expect(screen.getAllByTestId("calendar-dot-item-2026-12-10")).toHaveLength(3);
+      expect(screen.getAllByTestId("calendar-dot-item-2026-12-11")).toHaveLength(2);
     });
   });
 

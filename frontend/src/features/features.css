@@ -99,9 +99,9 @@
 
 .bd-todo-row {
   display: flex;
-  justify-content: space-between;
-  align-items: center;
-  gap: 10px;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
   background: var(--bd-bg-elevated, #21252b);
   border: 1px solid var(--bd-border, transparent);
   border-radius: 5px;

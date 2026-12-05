@@ -104,7 +104,7 @@ function buildEditorTheme(isDark: boolean) {
         caretColor: "var(--bd-link-color, #61afef)",
         fontSize: "var(--bd-font-size-document, 15px)",
         minHeight: "100%",
-        paddingRight: "56px",
+        paddingRight: "16px",
       },
       ".cm-cursor, .cm-dropCursor": {
         borderLeftColor: "var(--bd-link-color, #61afef)",
@@ -1103,8 +1103,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             justifyContent: "flex-end",
             alignItems: "center",
             gap: "6px",
-            padding: "4px 8px",
-            borderBottom: "1px solid var(--bd-border-subtle, #282c34)",
+            padding: "0 36px 0 6px",
+            lineHeight: 1,
             background: "var(--bd-bg-app, #181a1f)",
           }}
         >
@@ -1163,7 +1163,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 cursor: "pointer",
                 display: "inline-flex",
                 alignItems: "center",
-                padding: "2px",
+                padding: 0,
+                lineHeight: 1,
               }}
             >
               <ThemeIcon name="calendar" size={14} />
@@ -1182,7 +1183,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 cursor: "pointer",
                 display: "inline-flex",
                 alignItems: "center",
-                padding: "2px",
+                padding: 0,
+                lineHeight: 1,
               }}
             >
               <ThemeIcon name="properties" size={14} />
@@ -1203,7 +1205,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               cursor: "pointer",
               display: "inline-flex",
               alignItems: "center",
-              padding: "2px",
+              padding: 0,
+              lineHeight: 1,
             }}
           >
             <ThemeIcon name="sourceMode" size={14} />
