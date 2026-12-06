@@ -272,7 +272,7 @@ export function MigrationWizardModal({
             <div className="bd-todo-group">
               <label
                 htmlFor="bd-migration-source-dir"
-                style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}
+                style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}
               >
                 Obsidian Vault Path
               </label>
@@ -316,7 +316,7 @@ export function MigrationWizardModal({
             <div className="bd-todo-group">
               <label
                 htmlFor="bd-migration-mind-name"
-                style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}
+                style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}
               >
                 New Mind Name
               </label>

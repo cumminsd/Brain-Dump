@@ -5,18 +5,26 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
 	"net/url"
 	"path/filepath"
 	"strings"
 	stdsync "sync"
 	"time"
 
+	"cloud.google.com/go/storage"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
+	awsconfig "github.com/aws/aws-sdk-go-v2/config"
+	awscreds "github.com/aws/aws-sdk-go-v2/credentials"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	githttp "github.com/go-git/go-git/v5/plumbing/transport/http"
 	"gocloud.dev/blob"
-	_ "gocloud.dev/blob/azureblob"
-	_ "gocloud.dev/blob/gcsblob"
-	_ "gocloud.dev/blob/s3blob"
+	"gocloud.dev/blob/azureblob"
+	"gocloud.dev/blob/gcsblob"
+	"gocloud.dev/blob/s3blob"
+	"gocloud.dev/gcp"
+	"golang.org/x/oauth2/google"
 
 	"github.com/darin/braindump/internal/crypto"
 	"github.com/darin/braindump/internal/mind"
@@ -25,7 +33,7 @@ import (
 	"github.com/darin/braindump/internal/sync/remote"
 )
 
-const defaultSyncTimeout = 60 * time.Second
+const defaultSyncTimeout = 15 * time.Minute
 
 // RemoteStoreFactory creates a RemoteStore and optional cleanup closer for a Mind's SyncConfig.
 type RemoteStoreFactory func(ctx context.Context, mindID, mindRoot string, cfg mind.SyncConfig, secrets ports.SecretStore) (remote.RemoteStore, func() error, error)
@@ -38,6 +46,8 @@ type SyncSettingsDTO struct {
 	Prefix             string `json:"prefix"`
 	E2EEEnabled        bool   `json:"e2eeEnabled"`
 	HasSavedPassphrase bool   `json:"hasSavedPassphrase"`
+	MaskedAccessKey    string `json:"maskedAccessKey,omitempty"`
+	MaskedSecretKey    string `json:"maskedSecretKey,omitempty"`
 }
 
 // SyncCredentialsDTO holds transient credentials/passphrases passed from the UI to SecretStore.
@@ -162,7 +172,18 @@ func DefaultRemoteStoreFactory(ctx context.Context, mindID, mindRoot string, cfg
 		if urlErr != nil {
 			return nil, nil, urlErr
 		}
-		bucket, openErr := blob.OpenBucket(ctx, bucketURL)
+		var bucket *blob.Bucket
+		var openErr error
+		switch cfg.Provider {
+		case mind.SyncProviderS3:
+			bucket, openErr = openS3BucketWithSecrets(ctx, mindID, bucketURL, parsed, secrets)
+		case mind.SyncProviderAzure:
+			bucket, openErr = openAzureBucketWithSecrets(ctx, mindID, bucketURL, parsed, secrets)
+		case mind.SyncProviderGCS:
+			bucket, openErr = openGCSBucketWithSecrets(ctx, mindID, bucketURL, secrets)
+		default:
+			bucket, openErr = blob.OpenBucket(ctx, bucketURL)
+		}
 		if openErr != nil {
 			return nil, nil, fmt.Errorf("open %s bucket: %w", cfg.Provider, openErr)
 		}
@@ -210,11 +231,191 @@ func syncSecretKey(mindID string) string {
 	return "braindump/mind/" + mindID + "/sync_secret"
 }
 
+func openS3BucketWithSecrets(ctx context.Context, mindID, bucketURL string, parsed storedSyncTarget, secrets ports.SecretStore) (*blob.Bucket, error) {
+	var accessKey, secretKey string
+	if secrets != nil {
+		var err error
+		accessKey, err = secrets.GetSecret(ctx, syncTokenSecretKey(mindID))
+		if err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			return nil, fmt.Errorf("read S3 access key from SecretStore: %w", err)
+		}
+		secretKey, err = secrets.GetSecret(ctx, syncSecretKey(mindID))
+		if err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			return nil, fmt.Errorf("read S3 secret key from SecretStore: %w", err)
+		}
+	}
+	accessKey = strings.TrimSpace(accessKey)
+	secretKey = strings.TrimSpace(secretKey)
+	if (accessKey == "") != (secretKey == "") {
+		return nil, errors.New("both S3 Access Key ID and Secret Key are required when specifying static credentials")
+	}
+	if accessKey == "" {
+		return blob.OpenBucket(ctx, bucketURL)
+	}
+
+	u, err := url.Parse(bucketURL)
+	if err != nil || u.Host == "" {
+		return nil, errors.New("invalid S3 bucket URL")
+	}
+	opts := []func(*awsconfig.LoadOptions) error{
+		awsconfig.WithCredentialsProvider(awscreds.NewStaticCredentialsProvider(accessKey, secretKey, "")),
+	}
+	if region := strings.TrimSpace(parsed.RegionOrBranch); region != "" {
+		opts = append(opts, awsconfig.WithRegion(region))
+	}
+	awsCfg, err := awsconfig.LoadDefaultConfig(ctx, opts...)
+	if err != nil {
+		return nil, fmt.Errorf("load AWS config: %w", err)
+	}
+	client := s3.NewFromConfig(awsCfg)
+	return s3blob.OpenBucketV2(ctx, client, u.Host, nil)
+}
+
+func openAzureBucketWithSecrets(ctx context.Context, mindID, bucketURL string, parsed storedSyncTarget, secrets ports.SecretStore) (*blob.Bucket, error) {
+	var token string
+	if secrets != nil {
+		var err error
+		token, err = secrets.GetSecret(ctx, syncTokenSecretKey(mindID))
+		if err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			return nil, fmt.Errorf("read Azure credential from SecretStore: %w", err)
+		}
+	}
+	token = strings.TrimSpace(token)
+	if token == "" {
+		return blob.OpenBucket(ctx, bucketURL)
+	}
+	account := strings.TrimSpace(parsed.RegionOrBranch)
+	if account == "" {
+		return nil, errors.New("Azure storage account is required")
+	}
+	u, err := url.Parse(bucketURL)
+	if err != nil || u.Host == "" {
+		return nil, errors.New("invalid Azure container URL")
+	}
+	containerURL := fmt.Sprintf("https://%s.blob.core.windows.net/%s", account, u.Host)
+	var client *container.Client
+	if strings.Contains(token, "sv=") {
+		client, err = container.NewClientWithNoCredential(containerURL+"?"+strings.TrimPrefix(token, "?"), nil)
+	} else {
+		cred, credErr := container.NewSharedKeyCredential(account, token)
+		if credErr != nil {
+			return nil, fmt.Errorf("create Azure shared key credential: %w", credErr)
+		}
+		client, err = container.NewClientWithSharedKeyCredential(containerURL, cred, nil)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("create Azure container client: %w", err)
+	}
+	return azureblob.OpenBucket(ctx, client, nil)
+}
+
+func openGCSBucketWithSecrets(ctx context.Context, mindID, bucketURL string, secrets ports.SecretStore) (*blob.Bucket, error) {
+	var rawJSON string
+	if secrets != nil {
+		var err error
+		rawJSON, err = secrets.GetSecret(ctx, syncTokenSecretKey(mindID))
+		if err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			return nil, fmt.Errorf("read GCS credential from SecretStore: %w", err)
+		}
+	}
+	rawJSON = strings.TrimSpace(rawJSON)
+	if rawJSON == "" {
+		return blob.OpenBucket(ctx, bucketURL)
+	}
+	u, err := url.Parse(bucketURL)
+	if err != nil || u.Host == "" {
+		return nil, errors.New("invalid GCS bucket URL")
+	}
+	creds, err := google.CredentialsFromJSON(ctx, []byte(rawJSON), storage.ScopeFullControl)
+	if err != nil {
+		return nil, fmt.Errorf("parse GCS service account JSON: %w", err)
+	}
+	httpClient, err := gcp.NewHTTPClient(gcp.DefaultTransport(), creds.TokenSource)
+	if err != nil {
+		return nil, fmt.Errorf("create GCS HTTP client: %w", err)
+	}
+	return gcsblob.OpenBucket(ctx, httpClient, u.Host, nil)
+}
+
+type overlaySecretStore struct {
+	base      ports.SecretStore
+	overrides map[string]string
+}
+
+func (o *overlaySecretStore) GetSecret(ctx context.Context, key string) (string, error) {
+	if v, ok := o.overrides[key]; ok {
+		return v, nil
+	}
+	if o.base == nil {
+		return "", ports.ErrSecretNotFound
+	}
+	return o.base.GetSecret(ctx, key)
+}
+
+func (o *overlaySecretStore) SetSecret(ctx context.Context, key, val string) error {
+	if o.base == nil {
+		return errors.New("secret store is not configured")
+	}
+	return o.base.SetSecret(ctx, key, val)
+}
+
+func (o *overlaySecretStore) DeleteSecret(ctx context.Context, key string) error {
+	if o.base == nil {
+		return nil
+	}
+	return o.base.DeleteSecret(ctx, key)
+}
+
 // SetRemoteStoreFactory overrides the remote store factory (intended for DI tests).
 func (s *WorkspaceService) SetRemoteStoreFactory(f RemoteStoreFactory) {
 	if f != nil {
 		s.remoteFactory = f
 	}
+}
+
+// SetS3RegionEndpoint overrides the S3 region-detection endpoint and HTTP client (intended for DI tests).
+func (s *WorkspaceService) SetS3RegionEndpoint(endpoint string, client *http.Client) {
+	s.s3RegionEndpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
+	s.s3RegionClient = client
+}
+
+// DetectS3BucketRegion queries S3 anonymously via HEAD to read x-amz-bucket-region.
+func (s *WorkspaceService) DetectS3BucketRegion(ctx context.Context, bucketName string) (string, error) {
+	bucketURL, err := validateBlobBucketURL(mind.SyncProviderS3, bucketName, "")
+	if err != nil {
+		return "", err
+	}
+	u, err := url.Parse(bucketURL)
+	if err != nil || u.Host == "" {
+		return "", errors.New("bucket name is required")
+	}
+
+	endpoint := s.s3RegionEndpoint
+	if endpoint == "" {
+		endpoint = "https://s3.us-east-1.amazonaws.com"
+	}
+	client := s.s3RegionClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Second}
+	}
+
+	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(reqCtx, http.MethodHead, endpoint+"/"+url.PathEscape(u.Host), nil)
+	if err != nil {
+		return "", err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return "", fmt.Errorf("detect S3 bucket region: %w", err)
+	}
+	_ = resp.Body.Close()
+
+	region := strings.TrimSpace(resp.Header.Get("X-Amz-Bucket-Region"))
+	if region == "" {
+		return "", fmt.Errorf("could not detect region for bucket %q", u.Host)
+	}
+	return region, nil
 }
 
 // GetSyncSettings returns the active Mind's non-secret sync settings.
@@ -238,6 +439,13 @@ func (s *WorkspaceService) GetSyncSettings(ctx context.Context) (SyncSettingsDTO
 	if parseErr != nil {
 		return SyncSettingsDTO{}, parseErr
 	}
+	var maskedAccess, maskedSecret string
+	if rawAccess, err := s.secrets.GetSecret(ctx, syncTokenSecretKey(active.Manifest.MindID)); err == nil {
+		maskedAccess = maskSecretPreview(rawAccess)
+	}
+	if rawSecret, err := s.secrets.GetSecret(ctx, syncSecretKey(active.Manifest.MindID)); err == nil {
+		maskedSecret = maskSecretPreview(rawSecret)
+	}
 	return SyncSettingsDTO{
 		Provider:           string(sc.Provider),
 		BucketOrRepo:       parsed.BucketOrRepo,
@@ -245,7 +453,20 @@ func (s *WorkspaceService) GetSyncSettings(ctx context.Context) (SyncSettingsDTO
 		Prefix:             parsed.Prefix,
 		E2EEEnabled:        sc.E2EEEnabled,
 		HasSavedPassphrase: hasPassphrase,
+		MaskedAccessKey:    maskedAccess,
+		MaskedSecretKey:    maskedSecret,
 	}, nil
+}
+
+func maskSecretPreview(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if len(trimmed) <= 8 {
+		return strings.Repeat("*", len(trimmed))
+	}
+	return trimmed[:4] + "********" + trimmed[len(trimmed)-4:]
 }
 
 // SaveSyncSettings validates and persists per-Mind sync config and credentials/E2EE keys.
@@ -258,8 +479,19 @@ func (s *WorkspaceService) SaveSyncSettings(ctx context.Context, cfg SyncSetting
 	provider := strings.TrimSpace(cfg.Provider)
 
 	if provider == "" {
-		_ = s.secrets.DeleteSecret(ctx, syncTokenSecretKey(mindID))
-		_ = s.secrets.DeleteSecret(ctx, syncSecretKey(mindID))
+		if err := s.secrets.DeleteSecret(ctx, syncTokenSecretKey(mindID)); err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			return SyncStatusDTO{}, err
+		}
+		if err := s.secrets.DeleteSecret(ctx, syncSecretKey(mindID)); err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			return SyncStatusDTO{}, err
+		}
+		km, kmErr := crypto.NewKeyManager(s.secrets)
+		if kmErr != nil {
+			return SyncStatusDTO{}, kmErr
+		}
+		if err := km.DeleteMindKeys(ctx, mindID); err != nil {
+			return SyncStatusDTO{}, err
+		}
 		if _, err := s.mindSvc.UpdateSyncConfig(ctx, &mind.SyncConfig{Enabled: false}); err != nil {
 			return SyncStatusDTO{}, err
 		}
@@ -295,6 +527,15 @@ func (s *WorkspaceService) SaveSyncSettings(ctx context.Context, cfg SyncSetting
 		}
 	}
 
+	targetJSON, err := json.Marshal(storedSyncTarget{
+		BucketOrRepo:   strings.TrimSpace(cfg.BucketOrRepo),
+		RegionOrBranch: strings.TrimSpace(cfg.RegionOrBranch),
+		Prefix:         strings.TrimSpace(cfg.Prefix),
+	})
+	if err != nil {
+		return SyncStatusDTO{}, err
+	}
+
 	km, err := crypto.NewKeyManager(s.secrets)
 	if err != nil {
 		return SyncStatusDTO{}, err
@@ -311,15 +552,47 @@ func (s *WorkspaceService) SaveSyncSettings(ctx context.Context, cfg SyncSetting
 			if len(pass) < 8 {
 				return SyncStatusDTO{}, errors.New("E2EE passphrase must be at least 8 characters")
 			}
-			masterKey, genErr := crypto.GenerateMasterKey()
-			if genErr != nil {
-				return SyncStatusDTO{}, genErr
+
+			probeCfg := mind.SyncConfig{
+				Enabled:     true,
+				Provider:    mind.SyncProvider(provider),
+				Target:      string(targetJSON),
+				E2EEEnabled: true,
 			}
-			wrapped, wrapErr := crypto.WrapMasterKey(masterKey, pass)
-			if wrapErr != nil {
-				clear(masterKey)
-				return SyncStatusDTO{}, wrapErr
+			store, closeFn, openErr := s.remoteFactory(ctx, mindID, active.RootDir, probeCfg, s.secrets)
+			if openErr != nil {
+				return SyncStatusDTO{}, openErr
 			}
+			manifest, _, mErr := store.GetManifest(ctx)
+			if closeFn != nil {
+				_ = closeFn()
+			}
+			if mErr != nil {
+				return SyncStatusDTO{}, fmt.Errorf("check remote manifest for E2EE key: %w", mErr)
+			}
+
+			var masterKey []byte
+			var wrapped crypto.WrappedKey
+			if manifest.WrappedKey != nil {
+				masterKey, err = crypto.UnwrapMasterKey(*manifest.WrappedKey, pass)
+				if err != nil {
+					return SyncStatusDTO{}, err
+				}
+				wrapped = *manifest.WrappedKey
+			} else if manifest.E2EEEnabled && len(manifest.Files) > 0 {
+				return SyncStatusDTO{}, errors.New("remote Mind is encrypted without a wrapped key in manifest")
+			} else {
+				masterKey, err = crypto.GenerateMasterKey()
+				if err != nil {
+					return SyncStatusDTO{}, err
+				}
+				wrapped, err = crypto.WrapMasterKey(masterKey, pass)
+				if err != nil {
+					clear(masterKey)
+					return SyncStatusDTO{}, err
+				}
+			}
+
 			if err := km.StoreWrappedKey(ctx, mindID, wrapped); err != nil {
 				clear(masterKey)
 				return SyncStatusDTO{}, err
@@ -340,15 +613,6 @@ func (s *WorkspaceService) SaveSyncSettings(ctx context.Context, cfg SyncSetting
 			}
 			clear(masterKey)
 		}
-	}
-
-	targetJSON, err := json.Marshal(storedSyncTarget{
-		BucketOrRepo:   strings.TrimSpace(cfg.BucketOrRepo),
-		RegionOrBranch: strings.TrimSpace(cfg.RegionOrBranch),
-		Prefix:         strings.TrimSpace(cfg.Prefix),
-	})
-	if err != nil {
-		return SyncStatusDTO{}, err
 	}
 
 	if _, err := s.mindSvc.UpdateSyncConfig(ctx, &mind.SyncConfig{
@@ -386,15 +650,23 @@ func (s *WorkspaceService) TestSyncConnection(ctx context.Context, cfg SyncSetti
 	syncCtx, cancel := withSyncTimeout(ctx)
 	defer cancel()
 
-	// Persist provided token temporarily in-memory? Only if already saved or provided:
-	if strings.TrimSpace(creds.AccessKeyOrToken) != "" {
-		_ = s.secrets.SetSecret(syncCtx, syncTokenSecretKey(active.Manifest.MindID), strings.TrimSpace(creds.AccessKeyOrToken))
+	overrides := make(map[string]string, 2)
+	if v := strings.TrimSpace(creds.AccessKeyOrToken); v != "" {
+		overrides[syncTokenSecretKey(active.Manifest.MindID)] = v
 	}
+	if v := strings.TrimSpace(creds.SecretKey); v != "" {
+		overrides[syncSecretKey(active.Manifest.MindID)] = v
+	}
+	testSecrets := s.secrets
+	if len(overrides) > 0 {
+		testSecrets = &overlaySecretStore{base: s.secrets, overrides: overrides}
+	}
+
 	store, closer, err := s.remoteFactory(syncCtx, active.Manifest.MindID, active.RootDir, mind.SyncConfig{
 		Enabled:  true,
 		Provider: mind.SyncProvider(provider),
 		Target:   string(targetJSON),
-	}, s.secrets)
+	}, testSecrets)
 	if err != nil {
 		return SyncTestResultDTO{OK: false, Message: err.Error()}, nil
 	}
@@ -543,4 +815,21 @@ func withSyncTimeout(ctx context.Context) (context.Context, context.CancelFunc) 
 		return context.WithCancel(ctx)
 	}
 	return context.WithTimeout(ctx, defaultSyncTimeout)
+}
+
+const lifecycleSyncTimeout = 30 * time.Second
+
+func (s *WorkspaceService) syncActiveMindIfEnabled(ctx context.Context) {
+	if s.mindSvc == nil {
+		return
+	}
+	active := s.mindSvc.ActiveMind()
+	if active == nil || active.Manifest.Sync == nil || !active.Manifest.Sync.Enabled {
+		return
+	}
+	syncCtx, cancel := context.WithTimeout(ctx, lifecycleSyncTimeout)
+	defer cancel()
+	if _, syncErr := s.TriggerSync(syncCtx); syncErr != nil {
+		s.logger.Warn("lifecycle sync failed", "mindId", active.Manifest.MindID, "error", syncErr)
+	}
 }

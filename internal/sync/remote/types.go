@@ -6,6 +6,8 @@ import (
 	"path"
 	"strings"
 	"time"
+
+	"github.com/darin/braindump/internal/crypto"
 )
 
 var (
@@ -33,6 +35,7 @@ type RemoteManifest struct {
 	Version     int                        `json:"version"`
 	MindID      string                     `json:"mindId,omitempty"`
 	E2EEEnabled bool                       `json:"e2eeEnabled,omitempty"`
+	WrappedKey  *crypto.WrappedKey         `json:"wrappedKey,omitempty"`
 	UpdatedAt   time.Time                  `json:"updatedAt"`
 	Files       map[string]RemoteFileEntry `json:"files"`
 }

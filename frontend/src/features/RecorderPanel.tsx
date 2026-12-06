@@ -90,7 +90,7 @@ export function RecorderPanel({
       ) : null}
 
       <div className="bd-feature-controls" style={{ flexDirection: "column", alignItems: "stretch" }}>
-        <label htmlFor="recorder-event-path" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+        <label htmlFor="recorder-event-path" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
           Target Event Path (optional)
         </label>
         <input

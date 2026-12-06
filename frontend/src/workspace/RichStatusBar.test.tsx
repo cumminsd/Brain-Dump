@@ -63,6 +63,44 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     expect(indicator).toHaveAttribute("data-sync-alert", "true");
   });
 
+  it("keeps the footer compact when errorMessage is present", () => {
+    render(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{
+          state: "error",
+          label: "Sync Error",
+          errorMessage: "operation error S3: PutObject, context deadline exceeded",
+        }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+      />,
+    );
+    const indicator = screen.getByTestId("sync-status-error");
+    expect(indicator).toHaveTextContent(/^Sync Error$/);
+    expect(indicator).not.toHaveTextContent(/context deadline exceeded/i);
+  });
+
+  it("highlights active syncing state with distinct info badge styling", () => {
+    render(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{ state: "syncing", label: "Syncing..." }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+        onTriggerSync={vi.fn()}
+      />,
+    );
+    const syncingBtn = screen.getByTestId("sync-status-syncing");
+    expect(syncingBtn).toHaveTextContent("Syncing...");
+    expect(syncingBtn).toBeDisabled();
+    expect(syncingBtn.style.color).toContain("--bd-info-text");
+  });
+
   it("does not flag healthy sync states as alerts", () => {
     render(
       <RichStatusBar

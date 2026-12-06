@@ -11,6 +11,16 @@
   padding: 0;
 }
 
+input,
+textarea {
+  color: var(--bd-text-strong, #ffffff);
+}
+
+input::placeholder,
+textarea::placeholder {
+  color: var(--bd-text-faint, #5c6370);
+}
+
 .bd-shell {
   display: flex;
   flex-direction: column;

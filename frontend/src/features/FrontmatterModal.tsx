@@ -260,7 +260,7 @@ export function FrontmatterModal({
               alignItems: "center",
               gap: "6px",
               cursor: "pointer",
-              color: "var(--bd-text-muted, #abb2bf)",
+              color: "var(--bd-text, #dcdfe4)",
               fontSize: "0.9em",
             }}
           >

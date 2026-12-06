@@ -160,25 +160,41 @@ export function RichStatusBar({
             }}
           >
             <ThemeIcon name={syncStatus.state === "error" ? "error" : "cloudOff"} size={12} /> {syncStatus.label}
-            {syncStatus.errorMessage ? `: ${syncStatus.errorMessage}` : ""}
           </span>
         ) : onTriggerSync && syncStatus.state !== "disabled" ? (
           <button
             type="button"
+            data-testid={syncStatus.state === "syncing" ? "sync-status-syncing" : undefined}
             onClick={onTriggerSync}
             disabled={syncStatus.state === "syncing"}
-            title="Sync Now"
-            style={{
-              background: "transparent",
-              border: "none",
-              color: "var(--bd-text-muted, #9da5b4)",
-              fontSize: "inherit",
-              cursor: syncStatus.state === "syncing" ? "default" : "pointer",
-              padding: 0,
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "4px",
-            }}
+            title={syncStatus.state === "syncing" ? syncStatus.label : "Sync Now"}
+            style={
+              syncStatus.state === "syncing"
+                ? {
+                    background: "var(--bd-info-bg, #1b2b3d)",
+                    color: "var(--bd-info-text, #61afef)",
+                    border: "1px solid var(--bd-info-border, #61afef)",
+                    borderRadius: "3px",
+                    padding: "1px 6px",
+                    fontSize: "inherit",
+                    fontWeight: 600,
+                    cursor: "default",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }
+                : {
+                    background: "transparent",
+                    border: "none",
+                    color: "var(--bd-text-muted, #9da5b4)",
+                    fontSize: "inherit",
+                    cursor: "pointer",
+                    padding: 0,
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                  }
+            }
           >
             <ThemeIcon name="cloud" size={12} /> {syncStatus.label}
           </button>

@@ -11,6 +11,7 @@ import {
   RecorderPanel,
   SyncSettingsModal,
   TodoBoardView,
+  useAutoSync,
   applyPreferencesToDocument,
   loadPreferences,
   resolveThemeMode,
@@ -205,6 +206,7 @@ export interface WorkspaceGateway {
     cfg: SyncSettingsConfig,
     creds: SyncCredentialsInput,
   ) => Promise<{ ok: boolean; message: string }>;
+  detectS3BucketRegion?: (bucketName: string) => Promise<string>;
   triggerSync?: () => Promise<{
     status: { state: string; label: string; pendingCount?: number; errorMessage?: string };
     conflicts: SyncConflictItem[];
@@ -581,18 +583,81 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     }
   }, [workspaceGateway]);
 
+  const runSyncPass = useCallback(async () => {
+    if (!workspaceGateway?.triggerSync) {
+      return;
+    }
+    try {
+      const res = await workspaceGateway.triggerSync();
+      setSyncStatus(mapBackendSyncStatus(res.status));
+      const conflicts = res.conflicts ?? [];
+      setSyncConflicts(conflicts);
+      if (conflicts.length > 0) {
+        setConflictModalOpen(true);
+      }
+      await refreshWorkspaceFilesAndTodos();
+      if (conflicts.length === 0) {
+        const cleanOpenPaths = openTabUrisRef.current.filter(
+          (p) =>
+            !p.startsWith("daily://") &&
+            !p.startsWith("todos://") &&
+            loadedNotesRef.current[p] &&
+            pendingSavesRef.current[p] === undefined &&
+            saveTimersRef.current[p] === undefined,
+        );
+        await Promise.all(
+          cleanOpenPaths.map(async (p) => {
+            try {
+              const doc = await workspaceGateway.readNote(p);
+              if (doc?.content !== undefined && pendingSavesRef.current[p] === undefined) {
+                setNoteBuffers((prev) =>
+                  prev[p] === doc.content ? prev : { ...prev, [p]: doc.content },
+                );
+              }
+            } catch {
+              // Ignore transient read errors if remote deleted the file.
+            }
+          }),
+        );
+      }
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : "Sync failed";
+      setSyncStatus({
+        state: "error",
+        label: "Sync Error",
+        errorMessage: msg,
+      });
+      setError(msg);
+    }
+  }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
+
+  const autoSyncEnabled = Boolean(
+    workspaceGateway?.triggerSync &&
+      workspace?.activeMind?.mindId &&
+      syncSettings.provider !== "" &&
+      syncStatus.state !== "disabled" &&
+      syncStatus.state !== "conflict" &&
+      syncStatus.state !== "error",
+  );
+  const { scheduleAutoSync } = useAutoSync({
+    enabled: autoSyncEnabled,
+    syncKey: workspace?.activeMind?.mindId,
+    onSync: runSyncPass,
+  });
+
   useEffect(() => {
     if (!workspaceGateway || !workspace?.activeMind?.mindId || typeof window === "undefined") {
       return;
     }
     const handleFocus = () => {
       void refreshWorkspaceFilesAndTodos();
+      scheduleAutoSync();
     };
     window.addEventListener("focus", handleFocus);
     return () => {
       window.removeEventListener("focus", handleFocus);
     };
-  }, [refreshWorkspaceFilesAndTodos, workspace?.activeMind?.mindId, workspaceGateway]);
+  }, [refreshWorkspaceFilesAndTodos, scheduleAutoSync, workspace?.activeMind?.mindId, workspaceGateway]);
 
   useEffect(() => {
     let active = true;
@@ -1167,11 +1232,12 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         setNoteBuffers((prev) => ({ ...prev, [doc.relPath]: doc.content }));
         await refreshWorkspaceFilesAndTodos();
         queueOpenUri(doc.relPath, doc.title);
+        scheduleAutoSync();
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : `Failed to create ${relPath}`);
       }
     },
-    [queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway],
+    [queueOpenUri, refreshWorkspaceFilesAndTodos, scheduleAutoSync, workspaceGateway],
   );
 
   const handleNoteChange = useCallback(
@@ -1211,6 +1277,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
                 }),
               );
             }
+            scheduleAutoSync();
             return refreshWorkspaceFilesAndTodos();
           })
           .catch(async (err: unknown) => {
@@ -1267,11 +1334,12 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
           setDailyNotesByDate({});
         }
         await refreshWorkspaceFilesAndTodos();
+        scheduleAutoSync();
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Failed to toggle todo");
       }
     },
-    [refreshWorkspaceFilesAndTodos, todos, workspaceGateway],
+    [refreshWorkspaceFilesAndTodos, scheduleAutoSync, todos, workspaceGateway],
   );
 
   const handleCreateNewEvent = useCallback(async () => {
@@ -1296,10 +1364,11 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       });
       await refreshWorkspaceFilesAndTodos();
       queueOpenUri(ev.relPath, formatTabTitle(ev.relPath));
+      scheduleAutoSync();
     } catch (err: unknown) {
       setError(err instanceof Error ? err.message : "Failed to create event");
     }
-  }, [eventTimeRounding, queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway]);
+  }, [eventTimeRounding, queueOpenUri, refreshWorkspaceFilesAndTodos, scheduleAutoSync, workspaceGateway]);
 
   const handleDeleteFile = useCallback(
     async (relPath: string) => {
@@ -1316,6 +1385,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         setDailyNotesByDate({});
       }
       await refreshWorkspaceFilesAndTodos();
+      scheduleAutoSync();
       const remainingPaths = openTabUris.filter(
         (p) =>
           p !== relPath &&
@@ -1852,7 +1922,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           <p style={{ margin: 0, fontSize: "13px", color: "var(--bd-text-muted, #9da5b4)" }}>
             A Mind is an isolated local workspace for your notes, events, and todos.
           </p>
-          <label htmlFor="mind-name-input" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
+          <label htmlFor="mind-name-input" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
             Mind Name
           </label>
           <input
@@ -2109,26 +2179,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             syncConflicts.length > 0 ? () => setConflictModalOpen(true) : undefined,
           onTriggerSync: workspaceGateway?.triggerSync
             ? () => {
-                void workspaceGateway
-                  .triggerSync!()
-                  .then((res) => {
-                    setSyncStatus(mapBackendSyncStatus(res.status));
-                    const conflicts = res.conflicts ?? [];
-                    setSyncConflicts(conflicts);
-                    if (conflicts.length > 0) {
-                      setConflictModalOpen(true);
-                    }
-                    return refreshWorkspaceFilesAndTodos();
-                  })
-                  .catch((err: unknown) => {
-                    const msg = err instanceof Error ? err.message : "Sync failed";
-                    setSyncStatus({
-                      state: "error",
-                      label: "Sync Error",
-                      errorMessage: msg,
-                    });
-                    setError(msg);
-                  });
+                void runSyncPass();
               }
             : undefined,
           openTodoCount,
@@ -2451,7 +2502,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               <span className="bd-todo-group-header">Create New Mind</span>
               <label
                 htmlFor="bd-create-mind-name"
-                style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}
+                style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}
               >
                 Mind Name
               </label>
@@ -2552,14 +2603,30 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         <SyncSettingsModal
           isOpen={syncSettingsOpen}
           initialConfig={syncSettings}
+          defaultMindName={workspace?.activeMind?.name}
           hasSavedPassphrase={Boolean(syncSettings.hasSavedPassphrase)}
           onClose={() => setSyncSettingsOpen(false)}
           onTestConnection={workspaceGateway.testSyncConnection}
+          onDetectS3Region={workspaceGateway.detectS3BucketRegion}
           onSave={async (cfg, creds) => {
             const nextStatus = await workspaceGateway.saveSyncSettings!(cfg, creds);
-            setSyncSettings({ ...cfg, hasSavedPassphrase: cfg.e2eeEnabled });
+            if (cfg.provider === "") {
+              setSyncSettings({ ...cfg, hasSavedPassphrase: false, maskedAccessKey: undefined, maskedSecretKey: undefined });
+            } else if (workspaceGateway.getSyncSettings) {
+              try {
+                const refreshed = await workspaceGateway.getSyncSettings();
+                setSyncSettings(refreshed);
+              } catch {
+                setSyncSettings({ ...cfg, hasSavedPassphrase: cfg.e2eeEnabled });
+              }
+            } else {
+              setSyncSettings({ ...cfg, hasSavedPassphrase: cfg.e2eeEnabled });
+            }
             setSyncStatus(mapBackendSyncStatus(nextStatus));
             setSyncSettingsOpen(false);
+            if (cfg.provider !== "") {
+              scheduleAutoSync();
+            }
           }}
         />
       ) : null}

@@ -3,6 +3,8 @@ package sync_test
 import (
 	"context"
 	"errors"
+	"fmt"
+	"io"
 	"log/slog"
 	"testing"
 	"time"
@@ -317,5 +319,194 @@ func TestEngine_KeepLocal_KeepRemote_InvalidResolution_NonE2EE_And_AutoDelete(t 
 	}
 	if _, err := fsA.ReadFile(ctx, "notes/b.md"); !errors.Is(err, ports.ErrFileNotFound) {
 		t.Fatalf("expected notes/b.md deleted on Device A, got err=%v", err)
+	}
+}
+
+func TestEngine_PublishesWrappedKeyAndSecondDeviceUnwraps(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	storeA, err := remote.NewBlobSyncAdapter(bucket, "mind-wrapped")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeB, err := remote.NewBlobSyncAdapter(bucket, "mind-wrapped")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	masterKey, err := crypto.GenerateMasterKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped, err := crypto.WrapMasterKey(masterKey, "shared-passphrase-123")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 6, 8, 45, 0, 0, time.UTC))
+	bus := testkit.NewInMemoryEventBus()
+
+	fsA := testkit.NewInMemoryMindFS()
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	if err := kmA.StoreWrappedKey(ctx, "mind-wrapped", wrapped); err != nil {
+		t.Fatal(err)
+	}
+	if err := kmA.StoreMasterKey(ctx, "mind-wrapped", masterKey); err != nil {
+		t.Fatal(err)
+	}
+	engA, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clock, EventBus: bus})
+
+	if err := fsA.WriteFileAtomic(ctx, "notes/hello.md", []byte("# Hello E2EE\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-wrapped", true, storeA, nil); err != nil {
+		t.Fatalf("Device A SyncOnce: %v", err)
+	}
+
+	manifest, _, err := storeB.GetManifest(ctx)
+	if err != nil {
+		t.Fatalf("GetManifest: %v", err)
+	}
+	if manifest.WrappedKey == nil {
+		t.Fatal("expected remote manifest to include WrappedKey")
+	}
+
+	unwrapped, err := crypto.UnwrapMasterKey(*manifest.WrappedKey, "shared-passphrase-123")
+	if err != nil {
+		t.Fatalf("UnwrapMasterKey: %v", err)
+	}
+
+	fsB := testkit.NewInMemoryMindFS()
+	kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	if err := kmB.StoreWrappedKey(ctx, "mind-wrapped", *manifest.WrappedKey); err != nil {
+		t.Fatal(err)
+	}
+	if err := kmB.StoreMasterKey(ctx, "mind-wrapped", unwrapped); err != nil {
+		t.Fatal(err)
+	}
+	engB, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsB, KeyManager: kmB, Clock: clock, EventBus: bus})
+	if _, err := engB.SyncOnce(ctx, "mind-wrapped", true, storeB, nil); err != nil {
+		t.Fatalf("Device B SyncOnce: %v", err)
+	}
+	got, err := fsB.ReadFile(ctx, "notes/hello.md")
+	if err != nil {
+		t.Fatalf("ReadFile on Device B: %v", err)
+	}
+	if string(got) != "# Hello E2EE\n" {
+		t.Fatalf("got %q, want %q", string(got), "# Hello E2EE\n")
+	}
+}
+
+type countingReaderFS struct {
+	ports.MindFS
+	openReaderCalls int
+}
+
+func (c *countingReaderFS) OpenReader(ctx context.Context, relPath string) (io.ReadCloser, error) {
+	c.openReaderCalls++
+	return c.MindFS.OpenReader(ctx, relPath)
+}
+
+func TestEngine_SkipsHashingUnchangedFilesByMtimeAndSize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	baseFS := testkit.NewInMemoryMindFS()
+	cfs := &countingReaderFS{MindFS: baseFS}
+	km, err := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 6, 9, 30, 0, 0, time.UTC))
+	eng, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     cfs,
+		KeyManager: km,
+		Clock:      clock,
+		EventBus:   testkit.NewInMemoryEventBus(),
+		Logger:     slog.Default(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	store, err := remote.NewBlobSyncAdapter(bucket, "mind-skip")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := baseFS.WriteFileAtomic(ctx, "notes/unchanged.md", []byte("# Unchanged\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SyncOnce(ctx, "mind-skip", false, store, nil); err != nil {
+		t.Fatalf("first SyncOnce: %v", err)
+	}
+	if cfs.openReaderCalls == 0 {
+		t.Fatal("expected initial SyncOnce to hash local file")
+	}
+
+	cfs.openReaderCalls = 0
+	if _, err := eng.SyncOnce(ctx, "mind-skip", false, store, nil); err != nil {
+		t.Fatalf("second SyncOnce: %v", err)
+	}
+	if cfs.openReaderCalls != 0 {
+		t.Fatalf("expected 0 OpenReader calls for unchanged file, got %d", cfs.openReaderCalls)
+	}
+}
+
+func TestEngine_ParallelUploadsAndDownloads(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	storeA, err := remote.NewBlobSyncAdapter(bucket, "mind-parallel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeB, err := remote.NewBlobSyncAdapter(bucket, "mind-parallel")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 6, 10, 35, 0, 0, time.UTC))
+	bus := testkit.NewInMemoryEventBus()
+
+	fsA := testkit.NewInMemoryMindFS()
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engA, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clock, EventBus: bus})
+
+	const fileCount = 16
+	for i := 0; i < fileCount; i++ {
+		rel := fmt.Sprintf("notes/note-%02d.md", i)
+		body := fmt.Sprintf("# Note %02d\nBody %d\n", i, i)
+		if err := fsA.WriteFileAtomic(ctx, rel, []byte(body), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	resA, err := engA.SyncOnce(ctx, "mind-parallel", false, storeA, nil)
+	if err != nil || resA.Uploaded != fileCount {
+		t.Fatalf("Device A SyncOnce: res=%+v err=%v", resA, err)
+	}
+
+	fsB := testkit.NewInMemoryMindFS()
+	kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engB, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsB, KeyManager: kmB, Clock: clock, EventBus: bus})
+	resB, err := engB.SyncOnce(ctx, "mind-parallel", false, storeB, nil)
+	if err != nil || resB.Downloaded != fileCount {
+		t.Fatalf("Device B SyncOnce: res=%+v err=%v", resB, err)
+	}
+
+	for i := 0; i < fileCount; i++ {
+		rel := fmt.Sprintf("notes/note-%02d.md", i)
+		want := fmt.Sprintf("# Note %02d\nBody %d\n", i, i)
+		got, readErr := fsB.ReadFile(ctx, rel)
+		if readErr != nil || string(got) != want {
+			t.Fatalf("Device B %s: got=%q err=%v", rel, string(got), readErr)
+		}
 	}
 }

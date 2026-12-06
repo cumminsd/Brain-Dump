@@ -193,6 +193,9 @@ export function applyPreferencesToDocument(prefs: UserPreferences): void {
   root.style.setProperty("--bd-success-text", isLight ? "#15803d" : "#98c379");
   root.style.setProperty("--bd-warning-bg", isLight ? "#fef3c7" : "#2c251d");
   root.style.setProperty("--bd-warning-border", isLight ? "#d97706" : "#5c4729");
+  root.style.setProperty("--bd-info-bg", isLight ? "#dbeafe" : "#1b2b3d");
+  root.style.setProperty("--bd-info-border", isLight ? "#2563eb" : "#61afef");
+  root.style.setProperty("--bd-info-text", isLight ? "#1d4ed8" : "#61afef");
   root.style.setProperty("--bd-warning-text", isLight ? "#b45309" : "#e5c07b");
   root.style.setProperty("--bd-token-keyword", isLight ? "#7c3aed" : "#c678dd");
   root.style.setProperty("--bd-token-string", isLight ? "#15803d" : "#98c379");
@@ -421,7 +424,7 @@ export function PreferencesModal({
             }}
           >
             <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text-muted, #9da5b4)" }}>Tabs</span>
+              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Tabs</span>
               <input
                 aria-label="Tabs font size"
                 type="number"
@@ -440,7 +443,7 @@ export function PreferencesModal({
               />
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text-muted, #9da5b4)" }}>Document view</span>
+              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Document view</span>
               <input
                 aria-label="Document font size"
                 type="number"
@@ -459,7 +462,7 @@ export function PreferencesModal({
               />
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text-muted, #9da5b4)" }}>Code block view</span>
+              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Code block view</span>
               <input
                 aria-label="Code block font size"
                 type="number"
@@ -478,7 +481,7 @@ export function PreferencesModal({
               />
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text-muted, #9da5b4)" }}>System (popups, buttons, lists)</span>
+              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>System (popups, buttons, lists)</span>
               <input
                 aria-label="System font size"
                 type="number"
@@ -497,7 +500,7 @@ export function PreferencesModal({
               />
             </label>
             <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text-muted, #9da5b4)" }}>Status bar (bottom)</span>
+              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Status bar (bottom)</span>
               <input
                 aria-label="Status bar font size"
                 type="number"

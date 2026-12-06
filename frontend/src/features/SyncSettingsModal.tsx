@@ -9,6 +9,8 @@ export interface SyncSettingsConfig {
   regionOrBranch: string;
   prefix: string;
   e2eeEnabled: boolean;
+  maskedAccessKey?: string;
+  maskedSecretKey?: string;
 }
 
 export interface SyncCredentialsInput {
@@ -25,12 +27,14 @@ export interface SyncTestResult {
 export interface SyncSettingsModalProps {
   isOpen: boolean;
   initialConfig: SyncSettingsConfig;
+  defaultMindName?: string;
   hasSavedPassphrase?: boolean;
   onSave: (config: SyncSettingsConfig, credentials: SyncCredentialsInput) => Promise<void>;
   onTestConnection?: (
     config: SyncSettingsConfig,
     credentials: SyncCredentialsInput,
   ) => Promise<SyncTestResult>;
+  onDetectS3Region?: (bucketName: string) => Promise<string>;
   onClose: () => void;
 }
 
@@ -47,41 +51,108 @@ interface ProviderFieldMeta {
 const PROVIDER_META: Record<Exclude<SyncProvider, "">, ProviderFieldMeta> = {
   s3: {
     bucketOrRepoLabel: "Bucket Name",
-    bucketOrRepoPlaceholder: "my-braindump-bucket",
+    bucketOrRepoPlaceholder: "e.g. my-braindump-bucket",
     regionOrBranchLabel: "Region",
-    regionOrBranchPlaceholder: "us-west-2",
+    regionOrBranchPlaceholder: "e.g. us-west-2",
     regionRequiredMessage: "Region is required.",
     accessKeyLabel: "Access Key ID",
     showSecretKey: true,
   },
   gcs: {
     bucketOrRepoLabel: "Bucket Name",
-    bucketOrRepoPlaceholder: "my-gcs-bucket",
+    bucketOrRepoPlaceholder: "e.g. my-gcs-bucket",
     regionOrBranchLabel: "Region",
-    regionOrBranchPlaceholder: "us-central1",
+    regionOrBranchPlaceholder: "e.g. us-central1",
     regionRequiredMessage: "Region is required.",
-    accessKeyLabel: "Access Key ID",
-    showSecretKey: true,
+    accessKeyLabel: "Service Account JSON (optional if using ADC)",
+    showSecretKey: false,
   },
   azure: {
     bucketOrRepoLabel: "Container Name",
-    bucketOrRepoPlaceholder: "braindump-sync",
+    bucketOrRepoPlaceholder: "e.g. braindump-sync",
     regionOrBranchLabel: "Storage Account",
-    regionOrBranchPlaceholder: "mystorageaccount",
+    regionOrBranchPlaceholder: "e.g. mystorageaccount",
     regionRequiredMessage: "Storage account is required.",
-    accessKeyLabel: "Account Key / SAS Token",
-    showSecretKey: true,
+    accessKeyLabel: "Account Key or SAS Token",
+    showSecretKey: false,
   },
   git: {
     bucketOrRepoLabel: "Repository",
-    bucketOrRepoPlaceholder: "owner/repo",
+    bucketOrRepoPlaceholder: "e.g. owner/repo",
     regionOrBranchLabel: "Branch",
-    regionOrBranchPlaceholder: "main",
+    regionOrBranchPlaceholder: "e.g. main",
     regionRequiredMessage: "Branch is required.",
     accessKeyLabel: "Personal Access Token",
     showSecretKey: false,
   },
 };
+
+function cleanPathSegments(raw: string): string[] {
+  return raw
+    .replace(/\\/g, "/")
+    .split("/")
+    .map((seg) => seg.trim())
+    .filter((seg) => seg.length > 0);
+}
+
+function joinRemotePrefix(basePath: string, mindName: string): string {
+  return [...cleanPathSegments(basePath), ...cleanPathSegments(mindName)].join("/");
+}
+
+function splitRemotePrefix(prefix: string, defaultMindName: string): { basePath: string; mindName: string } {
+  const segs = cleanPathSegments(prefix);
+  if (segs.length === 0) {
+    return { basePath: "", mindName: defaultMindName.trim() };
+  }
+  if (segs.length === 1) {
+    return { basePath: "", mindName: segs[0] };
+  }
+  return {
+    basePath: segs.slice(0, -1).join("/"),
+    mindName: segs[segs.length - 1],
+  };
+}
+
+function buildS3IamPolicy(bucketOrRepo: string, basePath: string, mindName: string): string {
+  const bucket = bucketOrRepo.trim().replace(/^s3:\/\//i, "").split("/")[0] || "<your-bucket>";
+  const pathSegs = cleanPathSegments(basePath);
+  const scopePrefix =
+    pathSegs.length > 0
+      ? pathSegs.join("/")
+      : cleanPathSegments(mindName).join("/");
+  const resourceArn = scopePrefix ? `arn:aws:s3:::${bucket}/${scopePrefix}/*` : `arn:aws:s3:::${bucket}/*`;
+  const listStatement = scopePrefix
+    ? {
+        Sid: "ListBrainDumpPrefixOnly",
+        Effect: "Allow",
+        Action: "s3:ListBucket",
+        Resource: `arn:aws:s3:::${bucket}`,
+        Condition: { StringLike: { "s3:prefix": [`${scopePrefix}/*`] } },
+      }
+    : {
+        Sid: "ListBucket",
+        Effect: "Allow",
+        Action: "s3:ListBucket",
+        Resource: `arn:aws:s3:::${bucket}`,
+      };
+
+  return JSON.stringify(
+    {
+      Version: "2012-10-17",
+      Statement: [
+        listStatement,
+        {
+          Sid: "ReadWriteBrainDumpObjectsOnly",
+          Effect: "Allow",
+          Action: ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+          Resource: resourceArn,
+        },
+      ],
+    },
+    null,
+    2,
+  );
+}
 
 function validateSyncSettings(
   config: SyncSettingsConfig,
@@ -108,16 +179,23 @@ function validateSyncSettings(
 export function SyncSettingsModal({
   isOpen,
   initialConfig,
+  defaultMindName = "",
   hasSavedPassphrase = false,
   onSave,
   onTestConnection,
+  onDetectS3Region,
   onClose,
 }: SyncSettingsModalProps) {
+  const initialSplit = splitRemotePrefix(initialConfig.prefix, defaultMindName);
   const [provider, setProvider] = useState<SyncProvider>(initialConfig.provider);
   const [bucketOrRepo, setBucketOrRepo] = useState(initialConfig.bucketOrRepo);
   const [regionOrBranch, setRegionOrBranch] = useState(initialConfig.regionOrBranch);
+  const [brainDumpPath, setBrainDumpPath] = useState(initialSplit.basePath);
+  const [remoteMindName, setRemoteMindName] = useState(initialSplit.mindName);
   const [prefix, setPrefix] = useState(initialConfig.prefix);
   const [e2eeEnabled, setE2eeEnabled] = useState(initialConfig.e2eeEnabled);
+  const [copiedPolicy, setCopiedPolicy] = useState(false);
+  const [isDetectingRegion, setIsDetectingRegion] = useState(false);
 
   const [accessKeyOrToken, setAccessKeyOrToken] = useState("");
   const [secretKey, setSecretKey] = useState("");
@@ -131,11 +209,15 @@ export function SyncSettingsModal({
 
   useEffect(() => {
     if (isOpen && !wasOpenRef.current) {
+      const split = splitRemotePrefix(initialConfig.prefix, defaultMindName);
       setProvider(initialConfig.provider);
       setBucketOrRepo(initialConfig.bucketOrRepo);
       setRegionOrBranch(initialConfig.regionOrBranch);
+      setBrainDumpPath(split.basePath);
+      setRemoteMindName(split.mindName);
       setPrefix(initialConfig.prefix);
       setE2eeEnabled(initialConfig.e2eeEnabled);
+      setCopiedPolicy(false);
       setAccessKeyOrToken("");
       setSecretKey("");
       setE2eePassphrase("");
@@ -144,7 +226,7 @@ export function SyncSettingsModal({
       setIsBusy(false);
     }
     wasOpenRef.current = isOpen;
-  }, [isOpen, initialConfig]);
+  }, [isOpen, initialConfig, defaultMindName]);
 
   if (!isOpen) {
     return null;
@@ -164,6 +246,9 @@ export function SyncSettingsModal({
     }
   };
 
+  const isBlobProvider = provider === "s3" || provider === "gcs" || provider === "azure";
+  const resolvedPrefix = isBlobProvider ? joinRemotePrefix(brainDumpPath, remoteMindName) : prefix.trim();
+
   const buildPayload = (): {
     config: SyncSettingsConfig;
     credentials: SyncCredentialsInput;
@@ -172,7 +257,7 @@ export function SyncSettingsModal({
       provider,
       bucketOrRepo: provider === "" ? "" : bucketOrRepo.trim(),
       regionOrBranch: provider === "" ? "" : regionOrBranch.trim(),
-      prefix: provider === "" ? "" : prefix.trim(),
+      prefix: provider === "" ? "" : resolvedPrefix,
       e2eeEnabled: provider === "" ? false : e2eeEnabled,
     },
     credentials: {
@@ -182,23 +267,53 @@ export function SyncSettingsModal({
     },
   });
 
+  const resolveS3RegionIfNeeded = async (): Promise<string> => {
+    if (provider !== "s3" || !onDetectS3Region) {
+      return regionOrBranch.trim();
+    }
+    const bucket = bucketOrRepo.trim();
+    if (!bucket) {
+      return "";
+    }
+    if (regionOrBranch.trim() !== "") {
+      return regionOrBranch.trim();
+    }
+    setIsDetectingRegion(true);
+    try {
+      const detected = (await onDetectS3Region(bucket)).trim();
+      if (detected) {
+        setRegionOrBranch(detected);
+      }
+      return detected;
+    } catch {
+      return "";
+    } finally {
+      setIsDetectingRegion(false);
+    }
+  };
+
   const handleTestConnection = async () => {
     if (!onTestConnection || isBusy) {
       return;
     }
-    const { config, credentials } = buildPayload();
-    const validationError = validateSyncSettings(config, credentials.e2eePassphrase, hasSavedPassphrase);
-    if (validationError) {
-      setError(validationError);
-      setTestSuccessMessage(null);
-      return;
-    }
-
     setIsBusy(true);
     setError(null);
     setTestSuccessMessage(null);
     try {
-      const result = await onTestConnection(config, credentials);
+      const payload = buildPayload();
+      if (payload.config.provider === "s3" && payload.config.regionOrBranch === "") {
+        payload.config.regionOrBranch = await resolveS3RegionIfNeeded();
+      }
+      const validationError = validateSyncSettings(
+        payload.config,
+        payload.credentials.e2eePassphrase,
+        hasSavedPassphrase,
+      );
+      if (validationError) {
+        setError(validationError);
+        return;
+      }
+      const result = await onTestConnection(payload.config, payload.credentials);
       if (result.ok) {
         setTestSuccessMessage(result.message);
       } else {
@@ -216,24 +331,50 @@ export function SyncSettingsModal({
     if (isBusy) {
       return;
     }
-    const { config, credentials } = buildPayload();
-    const validationError = validateSyncSettings(config, credentials.e2eePassphrase, hasSavedPassphrase);
-    if (validationError) {
-      setError(validationError);
-      setTestSuccessMessage(null);
-      return;
-    }
-
     setIsBusy(true);
     setError(null);
     setTestSuccessMessage(null);
     try {
-      await onSave(config, credentials);
+      const payload = buildPayload();
+      if (payload.config.provider === "s3" && payload.config.regionOrBranch === "") {
+        payload.config.regionOrBranch = await resolveS3RegionIfNeeded();
+      }
+      const validationError = validateSyncSettings(
+        payload.config,
+        payload.credentials.e2eePassphrase,
+        hasSavedPassphrase,
+      );
+      if (validationError) {
+        setError(validationError);
+        return;
+      }
+      await onSave(payload.config, payload.credentials);
       onClose();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save sync settings");
     } finally {
       setIsBusy(false);
+    }
+  };
+
+  const handleBucketBlur = async () => {
+    if (provider !== "s3" || !onDetectS3Region || isBusy) {
+      return;
+    }
+    const bucket = bucketOrRepo.trim();
+    if (!bucket) {
+      return;
+    }
+    setIsDetectingRegion(true);
+    try {
+      const detected = (await onDetectS3Region(bucket)).trim();
+      if (detected) {
+        setRegionOrBranch(detected);
+      }
+    } catch {
+      // Non-fatal: user sees "Not detected" under Bucket Name.
+    } finally {
+      setIsDetectingRegion(false);
     }
   };
 
@@ -274,7 +415,7 @@ export function SyncSettingsModal({
 
         <form onSubmit={handleSubmit} className="bd-todo-group" style={{ gap: "10px" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-            <label htmlFor="bd-sync-provider" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
+            <label htmlFor="bd-sync-provider" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
               Sync Provider
             </label>
             <select
@@ -299,7 +440,7 @@ export function SyncSettingsModal({
           {meta ? (
             <>
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <label htmlFor="bd-sync-bucket" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
+                <label htmlFor="bd-sync-bucket" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
                   {meta.bucketOrRepoLabel}
                 </label>
                 <input
@@ -308,50 +449,112 @@ export function SyncSettingsModal({
                   className="bd-input"
                   placeholder={meta.bucketOrRepoPlaceholder}
                   value={bucketOrRepo}
-                  onChange={(e) => setBucketOrRepo(e.target.value)}
+                  onChange={(e) => {
+                    setBucketOrRepo(e.target.value);
+                    if (provider === "s3") {
+                      setRegionOrBranch("");
+                    }
+                  }}
+                  onBlur={() => void handleBucketBlur()}
                   disabled={isBusy}
                 />
+                {provider === "s3" ? (
+                  <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #abb2bf)" }}>
+                    {`Region: ${
+                      isDetectingRegion
+                        ? "Detecting…"
+                        : regionOrBranch.trim() || "Auto-detected from bucket name"
+                    }`}
+                  </div>
+                ) : null}
               </div>
 
-              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <label htmlFor="bd-sync-region" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
-                  {meta.regionOrBranchLabel}
-                </label>
-                <input
-                  id="bd-sync-region"
-                  type="text"
-                  className="bd-input"
-                  placeholder={meta.regionOrBranchPlaceholder}
-                  value={regionOrBranch}
-                  onChange={(e) => setRegionOrBranch(e.target.value)}
-                  disabled={isBusy}
-                />
-              </div>
+              {provider !== "s3" ? (
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <label htmlFor="bd-sync-region" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
+                    {meta.regionOrBranchLabel}
+                  </label>
+                  <input
+                    id="bd-sync-region"
+                    type="text"
+                    className="bd-input"
+                    placeholder={meta.regionOrBranchPlaceholder}
+                    value={regionOrBranch}
+                    onChange={(e) => setRegionOrBranch(e.target.value)}
+                    disabled={isBusy}
+                  />
+                </div>
+              ) : null}
+
+              {isBlobProvider ? (
+                <>
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <label htmlFor="bd-sync-base-path" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
+                      Brain Dump Path (optional, multi-level allowed)
+                    </label>
+                    <input
+                      id="bd-sync-base-path"
+                      type="text"
+                      className="bd-input"
+                      placeholder="e.g. BrainFolder/SubFolder"
+                      value={brainDumpPath}
+                      onChange={(e) => setBrainDumpPath(e.target.value)}
+                      disabled={isBusy}
+                    />
+                  </div>
+
+                  <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <label htmlFor="bd-sync-mind-name" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
+                      Remote Mind Name (appended to path)
+                    </label>
+                    <input
+                      id="bd-sync-mind-name"
+                      type="text"
+                      className="bd-input"
+                      placeholder="e.g. MyMind"
+                      value={remoteMindName}
+                      onChange={(e) => setRemoteMindName(e.target.value)}
+                      disabled={isBusy}
+                    />
+                  </div>
+
+                  <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #abb2bf)" }}>
+                    Remote destination:{" "}
+                    <code style={{ color: "var(--bd-text, #dcdfe4)" }}>
+                      {`${provider === "s3" ? "s3" : provider === "gcs" ? "gs" : "azblob"}://${bucketOrRepo.trim() || "<bucket>"}/${resolvedPrefix ? `${resolvedPrefix}/` : ""}`}
+                    </code>
+                  </div>
+                </>
+              ) : (
+                <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <label htmlFor="bd-sync-prefix" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
+                    Key Prefix / Subfolder (optional)
+                  </label>
+                  <input
+                    id="bd-sync-prefix"
+                    type="text"
+                    className="bd-input"
+                    placeholder="braindump/"
+                    value={prefix}
+                    onChange={(e) => setPrefix(e.target.value)}
+                    disabled={isBusy}
+                  />
+                </div>
+              )}
 
               <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <label htmlFor="bd-sync-prefix" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
-                  Key Prefix / Subfolder (optional)
-                </label>
-                <input
-                  id="bd-sync-prefix"
-                  type="text"
-                  className="bd-input"
-                  placeholder="braindump/"
-                  value={prefix}
-                  onChange={(e) => setPrefix(e.target.value)}
-                  disabled={isBusy}
-                />
-              </div>
-
-              <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                <label htmlFor="bd-sync-access-key" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
+                <label htmlFor="bd-sync-access-key" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
                   {meta.accessKeyLabel}
                 </label>
                 <input
                   id="bd-sync-access-key"
                   type="password"
                   className="bd-input"
-                  placeholder="Stored securely in OS Keychain"
+                  placeholder={
+                    initialConfig.maskedAccessKey
+                      ? `Saved: ${initialConfig.maskedAccessKey} (leave blank to keep)`
+                      : "Stored securely in OS Keychain"
+                  }
                   value={accessKeyOrToken}
                   onChange={(e) => setAccessKeyOrToken(e.target.value)}
                   disabled={isBusy}
@@ -360,20 +563,114 @@ export function SyncSettingsModal({
 
               {meta.showSecretKey ? (
                 <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                  <label htmlFor="bd-sync-secret-key" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
+                  <label htmlFor="bd-sync-secret-key" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
                     Secret Access Key
                   </label>
                   <input
                     id="bd-sync-secret-key"
                     type="password"
                     className="bd-input"
-                    placeholder="Stored securely in OS Keychain"
+                    placeholder={
+                      initialConfig.maskedSecretKey
+                        ? `Saved: ${initialConfig.maskedSecretKey} (leave blank to keep)`
+                        : "Stored securely in OS Keychain"
+                    }
                     value={secretKey}
                     onChange={(e) => setSecretKey(e.target.value)}
                     disabled={isBusy}
                   />
                 </div>
               ) : null}
+
+              {provider === "s3" ? (
+                <details
+                  style={{
+                    background: "var(--bd-bg-elevated, #181a1f)",
+                    border: "1px solid var(--bd-border, #2c313a)",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    fontSize: "12px",
+                    color: "var(--bd-text-muted, #abb2bf)",
+                  }}
+                >
+                  <summary style={{ cursor: "pointer", color: "var(--bd-link-color, #61afef)", fontWeight: 500 }}>
+                    AWS S3 Setup Guide &amp; IAM Policy
+                  </summary>
+                  <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px" }}>
+                      <li>In AWS Console → IAM → Policies → Create policy (JSON), paste the policy below.</li>
+                      <li>In IAM → Users → Create user (e.g. <code>braindump-sync</code>) and attach that policy.</li>
+                      <li>Open the user → Security credentials → Create access key (Application outside AWS).</li>
+                      <li>Paste the Access Key ID and Secret Access Key above, then click Test Connection.</li>
+                    </ol>
+                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        className="bd-btn"
+                        onClick={() => {
+                          const policy = buildS3IamPolicy(bucketOrRepo, brainDumpPath, remoteMindName);
+                          void navigator.clipboard?.writeText(policy).then(() => setCopiedPolicy(true));
+                        }}
+                      >
+                        {copiedPolicy ? "Copied Policy" : "Copy IAM Policy"}
+                      </button>
+                    </div>
+                    <pre
+                      style={{
+                        margin: 0,
+                        padding: "8px",
+                        borderRadius: "4px",
+                        background: "var(--bd-bg, #21252b)",
+                        color: "var(--bd-text, #dcdfe4)",
+                        fontSize: "11px",
+                        overflowX: "auto",
+                      }}
+                    >
+                      {buildS3IamPolicy(bucketOrRepo, brainDumpPath, remoteMindName)}
+                    </pre>
+                  </div>
+                </details>
+              ) : (
+                <details
+                  style={{
+                    background: "var(--bd-bg-elevated, #181a1f)",
+                    border: "1px solid var(--bd-border, #2c313a)",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    fontSize: "12px",
+                    color: "var(--bd-text-muted, #abb2bf)",
+                  }}
+                >
+                  <summary style={{ cursor: "pointer", color: "var(--bd-link-color, #61afef)", fontWeight: 500 }}>
+                    {provider === "gcs"
+                      ? "GCP Cloud Storage Setup Guide"
+                      : provider === "azure"
+                        ? "Azure Blob Setup Guide"
+                        : "GitHub Setup Guide"}
+                  </summary>
+                  <div style={{ marginTop: "8px", fontSize: "12px" }}>
+                    {provider === "gcs" ? (
+                      <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px" }}>
+                        <li>Create a GCS bucket (or reuse an existing bucket) in Google Cloud Console.</li>
+                        <li>Grant a Service Account the <strong>Storage Object User</strong> role on that bucket.</li>
+                        <li>Create a JSON key for the Service Account and paste its JSON above (or leave blank to use Application Default Credentials).</li>
+                      </ol>
+                    ) : provider === "azure" ? (
+                      <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px" }}>
+                        <li>In Azure Portal, open your Storage Account → Containers and create a private container.</li>
+                        <li>Copy either a Storage Account Key (Access keys) or a container-scoped SAS Token with Read/Write/Delete/List permissions.</li>
+                        <li>Enter the Container Name, Storage Account name, and key/SAS token above, then click Test Connection.</li>
+                      </ol>
+                    ) : (
+                      <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px" }}>
+                        <li>Create a private GitHub repository (e.g. <code>owner/braindump-notes</code>).</li>
+                        <li>In GitHub Settings → Developer settings → Fine-grained personal access tokens, create a token scoped to that repo with <strong>Contents: Read and write</strong>.</li>
+                        <li>Paste the token above and click Test Connection.</li>
+                      </ol>
+                    )}
+                  </div>
+                </details>
+              )}
 
               <div
                 style={{
@@ -410,7 +707,7 @@ export function SyncSettingsModal({
 
                 {e2eeEnabled ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                    <label htmlFor="bd-sync-passphrase" style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
+                    <label htmlFor="bd-sync-passphrase" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
                       E2EE Passphrase
                     </label>
                     <input

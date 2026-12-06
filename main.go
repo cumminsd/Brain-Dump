@@ -354,6 +354,21 @@ func (d *wailsWindowDriver) ListDisplays(ctx context.Context) ([]session.Display
 	return out, nil
 }
 
+func cleanupStartupArtifacts(appDataDir, currentVersion string, logger *slog.Logger) {
+	if removed, err := system.CleanupStaleTempFiles(appDataDir); err != nil {
+		logger.Warn("startup temp file cleanup failed", "dir", appDataDir, "removed", removed, "error", err)
+	} else if removed > 0 {
+		logger.Info("cleaned stale temp files", "dir", appDataDir, "removed", removed)
+	}
+
+	updatesDir := filepath.Join(appDataDir, "updates")
+	if removed, err := updater.CleanupStagedUpdates(updatesDir, currentVersion); err != nil {
+		logger.Warn("startup staged update cleanup failed", "dir", updatesDir, "removed", removed, "error", err)
+	} else if removed > 0 {
+		logger.Info("cleaned stale staged updates", "dir", updatesDir, "removed", removed)
+	}
+}
+
 func parseSlogLevel(level string) slog.Level {
 	switch level {
 	case "debug":
@@ -380,7 +395,14 @@ func main() {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slogLevel}))
 	slog.SetDefault(logger)
 
-	secretStore, err := system.NewLocalVaultSecretStore(cfg.AppDataDir)
+	cleanupStartupArtifacts(cfg.AppDataDir, bootstrap.AppVersion, logger)
+
+	secretStore, err := system.NewKeychainSealedSecretStore(
+		cfg.AppDataDir,
+		system.NewOSKeyringBackend(),
+		system.DefaultKeyringService,
+		system.DefaultKeyringAccount,
+	)
 	if err != nil {
 		logger.Error("secret store initialization failed", "error", err)
 		os.Exit(1)
@@ -528,7 +550,7 @@ func main() {
 			mainWin.Show()
 			mainWin.Focus()
 		}
-		if container.UpdaterService != nil && bootstrap.AppVersion != "dev" && !strings.HasSuffix(bootstrap.AppVersion, "-dev") {
+		if container.UpdaterService != nil {
 			go func() {
 				checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
 				defer cancel()

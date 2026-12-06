@@ -134,7 +134,7 @@ export function AIAssistantPanel({
 
       {mode === "Rewrite" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <label htmlFor="ai-rewrite-text" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+          <label htmlFor="ai-rewrite-text" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
             Source Text
           </label>
           <textarea
@@ -149,7 +149,7 @@ export function AIAssistantPanel({
             placeholder="Select text in a note or paste here..."
             disabled={isBusy}
           />
-          <label htmlFor="ai-rewrite-instruction" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+          <label htmlFor="ai-rewrite-instruction" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
             Instruction
           </label>
           <input
@@ -233,7 +233,7 @@ export function AIAssistantPanel({
 
       {mode === "Summarize" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <label htmlFor="ai-summarize-text" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+          <label htmlFor="ai-summarize-text" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
             Text to Summarize
           </label>
           <textarea
@@ -306,7 +306,7 @@ export function AIAssistantPanel({
 
       {mode === "Research" ? (
         <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <label htmlFor="ai-research-prompt" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+          <label htmlFor="ai-research-prompt" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
             Research Prompt
           </label>
           <textarea
@@ -318,7 +318,7 @@ export function AIAssistantPanel({
             placeholder="Describe the topic or question to synthesize..."
             disabled={isBusy}
           />
-          <label htmlFor="ai-research-target" style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+          <label htmlFor="ai-research-target" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
             Target Note Path
           </label>
           <input

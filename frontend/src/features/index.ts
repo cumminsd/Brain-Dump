@@ -15,6 +15,7 @@ export { QuickCaptureModal } from "./QuickCaptureModal";
 export { MigrationWizardModal } from "./MigrationWizardModal";
 export { ConflictResolutionModal } from "./ConflictResolutionModal";
 export { SyncSettingsModal } from "./SyncSettingsModal";
+export { useAutoSync } from "./useAutoSync";
 export {
   DEFAULT_PREFERENCES,
   LINK_COLOR_PRESETS,

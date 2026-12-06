@@ -120,6 +120,8 @@ type WorkspaceService struct {
 	pruner               *assets.Pruner
 	prunerMindID         string
 	prunerCancel         context.CancelFunc
+	s3RegionEndpoint     string
+	s3RegionClient       *http.Client
 }
 
 // NewWorkspaceService constructs a WorkspaceService from wired domain services with default media adapters.
@@ -336,7 +338,11 @@ func (s *WorkspaceService) createMindRecord(ctx context.Context, name string) (*
 
 // SwitchMind activates an existing Mind by ID and returns the updated WorkspaceState.
 func (s *WorkspaceService) SwitchMind(ctx context.Context, mindID string) (WorkspaceState, error) {
-	if _, err := s.mindSvc.SwitchMindByID(ctx, strings.TrimSpace(mindID)); err != nil {
+	trimmedID := strings.TrimSpace(mindID)
+	if active := s.mindSvc.ActiveMind(); active != nil && active.Manifest.MindID != trimmedID {
+		s.syncActiveMindIfEnabled(ctx)
+	}
+	if _, err := s.mindSvc.SwitchMindByID(ctx, trimmedID); err != nil {
 		return WorkspaceState{}, err
 	}
 	return s.GetWorkspaceState(ctx)

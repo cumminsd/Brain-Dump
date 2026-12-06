@@ -559,6 +559,7 @@ describe("Brain Dump Workspace Shell", () => {
         hasSavedPassphrase: false,
       }),
       saveSyncSettings,
+      detectS3BucketRegion: vi.fn().mockResolvedValue("us-west-2"),
       triggerSync,
       resolveSyncConflicts,
     };
@@ -574,7 +575,8 @@ describe("Brain Dump Workspace Shell", () => {
 
     fireEvent.change(await screen.findByLabelText(/Sync Provider/i), { target: { value: "s3" } });
     fireEvent.change(screen.getByLabelText(/Bucket Name/i), { target: { value: "my-bucket" } });
-    fireEvent.change(screen.getByLabelText(/Region/i), { target: { value: "us-west-2" } });
+    fireEvent.blur(screen.getByLabelText(/Bucket Name/i));
+    expect(await screen.findByText(/Region:\s*us-west-2/i)).toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: /Save Sync Settings/i }));
 
     await waitFor(() => {

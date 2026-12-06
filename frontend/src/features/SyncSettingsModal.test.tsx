@@ -68,25 +68,38 @@ describe("SyncSettingsModal", () => {
 
     fireEvent.change(providerSelect, { target: { value: "s3" } });
     expect(screen.getByLabelText(/Bucket Name/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Region/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Region/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Region:/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Access Key ID/i)).toHaveAttribute("type", "password");
     expect(screen.getByLabelText(/Secret Access Key/i)).toHaveAttribute("type", "password");
+
+    fireEvent.change(providerSelect, { target: { value: "gcs" } });
+    expect(screen.getByLabelText(/Bucket Name/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Region/i)).toBeInTheDocument();
+    expect(screen.getByLabelText(/Service Account JSON/i)).toHaveAttribute("type", "password");
+    expect(screen.getByText(/GCP Cloud Storage Setup Guide/i)).toBeInTheDocument();
 
     fireEvent.change(providerSelect, { target: { value: "azure" } });
     expect(screen.getByLabelText(/Container Name/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Storage Account/i)).toBeInTheDocument();
-    expect(screen.getByLabelText(/Account Key \/ SAS Token/i)).toHaveAttribute("type", "password");
+    expect(screen.getByLabelText(/Account Key or SAS Token/i)).toHaveAttribute("type", "password");
+    expect(screen.getByText(/Azure Blob Setup Guide/i)).toBeInTheDocument();
 
     fireEvent.change(providerSelect, { target: { value: "git" } });
     expect(screen.getByLabelText(/Repository/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Branch/i)).toBeInTheDocument();
     expect(screen.getByLabelText(/Personal Access Token/i)).toHaveAttribute("type", "password");
     expect(screen.queryByLabelText(/Secret Access Key/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/GitHub Setup Guide/i)).toBeInTheDocument();
   });
 
   it("validates required provider fields and E2EE passphrase fail-fast", async () => {
     const onSave = vi.fn().mockResolvedValue(undefined);
     const onTestConnection = vi.fn().mockResolvedValue({ ok: true, message: "Connected" });
+    const onDetectS3Region = vi
+      .fn()
+      .mockRejectedValueOnce(new Error("not found"))
+      .mockResolvedValueOnce("us-west-2");
 
     render(
       <SyncSettingsModal
@@ -98,6 +111,7 @@ describe("SyncSettingsModal", () => {
           prefix: "",
           e2eeEnabled: false,
         }}
+        onDetectS3Region={onDetectS3Region}
         onSave={onSave}
         onTestConnection={onTestConnection}
         onClose={vi.fn()}
@@ -109,7 +123,7 @@ describe("SyncSettingsModal", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/Bucket or repository is required/i);
     expect(onSave).not.toHaveBeenCalled();
 
-    // Fill bucket, missing region
+    // Fill bucket, region detection fails -> surfaces Region is required
     fireEvent.change(screen.getByLabelText(/Bucket Name/i), {
       target: { value: "my-braindump-bucket" },
     });
@@ -117,10 +131,9 @@ describe("SyncSettingsModal", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(/Region is required/i);
     expect(onTestConnection).not.toHaveBeenCalled();
 
-    // Fill region, enable E2EE without passphrase
-    fireEvent.change(screen.getByLabelText(/Region/i), {
-      target: { value: "us-west-2" },
-    });
+    // Blur bucket -> detects region, enable E2EE without passphrase
+    fireEvent.blur(screen.getByLabelText(/Bucket Name/i));
+    expect(await screen.findByText(/Region:\s*us-west-2/i)).toBeInTheDocument();
     fireEvent.click(screen.getByLabelText(/Enable End-to-End Encryption/i));
     fireEvent.click(screen.getByRole("button", { name: /Save Sync Settings/i }));
     expect(await screen.findByRole("alert")).toHaveTextContent(/E2EE passphrase is required/i);
@@ -215,5 +228,142 @@ describe("SyncSettingsModal", () => {
     rejectSave?.(new Error("Keychain locked"));
     expect(await screen.findByRole("alert")).toHaveTextContent("Keychain locked");
     expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it("combines Brain Dump Path and Remote Mind Name into prefix and renders dynamic S3 IAM policy", async () => {
+    const onSave = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <SyncSettingsModal
+        isOpen
+        defaultMindName="Personal"
+        initialConfig={{
+          provider: "s3",
+          bucketOrRepo: "other.darin",
+          regionOrBranch: "us-west-2",
+          prefix: "",
+          e2eeEnabled: false,
+        }}
+        onSave={onSave}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const mindInput = screen.getByLabelText(/Remote Mind Name/i);
+    expect(mindInput).toHaveValue("Personal");
+
+    fireEvent.change(screen.getByLabelText(/Brain Dump Path/i), {
+      target: { value: "/team/BrainDump/" },
+    });
+    fireEvent.change(mindInput, { target: { value: "Work" } });
+
+    expect(screen.getByText("s3://other.darin/team/BrainDump/Work/")).toBeInTheDocument();
+    expect(screen.getByText(/AWS S3 Setup Guide & IAM Policy/i)).toBeInTheDocument();
+    expect(screen.getByText(/arn:aws:s3:::other\.darin\/team\/BrainDump\/\*/)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Save Sync Settings/i }));
+    await waitFor(() => {
+      expect(onSave).toHaveBeenCalledWith(
+        {
+          provider: "s3",
+          bucketOrRepo: "other.darin",
+          regionOrBranch: "us-west-2",
+          prefix: "team/BrainDump/Work",
+          e2eeEnabled: false,
+        },
+        {
+          accessKeyOrToken: "",
+          secretKey: "",
+          e2eePassphrase: "",
+        },
+      );
+    });
+  });
+
+  it("splits existing multi-level prefix into Brain Dump Path and Remote Mind Name on open", () => {
+    render(
+      <SyncSettingsModal
+        isOpen
+        defaultMindName="LocalName"
+        initialConfig={{
+          provider: "s3",
+          bucketOrRepo: "other.darin",
+          regionOrBranch: "us-west-2",
+          prefix: "org/BrainDump/RemoteName",
+          e2eeEnabled: false,
+        }}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText(/Brain Dump Path/i)).toHaveValue("org/BrainDump");
+    expect(screen.getByLabelText(/Remote Mind Name/i)).toHaveValue("RemoteName");
+  });
+
+  it("auto-detects S3 region on bucket blur and displays it read-only under Bucket Name", async () => {
+    const onDetectS3Region = vi
+      .fn()
+      .mockResolvedValueOnce("us-west-2")
+      .mockResolvedValueOnce("eu-west-1");
+
+    render(
+      <SyncSettingsModal
+        isOpen
+        initialConfig={{
+          provider: "s3",
+          bucketOrRepo: "",
+          regionOrBranch: "",
+          prefix: "",
+          e2eeEnabled: false,
+        }}
+        onDetectS3Region={onDetectS3Region}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const bucketInput = screen.getByLabelText(/Bucket Name/i);
+    fireEvent.change(bucketInput, { target: { value: "other.darin" } });
+    fireEvent.blur(bucketInput);
+
+    await waitFor(() => {
+      expect(onDetectS3Region).toHaveBeenCalledWith("other.darin");
+      expect(screen.getByText(/Region:\s*us-west-2/i)).toBeInTheDocument();
+    });
+
+    // Changing bucket name re-detects region for the new bucket.
+    fireEvent.change(bucketInput, { target: { value: "another.bucket" } });
+    fireEvent.blur(bucketInput);
+    await waitFor(() => {
+      expect(onDetectS3Region).toHaveBeenCalledWith("another.bucket");
+      expect(screen.getByText(/Region:\s*eu-west-1/i)).toBeInTheDocument();
+    });
+  });
+
+  it("displays masked saved access and secret key previews when editing existing settings", () => {
+    render(
+      <SyncSettingsModal
+        isOpen
+        initialConfig={{
+          provider: "s3",
+          bucketOrRepo: "other.darin",
+          regionOrBranch: "us-west-2",
+          prefix: "BrainDump/TestMind",
+          e2eeEnabled: true,
+          maskedAccessKey: "AKIA********MPLE",
+          maskedSecretKey: "secr********4321",
+        }}
+        hasSavedPassphrase
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByPlaceholderText(/Saved:\s*AKIA\*{8}MPLE/i)).toBeInTheDocument();
+    expect(screen.getByPlaceholderText(/Saved:\s*secr\*{8}4321/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Saved:\s*AKIA\*{8}MPLE/i)).not.toBeInTheDocument();
+    expect(screen.getByLabelText(/Access Key ID/i)).toHaveValue("");
+    expect(screen.getByLabelText(/Secret Access Key/i)).toHaveValue("");
   });
 });

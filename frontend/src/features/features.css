@@ -28,11 +28,15 @@
 .bd-input,
 .bd-select {
   background: var(--bd-bg-elevated, #21252b);
-  color: var(--bd-text, #dcdfe4);
+  color: var(--bd-text-strong, #ffffff);
   border: 1px solid var(--bd-border-strong, #3e4451);
   border-radius: 4px;
   padding: 4px 8px;
   font-size: 12px;
+}
+
+.bd-input::placeholder {
+  color: var(--bd-text-faint, #5c6370);
 }
 
 .bd-btn {

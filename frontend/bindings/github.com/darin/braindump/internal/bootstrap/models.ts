@@ -172,6 +172,8 @@ export interface SyncSettingsDTO {
     "prefix": string;
     "e2eeEnabled": boolean;
     "hasSavedPassphrase": boolean;
+    "maskedAccessKey"?: string;
+    "maskedSecretKey"?: string;
 }
 
 /**

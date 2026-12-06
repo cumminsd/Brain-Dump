@@ -12,6 +12,7 @@ import (
 	"path"
 	"sort"
 	"strings"
+	stdsync "sync"
 	"time"
 
 	"github.com/darin/braindump/internal/crypto"
@@ -20,13 +21,21 @@ import (
 )
 
 const (
-	syncStateFile = ".braindump/sync-state.json"
-	syncBaseDir   = ".braindump/sync-base"
+	syncStateFile  = ".braindump/sync-state.json"
+	syncBaseDir    = ".braindump/sync-base"
+	maxSyncWorkers = 8
 )
 
+type localFileStat struct {
+	ModTimeUnixNano int64  `json:"modTimeUnixNano"`
+	SizeBytes       int64  `json:"sizeBytes"`
+	SHA256          string `json:"sha256"`
+}
+
 type localSyncState struct {
-	LastSyncedAt time.Time         `json:"lastSyncedAt"`
-	KnownSHA256  map[string]string `json:"knownSha256"`
+	LastSyncedAt time.Time                `json:"lastSyncedAt"`
+	KnownSHA256  map[string]string        `json:"knownSha256"`
+	FileStats    map[string]localFileStat `json:"fileStats,omitempty"`
 }
 
 type encryptedFileMeta struct {
@@ -225,6 +234,17 @@ func (e *Engine) syncInternal(
 	localByPath := make(map[string]localFile)
 	for _, entry := range localEntries {
 		if entry.RelPath == ".braindump" || strings.HasPrefix(entry.RelPath, ".braindump/") {
+			continue
+		}
+		if prev, ok := state.FileStats[entry.RelPath]; ok &&
+			prev.SHA256 != "" &&
+			prev.SizeBytes == entry.SizeBytes &&
+			prev.ModTimeUnixNano == entry.ModTime.UnixNano() {
+			localByPath[entry.RelPath] = localFile{
+				sha256:  prev.SHA256,
+				modTime: entry.ModTime,
+				size:    entry.SizeBytes,
+			}
 			continue
 		}
 		sum, size, hashErr := e.hashLocalFile(ctx, entry.RelPath)
@@ -466,7 +486,20 @@ func (e *Engine) syncInternal(
 	}
 
 	// Phase 2: Execute planned transfers.
-	for _, act := range actions {
+	var stateMu stdsync.Mutex
+	var progMu stdsync.Mutex
+	emitProgressSafe := func() {
+		progMu.Lock()
+		defer progMu.Unlock()
+		emitProgress()
+	}
+
+	var concurrentIdxs []int
+	for idx, act := range actions {
+		if act.kind == "upload" || act.kind == "download" {
+			concurrentIdxs = append(concurrentIdxs, idx)
+			continue
+		}
 		switch act.kind {
 		case "noop":
 			if act.rem.remoteKey != "" {
@@ -515,35 +548,8 @@ func (e *Engine) syncInternal(
 			result.Deleted++
 			emitProgress()
 
-		case "upload":
-			raw, readErr := e.fs.ReadFile(ctx, act.relPath)
-			if readErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Local Read Error", readErr)
-			}
-			entry, rKey, upErr := e.uploadLocalFile(ctx, act.relPath, raw, act.loc.sha256, act.rem.remoteKey, cipher, store, now)
-			if upErr != nil {
-				return e.failWithState(mindID, StateOffline, "Upload Failed", upErr)
-			}
-			nextFiles[rKey] = entry
-			nextKnown[act.relPath] = act.loc.sha256
-			e.saveBaseSnapshot(ctx, act.relPath, act.loc.sha256, raw)
-			result.Uploaded++
-			emitProgress()
-
-		case "download":
-			plain, dlErr := e.downloadRemoteFile(ctx, act.rem.entry.ObjectKey, act.rem.plainSHA, cipher, store)
-			if dlErr != nil {
-				return e.failWithState(mindID, StateOffline, "Download Failed", dlErr)
-			}
-			if wErr := e.fs.WriteFileAtomic(ctx, act.relPath, plain, writeScopeForPath(act.relPath)); wErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Local Write Error", wErr)
-			}
-			plainSHA := sha256Hex(plain)
-			nextFiles[act.rem.remoteKey] = act.rem.entry
-			nextKnown[act.relPath] = plainSHA
-			e.saveBaseSnapshot(ctx, act.relPath, plainSHA, plain)
-			result.Downloaded++
-			emitProgress()
+		case "upload", "download":
+			// Handled concurrently in the bounded worker pool below.
 
 		case "write_and_upload":
 			if wErr := e.fs.WriteFileAtomic(ctx, act.relPath, act.mergedData, writeScopeForPath(act.relPath)); wErr != nil {
@@ -558,7 +564,7 @@ func (e *Engine) syncInternal(
 			nextKnown[act.relPath] = mergedSHA
 			e.saveBaseSnapshot(ctx, act.relPath, mergedSHA, act.mergedData)
 			result.Uploaded++
-			emitProgress()
+			emitProgressSafe()
 
 		case "keep_both":
 			raw, readErr := e.fs.ReadFile(ctx, act.relPath)
@@ -586,7 +592,102 @@ func (e *Engine) syncInternal(
 			nextFiles[act.rem.remoteKey] = act.rem.entry
 			nextKnown[act.relPath] = sha256Hex(plain)
 			result.Downloaded++
-			emitProgress()
+			emitProgressSafe()
+		}
+	}
+
+	if len(concurrentIdxs) > 0 {
+		workCtx, cancelWork := context.WithCancel(ctx)
+		defer cancelWork()
+
+		jobs := make(chan int, len(concurrentIdxs))
+		for _, idx := range concurrentIdxs {
+			jobs <- idx
+		}
+		close(jobs)
+
+		workers := maxSyncWorkers
+		if len(concurrentIdxs) < workers {
+			workers = len(concurrentIdxs)
+		}
+
+		var firstErrState State
+		var firstErrLabel string
+		var firstErr error
+		var errOnce stdsync.Once
+		recordErr := func(st State, label string, err error) {
+			errOnce.Do(func() {
+				firstErrState = st
+				firstErrLabel = label
+				firstErr = err
+				cancelWork()
+			})
+		}
+
+		var wg stdsync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for idx := range jobs {
+					if workCtx.Err() != nil {
+						return
+					}
+					act := actions[idx]
+					switch act.kind {
+					case "upload":
+						raw, readErr := e.fs.ReadFile(workCtx, act.relPath)
+						if readErr != nil {
+							recordErr(StateAuthError, "Local Read Error", readErr)
+							return
+						}
+						entry, rKey, upErr := e.uploadLocalFile(workCtx, act.relPath, raw, act.loc.sha256, act.rem.remoteKey, cipher, store, now)
+						if upErr != nil {
+							recordErr(StateOffline, "Upload Failed", upErr)
+							return
+						}
+						e.saveBaseSnapshot(workCtx, act.relPath, act.loc.sha256, raw)
+						stateMu.Lock()
+						nextFiles[rKey] = entry
+						nextKnown[act.relPath] = act.loc.sha256
+						result.Uploaded++
+						stateMu.Unlock()
+						emitProgressSafe()
+
+					case "download":
+						plain, dlErr := e.downloadRemoteFile(workCtx, act.rem.entry.ObjectKey, act.rem.plainSHA, cipher, store)
+						if dlErr != nil {
+							recordErr(StateOffline, "Download Failed", dlErr)
+							return
+						}
+						if wErr := e.fs.WriteFileAtomic(workCtx, act.relPath, plain, writeScopeForPath(act.relPath)); wErr != nil {
+							recordErr(StateAuthError, "Local Write Error", wErr)
+							return
+						}
+						plainSHA := sha256Hex(plain)
+						e.saveBaseSnapshot(workCtx, act.relPath, plainSHA, plain)
+						stateMu.Lock()
+						nextFiles[act.rem.remoteKey] = act.rem.entry
+						nextKnown[act.relPath] = plainSHA
+						result.Downloaded++
+						stateMu.Unlock()
+						emitProgressSafe()
+					}
+				}
+			}()
+		}
+		wg.Wait()
+		if firstErr != nil {
+			return e.failWithState(mindID, firstErrState, firstErrLabel, firstErr)
+		}
+	}
+
+	var wrappedKey *crypto.WrappedKey
+	if e2eeEnabled {
+		if wk, wErr := e.km.LoadWrappedKey(ctx, mindID); wErr == nil {
+			wrappedKey = &wk
+		} else if manifest.WrappedKey != nil {
+			wrappedKey = manifest.WrappedKey
 		}
 	}
 
@@ -594,6 +695,7 @@ func (e *Engine) syncInternal(
 		Version:     1,
 		MindID:      mindID,
 		E2EEEnabled: e2eeEnabled,
+		WrappedKey:  wrappedKey,
 		UpdatedAt:   now,
 		Files:       nextFiles,
 	}
@@ -604,9 +706,37 @@ func (e *Engine) syncInternal(
 		return e.failWithState(mindID, StateOffline, "Sync Failed", casErr)
 	}
 
+	nextStats := make(map[string]localFileStat, len(nextKnown))
+	missingStat := false
+	for relPath, sha := range nextKnown {
+		if loc, ok := localByPath[relPath]; ok && loc.sha256 == sha {
+			nextStats[relPath] = localFileStat{
+				ModTimeUnixNano: loc.modTime.UnixNano(),
+				SizeBytes:       loc.size,
+				SHA256:          sha,
+			}
+			continue
+		}
+		missingStat = true
+	}
+	if missingStat {
+		if refreshed, listErr := e.fs.ListFiles(ctx); listErr == nil {
+			for _, entry := range refreshed {
+				if sha, ok := nextKnown[entry.RelPath]; ok {
+					nextStats[entry.RelPath] = localFileStat{
+						ModTimeUnixNano: entry.ModTime.UnixNano(),
+						SizeBytes:       entry.SizeBytes,
+						SHA256:          sha,
+					}
+				}
+			}
+		}
+	}
+
 	if saveErr := e.saveLocalState(ctx, localSyncState{
 		LastSyncedAt: now,
 		KnownSHA256:  nextKnown,
+		FileStats:    nextStats,
 	}); saveErr != nil {
 		return e.failWithState(mindID, StateAuthError, "Sync State Error", saveErr)
 	}
@@ -713,14 +843,8 @@ func (e *Engine) uploadLocalFile(
 		remoteKey = relPath
 	}
 
-	exists, err := store.ObjectExists(ctx, objKey)
-	if err != nil {
+	if err := store.PutObject(ctx, objKey, payload); err != nil {
 		return remote.RemoteFileEntry{}, "", err
-	}
-	if !exists {
-		if err := store.PutObject(ctx, objKey, payload); err != nil {
-			return remote.RemoteFileEntry{}, "", err
-		}
 	}
 
 	return entry, remoteKey, nil

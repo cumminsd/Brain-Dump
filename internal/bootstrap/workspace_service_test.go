@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -807,8 +808,8 @@ func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 		Prefix:         "vault",
 		E2EEEnabled:    true,
 	}, bootstrap.SyncCredentialsDTO{
-		AccessKeyOrToken: "AKIA-TEST",
-		SecretKey:        "SECRET-TEST",
+		AccessKeyOrToken: "AKIA1234567890EXAMPLE",
+		SecretKey:        "secret-key-0987654321",
 		E2EEPassphrase:   "correct-horse-battery",
 	})
 	if err != nil || status.State != "synced" {
@@ -818,6 +819,9 @@ func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 	gotCfg, err := ws.GetSyncSettings(ctx)
 	if err != nil || !gotCfg.HasSavedPassphrase || !gotCfg.E2EEEnabled || gotCfg.Provider != "s3" {
 		t.Fatalf("unexpected GetSyncSettings: %+v err=%v", gotCfg, err)
+	}
+	if gotCfg.MaskedAccessKey != "AKIA********MPLE" || gotCfg.MaskedSecretKey != "secr********4321" {
+		t.Fatalf("unexpected masked keys: access=%q secret=%q", gotCfg.MaskedAccessKey, gotCfg.MaskedSecretKey)
 	}
 
 	testRes, err := ws.TestSyncConnection(ctx, gotCfg, bootstrap.SyncCredentialsDTO{})
@@ -835,10 +839,344 @@ func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 		t.Fatal("expected invalid conflict resolution to fail fast")
 	}
 
-	// 5. Disable sync -> cleans up tokens and returns disabled.
+	// 5. Disable sync -> cleans up ALL sync tokens, E2EE keys, and config.
 	offStatus, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{Provider: ""}, bootstrap.SyncCredentialsDTO{})
 	if err != nil || offStatus.State != "disabled" {
 		t.Fatalf("expected disabled status, got %+v err=%v", offStatus, err)
+	}
+	afterOffCfg, err := ws.GetSyncSettings(ctx)
+	if err != nil || afterOffCfg.HasSavedPassphrase || afterOffCfg.Provider != "" {
+		t.Fatalf("expected all sync settings & passphrase cleared, got %+v err=%v", afterOffCfg, err)
+	}
+}
+
+func TestWorkspaceService_SaveSyncSettings_UnwrapsRemoteKeyOnSecondDevice(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	sharedBucket := memblob.OpenBucket(nil)
+	defer sharedBucket.Close()
+	sharedFactory := func(_ context.Context, _, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		adapter, err := remote.NewBlobSyncAdapter(sharedBucket, "BrainDump/SharedMind")
+		if err != nil {
+			return nil, nil, err
+		}
+		return adapter, nil, nil
+	}
+
+	ws1 := newTestWorkspaceContainer(t).WorkspaceService
+	ws1.SetRemoteStoreFactory(sharedFactory)
+	if _, err := ws1.CreateMind(ctx, "SharedMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws1.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "other.darin",
+		RegionOrBranch: "us-west-2",
+		Prefix:         "BrainDump/SharedMind",
+		E2EEEnabled:    true,
+	}, bootstrap.SyncCredentialsDTO{
+		AccessKeyOrToken: "AKIA-A",
+		SecretKey:        "SECRET-A",
+		E2EEPassphrase:   "shared-passphrase-123",
+	}); err != nil {
+		t.Fatalf("ws1 SaveSyncSettings: %v", err)
+	}
+	if _, err := ws1.CreateNote(ctx, "notes/from-a.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws1.SaveNote(ctx, "notes/from-a.md", "# From Device A\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws1.TriggerSync(ctx); err != nil {
+		t.Fatalf("ws1 TriggerSync: %v", err)
+	}
+
+	// Device B starts with empty local SecretStore and joins using only the E2EE passphrase.
+	ws2 := newTestWorkspaceContainer(t).WorkspaceService
+	ws2.SetRemoteStoreFactory(sharedFactory)
+	if _, err := ws2.CreateMind(ctx, "LocalAlias"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Wrong passphrase must fail fast.
+	if _, err := ws2.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "other.darin",
+		RegionOrBranch: "us-west-2",
+		Prefix:         "BrainDump/SharedMind",
+		E2EEEnabled:    true,
+	}, bootstrap.SyncCredentialsDTO{
+		AccessKeyOrToken: "AKIA-B",
+		SecretKey:        "SECRET-B",
+		E2EEPassphrase:   "wrong-passphrase-999",
+	}); err == nil {
+		t.Fatal("expected wrong E2EE passphrase to fail fast")
+	}
+
+	// Correct passphrase unwraps Device A's master key and syncs down notes/from-a.md.
+	if _, err := ws2.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "other.darin",
+		RegionOrBranch: "us-west-2",
+		Prefix:         "BrainDump/SharedMind",
+		E2EEEnabled:    true,
+	}, bootstrap.SyncCredentialsDTO{
+		AccessKeyOrToken: "AKIA-B",
+		SecretKey:        "SECRET-B",
+		E2EEPassphrase:   "shared-passphrase-123",
+	}); err != nil {
+		t.Fatalf("ws2 SaveSyncSettings: %v", err)
+	}
+	syncRes, err := ws2.TriggerSync(ctx)
+	if err != nil {
+		t.Fatalf("ws2 TriggerSync: %v", err)
+	}
+	if syncRes.Downloaded == 0 {
+		t.Fatalf("expected Device B to download encrypted note, got %+v", syncRes)
+	}
+	note, err := ws2.ReadNote(ctx, "notes/from-a.md")
+	if err != nil {
+		t.Fatalf("ws2 ReadNote: %v", err)
+	}
+	if note.Content != "# From Device A\n" {
+		t.Fatalf("unexpected note content on Device B: %q", note.Content)
+	}
+}
+
+func TestDefaultRemoteStoreFactory_S3Credentials(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	cfg := mind.SyncConfig{
+		Enabled:  true,
+		Provider: mind.SyncProviderS3,
+		Target:   `{"bucketOrRepo":"other.darin","regionOrBranch":"us-west-2","prefix":"BrainDump/Work"}`,
+	}
+
+	// Partial credentials (Access Key without Secret Key) must fail fast.
+	onlyAccess := testkit.NewFakeSecretStore(map[string]string{
+		"braindump/mind/m1/sync_token": "AKIA-ONLY",
+	})
+	if _, _, err := bootstrap.DefaultRemoteStoreFactory(ctx, "m1", t.TempDir(), cfg, onlyAccess); err == nil {
+		t.Fatal("expected error when S3 Access Key ID is set without Secret Key")
+	}
+
+	// Both static credentials provided -> constructs RemoteStore cleanly.
+	both := testkit.NewFakeSecretStore(map[string]string{
+		"braindump/mind/m1/sync_token":  "AKIA-TEST",
+		"braindump/mind/m1/sync_secret": "SECRET-TEST",
+	})
+	store, closeFn, err := bootstrap.DefaultRemoteStoreFactory(ctx, "m1", t.TempDir(), cfg, both)
+	if err != nil {
+		t.Fatalf("DefaultRemoteStoreFactory with static S3 creds: %v", err)
+	}
+	if store == nil {
+		t.Fatal("expected non-nil RemoteStore")
+	}
+	if closeFn != nil {
+		_ = closeFn()
+	}
+}
+
+func TestDetectS3BucketRegion_ReadsHeaderAndFailsFast(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var requestedPath string
+	var requestedMethod string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requestedMethod = r.Method
+		requestedPath = r.URL.Path
+		if r.URL.Path == "/other.darin" {
+			w.Header().Set("X-Amz-Bucket-Region", "us-west-2")
+			w.WriteHeader(http.StatusForbidden)
+			return
+		}
+		w.WriteHeader(http.StatusNotFound)
+	}))
+	defer srv.Close()
+
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	ws.SetS3RegionEndpoint(srv.URL, srv.Client())
+
+	region, err := ws.DetectS3BucketRegion(ctx, "other.darin")
+	if err != nil {
+		t.Fatalf("DetectS3BucketRegion: %v", err)
+	}
+	if region != "us-west-2" {
+		t.Fatalf("region = %q, want %q", region, "us-west-2")
+	}
+	if requestedMethod != http.MethodHead || requestedPath != "/other.darin" {
+		t.Fatalf("unexpected request: %s %s", requestedMethod, requestedPath)
+	}
+
+	if _, err := ws.DetectS3BucketRegion(ctx, "missing-header-bucket"); err == nil {
+		t.Fatal("expected error when x-amz-bucket-region header is absent")
+	}
+	if _, err := ws.DetectS3BucketRegion(ctx, "file:///etc/passwd"); err == nil {
+		t.Fatal("expected invalid bucket URL to fail fast")
+	}
+}
+
+func TestWorkspaceService_SyncsOnSwitchMindAndClose(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	sharedBucket := memblob.OpenBucket(nil)
+	defer sharedBucket.Close()
+	factory := func(_ context.Context, mindID, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		adapter, err := remote.NewBlobSyncAdapter(sharedBucket, "BrainDump/"+mindID)
+		return adapter, nil, err
+	}
+
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	ws.SetRemoteStoreFactory(factory)
+
+	stateA, err := ws.CreateMind(ctx, "MindA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mindAID := stateA.ActiveMind.MindID
+	if _, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "other.darin",
+		RegionOrBranch: "us-west-2",
+		Prefix:         "BrainDump/" + mindAID,
+	}, bootstrap.SyncCredentialsDTO{AccessKeyOrToken: "AKIA", SecretKey: "SEC"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/from-a.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/from-a.md", "# A\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	stateB, err := ws.CreateMind(ctx, "MindB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mindBID := stateB.ActiveMind.MindID
+	if _, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "other.darin",
+		RegionOrBranch: "us-west-2",
+		Prefix:         "BrainDump/" + mindBID,
+	}, bootstrap.SyncCredentialsDTO{AccessKeyOrToken: "AKIA", SecretKey: "SEC"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/from-b.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/from-b.md", "# B\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Switching away from MindB must sync MindB's changes to remote.
+	if _, err := ws.SwitchMind(ctx, mindAID); err != nil {
+		t.Fatalf("SwitchMind: %v", err)
+	}
+	storeB, _ := remote.NewBlobSyncAdapter(sharedBucket, "BrainDump/"+mindBID)
+	manifestB, _, err := storeB.GetManifest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := manifestB.Files["notes/from-b.md"]; !ok {
+		t.Fatalf("expected notes/from-b.md synced on SwitchMind, manifest=%+v", manifestB.Files)
+	}
+
+	// Closing WorkspaceService must sync the currently active Mind (MindA) to remote.
+	if err := ws.Close(ctx); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+	storeA, _ := remote.NewBlobSyncAdapter(sharedBucket, "BrainDump/"+mindAID)
+	manifestA, _, err := storeA.GetManifest(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := manifestA.Files["notes/from-a.md"]; !ok {
+		t.Fatalf("expected notes/from-a.md synced on Close, manifest=%+v", manifestA.Files)
+	}
+}
+
+func TestTestSyncConnection_UsesUnsavedCredentialsWithoutPersisting(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+	var seenAccess, seenSecret string
+	ws.SetRemoteStoreFactory(func(ctx context.Context, mindID, _ string, _ mind.SyncConfig, secrets ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		var err error
+		seenAccess, err = secrets.GetSecret(ctx, "braindump/mind/"+mindID+"/sync_token")
+		if err != nil {
+			return nil, nil, err
+		}
+		seenSecret, err = secrets.GetSecret(ctx, "braindump/mind/"+mindID+"/sync_secret")
+		if err != nil {
+			return nil, nil, err
+		}
+		adapter, aErr := remote.NewBlobSyncAdapter(bucket, "BrainDump/"+mindID)
+		return adapter, nil, aErr
+	})
+
+	state, err := ws.CreateMind(ctx, "UnsavedCredsMind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mindID := state.ActiveMind.MindID
+
+	res, err := ws.TestSyncConnection(ctx, bootstrap.SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "other.darin",
+		RegionOrBranch: "us-west-2",
+		Prefix:         "BrainDump/" + mindID,
+	}, bootstrap.SyncCredentialsDTO{
+		AccessKeyOrToken: "AKIA-UNSAVED",
+		SecretKey:        "SECRET-UNSAVED",
+	})
+	if err != nil || !res.OK {
+		t.Fatalf("TestSyncConnection failed: res=%+v err=%v", res, err)
+	}
+	if seenAccess != "AKIA-UNSAVED" || seenSecret != "SECRET-UNSAVED" {
+		t.Fatalf("expected unsaved creds passed to factory, got access=%q secret=%q", seenAccess, seenSecret)
+	}
+}
+
+func TestDefaultRemoteStoreFactory_AzureCredentials(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	secrets := testkit.NewFakeSecretStore(map[string]string{
+		"braindump/mind/m1/sync_token": "dGVzdGtleQ==",
+	})
+	cfg := mind.SyncConfig{
+		Enabled:  true,
+		Provider: mind.SyncProviderAzure,
+		Target:   `{"bucketOrRepo":"braindump-sync","regionOrBranch":"mystorageaccount","prefix":"BrainDump/Work"}`,
+	}
+	store, closeFn, err := bootstrap.DefaultRemoteStoreFactory(ctx, "m1", t.TempDir(), cfg, secrets)
+	if err != nil {
+		t.Fatalf("DefaultRemoteStoreFactory azure: %v", err)
+	}
+	if store == nil {
+		t.Fatal("expected non-nil RemoteStore")
+	}
+	if closeFn != nil {
+		_ = closeFn()
+	}
+
+	// Missing storage account with explicit key must fail fast.
+	badCfg := mind.SyncConfig{
+		Enabled:  true,
+		Provider: mind.SyncProviderAzure,
+		Target:   `{"bucketOrRepo":"braindump-sync","regionOrBranch":"","prefix":"BrainDump/Work"}`,
+	}
+	if _, _, err := bootstrap.DefaultRemoteStoreFactory(ctx, "m1", t.TempDir(), badCfg, secrets); err == nil {
+		t.Fatal("expected error when Azure storage account is missing")
 	}
 }
 

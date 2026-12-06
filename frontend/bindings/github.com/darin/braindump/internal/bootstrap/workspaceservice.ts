@@ -142,6 +142,13 @@ export function DeleteNote(relPath: string): $CancellablePromise<void> {
 }
 
 /**
+ * DetectS3BucketRegion queries S3 anonymously via HEAD to read x-amz-bucket-region.
+ */
+export function DetectS3BucketRegion(bucketName: string): $CancellablePromise<string> {
+    return $Call.ByID(385276383, bucketName);
+}
+
+/**
  * DirtyBuffers implements assets.ActiveBufferProvider for orphan asset pruning.
  */
 export function DirtyBuffers(): $CancellablePromise<assets$0.DirtyBuffer[] | null> {
@@ -405,6 +412,13 @@ export function SetPluginEnabled(pluginID: string, enabled: boolean): $Cancellab
  */
 export function SetRemoteStoreFactory(f: $models.RemoteStoreFactory): $CancellablePromise<void> {
     return $Call.ByID(4076960371, f);
+}
+
+/**
+ * SetS3RegionEndpoint overrides the S3 region-detection endpoint and HTTP client (intended for DI tests).
+ */
+export function SetS3RegionEndpoint(endpoint: string, client: http$0.Client | null): $CancellablePromise<void> {
+    return $Call.ByID(1423971343, endpoint, client);
 }
 
 /**

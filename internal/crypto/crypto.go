@@ -276,6 +276,21 @@ func (km *KeyManager) LoadWrappedKey(ctx context.Context, mindID string) (Wrappe
 	return wrapped, nil
 }
 
+// DeleteMindKeys removes both master_key and wrapped_key for mindID from SecretStore.
+func (km *KeyManager) DeleteMindKeys(ctx context.Context, mindID string) error {
+	var errs []error
+	for _, suffix := range []string{"master_key", "wrapped_key"} {
+		keyName, err := mindSecretKey(mindID, suffix)
+		if err != nil {
+			return err
+		}
+		if err := km.secrets.DeleteSecret(ctx, keyName); err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
 func mindSecretKey(mindID, suffix string) (string, error) {
 	trimmed := strings.TrimSpace(mindID)
 	if trimmed == "" {

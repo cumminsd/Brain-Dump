@@ -96,6 +96,8 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   saveSyncSettings: (cfg, creds) => Call.ByName(`${WORKSPACE_SVC}.SaveSyncSettings`, cfg, creds),
   testSyncConnection: (cfg, creds) =>
     Call.ByName(`${WORKSPACE_SVC}.TestSyncConnection`, cfg, creds),
+  detectS3BucketRegion: (bucketName) =>
+    Call.ByName(`${WORKSPACE_SVC}.DetectS3BucketRegion`, bucketName),
   triggerSync: () => Call.ByName(`${WORKSPACE_SVC}.TriggerSync`),
   resolveSyncConflicts: (resolutions, mergedContents) =>
     Call.ByName(`${WORKSPACE_SVC}.ResolveSyncConflictsWithMerge`, resolutions, mergedContents ?? {}),

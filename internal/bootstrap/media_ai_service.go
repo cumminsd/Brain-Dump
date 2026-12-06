@@ -77,6 +77,7 @@ func (s *WorkspaceService) Close(ctx context.Context) error {
 	var errs []error
 	s.stopAssetPruner()
 	s.stopAllBackgroundEmbeddingSyncs()
+	s.syncActiveMindIfEnabled(ctx)
 
 	s.mediaMu.Lock()
 	recSvc := s.activeRecorder
