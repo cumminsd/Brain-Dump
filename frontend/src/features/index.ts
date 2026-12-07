@@ -14,7 +14,7 @@ export { NoteEventsFooter } from "./NoteEventsFooter";
 export { QuickCaptureModal } from "./QuickCaptureModal";
 export { MigrationWizardModal } from "./MigrationWizardModal";
 export { ConflictResolutionModal } from "./ConflictResolutionModal";
-export { SyncSettingsModal } from "./SyncSettingsModal";
+export { SyncSettingsModal, SyncSettingsPanel } from "./SyncSettingsModal";
 export { useAutoSync } from "./useAutoSync";
 export {
   DEFAULT_PREFERENCES,
@@ -64,6 +64,7 @@ export type {
   SyncCredentialsInput,
   SyncTestResult,
   SyncSettingsModalProps,
+  SyncSettingsPanelProps,
 } from "./SyncSettingsModal";
 
 export type {

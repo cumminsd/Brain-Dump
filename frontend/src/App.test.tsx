@@ -571,7 +571,7 @@ describe("Brain Dump Workspace Shell", () => {
     expect(await screen.findByRole("button", { name: /inbox\.md/i })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /Cloud Sync & E2EE/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: /^Sync$/i }));
 
     fireEvent.change(await screen.findByLabelText(/Sync Provider/i), { target: { value: "s3" } });
     fireEvent.change(screen.getByLabelText(/Bucket Name/i), { target: { value: "my-bucket" } });
@@ -756,6 +756,7 @@ describe("Brain Dump Workspace Shell", () => {
     expect(await screen.findByRole("button", { name: "Plugin Active" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    fireEvent.click(await screen.findByRole("tab", { name: /^Plugins$/i }));
     fireEvent.click(await screen.findByRole("button", { name: /Run Echo Plugin/i }));
     await waitFor(() => {
       expect(invokePlugin).toHaveBeenCalledWith("echo", "run", "");
@@ -820,6 +821,7 @@ describe("Brain Dump Workspace Shell", () => {
     expect(screen.queryByRole("complementary", { name: /settings panel/i })).not.toBeInTheDocument();
     const select = await screen.findByLabelText(/Event start time rounding/i);
     fireEvent.change(select, { target: { value: "15" } });
+    fireEvent.click(screen.getByRole("tab", { name: /^Appearance$/i }));
     fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
     fireEvent.click(screen.getByRole("button", { name: /Link color Purple/i }));
     fireEvent.click(screen.getByRole("button", { name: /Done/i }));
@@ -2118,6 +2120,7 @@ describe("Brain Dump Workspace Shell", () => {
 
     fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
     const dialog = await screen.findByRole("dialog", { name: /Preferences/i });
+    fireEvent.click(within(dialog).getByRole("tab", { name: /^AI$/i }));
 
     expect(await within(dialog).findByText(/all-MiniLM-L6-v2/i)).toBeInTheDocument();
     expect(within(dialog).getByText(/bge-small-en-v1\.5/i)).toBeInTheDocument();

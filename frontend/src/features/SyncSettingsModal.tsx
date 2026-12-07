@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ThemeIcon } from "../theme";
 
 export type SyncProvider = "" | "s3" | "gcs" | "azure" | "git";
@@ -24,8 +24,7 @@ export interface SyncTestResult {
   message: string;
 }
 
-export interface SyncSettingsModalProps {
-  isOpen: boolean;
+export interface SyncSettingsPanelProps {
   initialConfig: SyncSettingsConfig;
   defaultMindName?: string;
   hasSavedPassphrase?: boolean;
@@ -35,6 +34,12 @@ export interface SyncSettingsModalProps {
     credentials: SyncCredentialsInput,
   ) => Promise<SyncTestResult>;
   onDetectS3Region?: (bucketName: string) => Promise<string>;
+  onSaved?: () => void;
+  onBusyChange?: (busy: boolean) => void;
+}
+
+export interface SyncSettingsModalProps extends SyncSettingsPanelProps {
+  isOpen: boolean;
   onClose: () => void;
 }
 
@@ -175,17 +180,17 @@ function validateSyncSettings(
   return null;
 }
 
-/** Modal for configuring Mind sync provider, credentials, and optional E2EE encryption. */
-export function SyncSettingsModal({
-  isOpen,
+/** Inline panel for configuring Mind sync provider, credentials, and optional E2EE encryption. */
+export function SyncSettingsPanel({
   initialConfig,
   defaultMindName = "",
   hasSavedPassphrase = false,
   onSave,
   onTestConnection,
   onDetectS3Region,
-  onClose,
-}: SyncSettingsModalProps) {
+  onSaved,
+  onBusyChange,
+}: SyncSettingsPanelProps) {
   const initialSplit = splitRemotePrefix(initialConfig.prefix, defaultMindName);
   const [provider, setProvider] = useState<SyncProvider>(initialConfig.provider);
   const [bucketOrRepo, setBucketOrRepo] = useState(initialConfig.bucketOrRepo);
@@ -195,6 +200,7 @@ export function SyncSettingsModal({
   const [prefix, setPrefix] = useState(initialConfig.prefix);
   const [e2eeEnabled, setE2eeEnabled] = useState(initialConfig.e2eeEnabled);
   const [copiedPolicy, setCopiedPolicy] = useState(false);
+  const [setupGuideOpen, setSetupGuideOpen] = useState(false);
   const [isDetectingRegion, setIsDetectingRegion] = useState(false);
 
   const [accessKeyOrToken, setAccessKeyOrToken] = useState("");
@@ -205,46 +211,28 @@ export function SyncSettingsModal({
   const [error, setError] = useState<string | null>(null);
   const [testSuccessMessage, setTestSuccessMessage] = useState<string | null>(null);
 
-  const wasOpenRef = useRef(false);
+  useEffect(() => {
+    onBusyChange?.(isBusy);
+  }, [isBusy, onBusyChange]);
 
   useEffect(() => {
-    if (isOpen && !wasOpenRef.current) {
-      const split = splitRemotePrefix(initialConfig.prefix, defaultMindName);
-      setProvider(initialConfig.provider);
-      setBucketOrRepo(initialConfig.bucketOrRepo);
-      setRegionOrBranch(initialConfig.regionOrBranch);
-      setBrainDumpPath(split.basePath);
-      setRemoteMindName(split.mindName);
-      setPrefix(initialConfig.prefix);
-      setE2eeEnabled(initialConfig.e2eeEnabled);
-      setCopiedPolicy(false);
-      setAccessKeyOrToken("");
-      setSecretKey("");
-      setE2eePassphrase("");
-      setError(null);
-      setTestSuccessMessage(null);
-      setIsBusy(false);
-    }
-    wasOpenRef.current = isOpen;
-  }, [isOpen, initialConfig, defaultMindName]);
-
-  if (!isOpen) {
-    return null;
-  }
-
-  const handleClose = () => {
-    if (isBusy) {
-      return;
-    }
-    onClose();
-  };
-
-  const handleDialogKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
-    if (e.key === "Escape") {
-      e.preventDefault();
-      handleClose();
-    }
-  };
+    const split = splitRemotePrefix(initialConfig.prefix, defaultMindName);
+    setProvider(initialConfig.provider);
+    setBucketOrRepo(initialConfig.bucketOrRepo);
+    setRegionOrBranch(initialConfig.regionOrBranch);
+    setBrainDumpPath(split.basePath);
+    setRemoteMindName(split.mindName);
+    setPrefix(initialConfig.prefix);
+    setE2eeEnabled(initialConfig.e2eeEnabled);
+    setCopiedPolicy(false);
+    setSetupGuideOpen(false);
+    setAccessKeyOrToken("");
+    setSecretKey("");
+    setE2eePassphrase("");
+    setError(null);
+    setTestSuccessMessage(null);
+    setIsBusy(false);
+  }, [initialConfig, defaultMindName]);
 
   const isBlobProvider = provider === "s3" || provider === "gcs" || provider === "azure";
   const resolvedPrefix = isBlobProvider ? joinRemotePrefix(brainDumpPath, remoteMindName) : prefix.trim();
@@ -349,7 +337,7 @@ export function SyncSettingsModal({
         return;
       }
       await onSave(payload.config, payload.credentials);
-      onClose();
+      onSaved?.();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to save sync settings");
     } finally {
@@ -381,39 +369,7 @@ export function SyncSettingsModal({
   const meta = provider !== "" ? PROVIDER_META[provider] : null;
 
   return (
-    <div className="bd-modal-backdrop" onKeyDown={handleDialogKeyDown}>
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-label="Sync Settings"
-        className="bd-modal-dialog"
-      >
-        <div className="bd-daily-card-header">
-          <span
-            style={{
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "8px",
-              fontWeight: 600,
-              fontSize: "14px",
-              color: "var(--bd-link-color, #61afef)",
-            }}
-          >
-            <ThemeIcon name="settings" size={15} />
-            Sync Settings
-          </span>
-          <button
-            type="button"
-            className="bd-btn"
-            aria-label="Close Sync Settings"
-            onClick={handleClose}
-            disabled={isBusy}
-          >
-            <ThemeIcon name="close" size={14} />
-          </button>
-        </div>
-
-        <form onSubmit={handleSubmit} className="bd-todo-group" style={{ gap: "10px" }}>
+    <form onSubmit={handleSubmit} className="bd-todo-group" style={{ gap: "10px" }}>
           <div style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
             <label htmlFor="bd-sync-provider" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
               Sync Provider
@@ -582,95 +538,129 @@ export function SyncSettingsModal({
                 </div>
               ) : null}
 
-              {provider === "s3" ? (
-                <details
+              <div style={{ display: "flex", justifyContent: "flex-start" }}>
+                <button
+                  type="button"
+                  className="bd-btn"
+                  onClick={() => setSetupGuideOpen(true)}
                   style={{
-                    background: "var(--bd-bg-elevated, #181a1f)",
-                    border: "1px solid var(--bd-border, #2c313a)",
-                    borderRadius: "4px",
-                    padding: "6px 10px",
+                    color: "var(--bd-link-color, #61afef)",
                     fontSize: "12px",
-                    color: "var(--bd-text-muted, #abb2bf)",
                   }}
                 >
-                  <summary style={{ cursor: "pointer", color: "var(--bd-link-color, #61afef)", fontWeight: 500 }}>
-                    AWS S3 Setup Guide &amp; IAM Policy
-                  </summary>
-                  <div style={{ marginTop: "8px", display: "flex", flexDirection: "column", gap: "6px" }}>
-                    <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px" }}>
-                      <li>In AWS Console → IAM → Policies → Create policy (JSON), paste the policy below.</li>
-                      <li>In IAM → Users → Create user (e.g. <code>braindump-sync</code>) and attach that policy.</li>
-                      <li>Open the user → Security credentials → Create access key (Application outside AWS).</li>
-                      <li>Paste the Access Key ID and Secret Access Key above, then click Test Connection.</li>
-                    </ol>
-                    <div style={{ display: "flex", justifyContent: "flex-end" }}>
-                      <button
-                        type="button"
-                        className="bd-btn"
-                        onClick={() => {
-                          const policy = buildS3IamPolicy(bucketOrRepo, brainDumpPath, remoteMindName);
-                          void navigator.clipboard?.writeText(policy).then(() => setCopiedPolicy(true));
-                        }}
-                      >
-                        {copiedPolicy ? "Copied Policy" : "Copy IAM Policy"}
-                      </button>
-                    </div>
-                    <pre
-                      style={{
-                        margin: 0,
-                        padding: "8px",
-                        borderRadius: "4px",
-                        background: "var(--bd-bg, #21252b)",
-                        color: "var(--bd-text, #dcdfe4)",
-                        fontSize: "11px",
-                        overflowX: "auto",
-                      }}
-                    >
-                      {buildS3IamPolicy(bucketOrRepo, brainDumpPath, remoteMindName)}
-                    </pre>
-                  </div>
-                </details>
-              ) : (
-                <details
-                  style={{
-                    background: "var(--bd-bg-elevated, #181a1f)",
-                    border: "1px solid var(--bd-border, #2c313a)",
-                    borderRadius: "4px",
-                    padding: "6px 10px",
-                    fontSize: "12px",
-                    color: "var(--bd-text-muted, #abb2bf)",
-                  }}
-                >
-                  <summary style={{ cursor: "pointer", color: "var(--bd-link-color, #61afef)", fontWeight: 500 }}>
-                    {provider === "gcs"
+                  {provider === "s3"
+                    ? "AWS S3 Setup Guide & IAM Policy"
+                    : provider === "gcs"
                       ? "GCP Cloud Storage Setup Guide"
                       : provider === "azure"
                         ? "Azure Blob Setup Guide"
                         : "GitHub Setup Guide"}
-                  </summary>
-                  <div style={{ marginTop: "8px", fontSize: "12px" }}>
-                    {provider === "gcs" ? (
-                      <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px" }}>
-                        <li>Create a GCS bucket (or reuse an existing bucket) in Google Cloud Console.</li>
-                        <li>Grant a Service Account the <strong>Storage Object User</strong> role on that bucket.</li>
-                        <li>Create a JSON key for the Service Account and paste its JSON above (or leave blank to use Application Default Credentials).</li>
-                      </ol>
-                    ) : provider === "azure" ? (
-                      <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px" }}>
-                        <li>In Azure Portal, open your Storage Account → Containers and create a private container.</li>
-                        <li>Copy either a Storage Account Key (Access keys) or a container-scoped SAS Token with Read/Write/Delete/List permissions.</li>
-                        <li>Enter the Container Name, Storage Account name, and key/SAS token above, then click Test Connection.</li>
-                      </ol>
+                </button>
+              </div>
+
+              {setupGuideOpen ? (
+                <div
+                  className="bd-modal-backdrop"
+                  style={{ zIndex: 1100 }}
+                  onClick={() => setSetupGuideOpen(false)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setSetupGuideOpen(false);
+                    }
+                  }}
+                >
+                  <div
+                    role="dialog"
+                    aria-modal="true"
+                    aria-label="Sync Setup Guide"
+                    className="bd-modal-dialog"
+                    style={{ width: "min(560px, 92vw)", maxHeight: "82vh", overflowY: "auto" }}
+                    onClick={(e) => e.stopPropagation()}
+                  >
+                    <div className="bd-daily-card-header">
+                      <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-link-color, #61afef)" }}>
+                        {provider === "s3"
+                          ? "AWS S3 Setup Guide & IAM Policy"
+                          : provider === "gcs"
+                            ? "GCP Cloud Storage Setup Guide"
+                            : provider === "azure"
+                              ? "Azure Blob Setup Guide"
+                              : "GitHub Setup Guide"}
+                      </span>
+                      <button
+                        type="button"
+                        className="bd-btn"
+                        aria-label="Close Setup Guide"
+                        onClick={() => setSetupGuideOpen(false)}
+                      >
+                        <ThemeIcon name="close" size={14} />
+                      </button>
+                    </div>
+                    {provider === "s3" ? (
+                      <div style={{ display: "flex", flexDirection: "column", gap: "8px", fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
+                        <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                          <li>In AWS Console → IAM → Policies → Create policy (JSON), paste the policy below.</li>
+                          <li>In IAM → Users → Create user (e.g. <code>braindump-sync</code>) and attach that policy.</li>
+                          <li>Open the user → Security credentials → Create access key (Application outside AWS).</li>
+                          <li>Paste the Access Key ID and Secret Access Key in Settings, then click Test Connection.</li>
+                        </ol>
+                        <div style={{ display: "flex", justifyContent: "flex-end" }}>
+                          <button
+                            type="button"
+                            className="bd-btn"
+                            onClick={() => {
+                              const policy = buildS3IamPolicy(bucketOrRepo, brainDumpPath, remoteMindName);
+                              void navigator.clipboard?.writeText(policy).then(() => setCopiedPolicy(true));
+                            }}
+                          >
+                            {copiedPolicy ? "Copied Policy" : "Copy IAM Policy"}
+                          </button>
+                        </div>
+                        <pre
+                          style={{
+                            margin: 0,
+                            padding: "8px",
+                            borderRadius: "4px",
+                            background: "var(--bd-bg, #181a1f)",
+                            color: "var(--bd-text, #dcdfe4)",
+                            fontSize: "11px",
+                            overflowX: "auto",
+                          }}
+                        >
+                          {buildS3IamPolicy(bucketOrRepo, brainDumpPath, remoteMindName)}
+                        </pre>
+                      </div>
                     ) : (
-                      <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "3px" }}>
-                        <li>Create a private GitHub repository (e.g. <code>owner/braindump-notes</code>).</li>
-                        <li>In GitHub Settings → Developer settings → Fine-grained personal access tokens, create a token scoped to that repo with <strong>Contents: Read and write</strong>.</li>
-                        <li>Paste the token above and click Test Connection.</li>
-                      </ol>
+                      <div style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
+                        {provider === "gcs" ? (
+                          <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                            <li>In Google Cloud Console → <strong>Cloud Storage → Buckets</strong>, create or choose a private bucket.</li>
+                            <li>In <strong>IAM &amp; Admin → Service Accounts</strong>, create a service account (e.g. <code>braindump-sync</code>).</li>
+                            <li>Open your bucket → <strong>Permissions</strong> → <strong>Grant access</strong>, add the service account, and assign the <strong>Storage Object User</strong> (<code>roles/storage.objectUser</code>) role. No JSON policy document is needed.</li>
+                            <li>Open the service account → <strong>Keys → Add key → Create new key (JSON)</strong>, then paste the full JSON contents into <strong>Service Account JSON</strong> (or leave blank to use local Application Default Credentials).</li>
+                            <li>Enter your Bucket Name and Region (e.g. <code>us-central1</code>), then click <strong>Test Connection</strong>.</li>
+                          </ol>
+                        ) : provider === "azure" ? (
+                          <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "6px" }}>
+                            <li>In Azure Portal, open your <strong>Storage Account → Data storage → Containers</strong> and create a private container. No IAM policy JSON is needed.</li>
+                            <li><strong>Option A (Recommended — Container SAS Token):</strong> Open the container → <strong>Shared access tokens</strong>, enable <strong>Read, Add, Create, Write, Delete, List</strong> permissions, set an expiration date, click <strong>Generate SAS token and URL</strong>, and copy the <strong>Blob SAS token</strong> (contains <code>sv=...</code>).</li>
+                            <li><strong>Option B (Full Account Key):</strong> Open the Storage Account → <strong>Security + networking → Access keys</strong> and copy <code>key1</code>.</li>
+                            <li>Enter the <strong>Container Name</strong>, <strong>Storage Account</strong> name, and paste the SAS token or Account Key, then click <strong>Test Connection</strong>.</li>
+                          </ol>
+                        ) : (
+                          <ol style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "4px" }}>
+                            <li>Create a private GitHub repository (e.g. <code>owner/braindump-notes</code>).</li>
+                            <li>In GitHub Settings → Developer settings → Fine-grained personal access tokens, create a token scoped to that repo with <strong>Contents: Read and write</strong>.</li>
+                            <li>Paste the token in Settings and click Test Connection.</li>
+                          </ol>
+                        )}
+                      </div>
                     )}
                   </div>
-                </details>
-              )}
+                </div>
+              ) : null}
 
               <div
                 style={{
@@ -777,6 +767,68 @@ export function SyncSettingsModal({
             </button>
           </div>
         </form>
+  );
+}
+
+/** Modal for configuring Mind sync provider, credentials, and optional E2EE encryption. */
+export function SyncSettingsModal({
+  isOpen,
+  onClose,
+  ...panelProps
+}: SyncSettingsModalProps) {
+  const [isBusy, setIsBusy] = useState(false);
+
+  if (!isOpen) {
+    return null;
+  }
+
+  const handleClose = () => {
+    if (!isBusy) {
+      onClose();
+    }
+  };
+
+  const handleDialogKeyDown = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.key === "Escape") {
+      e.preventDefault();
+      handleClose();
+    }
+  };
+
+  return (
+    <div className="bd-modal-backdrop" onKeyDown={handleDialogKeyDown}>
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Sync Settings"
+        className="bd-modal-dialog"
+      >
+        <div className="bd-daily-card-header">
+          <span
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "8px",
+              fontWeight: 600,
+              fontSize: "14px",
+              color: "var(--bd-link-color, #61afef)",
+            }}
+          >
+            <ThemeIcon name="settings" size={15} />
+            Sync Settings
+          </span>
+          <button
+            type="button"
+            className="bd-btn"
+            aria-label="Close Sync Settings"
+            onClick={handleClose}
+            disabled={isBusy}
+          >
+            <ThemeIcon name="close" size={14} />
+          </button>
+        </div>
+
+        <SyncSettingsPanel {...panelProps} onSaved={onClose} onBusyChange={setIsBusy} />
       </div>
     </div>
   );

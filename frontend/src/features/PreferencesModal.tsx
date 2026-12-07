@@ -228,11 +228,15 @@ export interface SemanticSearchStatus {
   models: SemanticModelInfo[];
 }
 
+export type SettingsGroupId = "general" | "appearance" | "sync" | "ai" | "plugins";
+
 export interface PreferencesModalProps {
   isOpen: boolean;
+  initialGroup?: SettingsGroupId;
   preferences: UserPreferences;
   onChangePreferences: (next: UserPreferences) => void;
   onOpenSyncSettings?: () => void;
+  renderSyncPanel?: () => ReactNode;
   semanticStatus?: SemanticSearchStatus | null;
   onInstallSemanticModel?: (modelId: string) => Promise<void>;
   onSelectSemanticModel?: (modelId: string) => Promise<void>;
@@ -240,19 +244,43 @@ export interface PreferencesModalProps {
   onClose: () => void;
 }
 
+const FIELD_STYLE = {
+  background: "var(--bd-bg-app, #181a1f)",
+  color: "var(--bd-text, #dcdfe4)",
+  border: "1px solid var(--bd-border-strong, #3e4451)",
+  borderRadius: "4px",
+  padding: "6px 8px",
+  fontSize: "inherit",
+} as const;
+
+const NUMBER_FIELD_STYLE = {
+  ...FIELD_STYLE,
+  padding: "4px 6px",
+} as const;
+
 export function PreferencesModal({
   isOpen,
+  initialGroup = "general",
   preferences,
   onChangePreferences,
   onOpenSyncSettings,
+  renderSyncPanel,
   semanticStatus,
   onInstallSemanticModel,
   onSelectSemanticModel,
   renderPluginsPanel,
   onClose,
 }: PreferencesModalProps) {
+  const [activeGroup, setActiveGroup] = useState<SettingsGroupId>(initialGroup);
   const [busyModelId, setBusyModelId] = useState<string | null>(null);
   const [semanticError, setSemanticError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (isOpen) {
+      setActiveGroup(initialGroup);
+    }
+  }, [isOpen, initialGroup]);
+
   useEffect(() => {
     if (!isOpen) return undefined;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -263,6 +291,22 @@ export function PreferencesModal({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, onClose]);
+
+  const groups: Array<{ id: SettingsGroupId; label: string }> = [
+    { id: "general", label: "General" },
+    { id: "appearance", label: "Appearance" },
+  ];
+  if (renderSyncPanel || onOpenSyncSettings) {
+    groups.push({ id: "sync", label: "Sync" });
+  }
+  if (semanticStatus) {
+    groups.push({ id: "ai", label: "AI" });
+  }
+  if (renderPluginsPanel) {
+    groups.push({ id: "plugins", label: "Plugins" });
+  }
+
+  const resolvedGroup = groups.some((g) => g.id === activeGroup) ? activeGroup : "general";
 
   if (!isOpen) {
     return null;
@@ -298,21 +342,28 @@ export function PreferencesModal({
       <div
         onClick={(e) => e.stopPropagation()}
         style={{
-          width: "min(520px, 94vw)",
-          maxHeight: "88vh",
-          overflowY: "auto",
+          width: "min(820px, 94vw)",
+          height: "min(740px, 92vh)",
           background: "var(--bd-bg-elevated, #21252b)",
           border: "1px solid var(--bd-border-strong, #3e4451)",
           borderRadius: "8px",
-          padding: "16px",
           color: "var(--bd-text, #dcdfe4)",
           fontSize: "var(--bd-font-size-system, 13px)",
           display: "flex",
           flexDirection: "column",
-          gap: "14px",
+          overflow: "hidden",
         }}
       >
-        <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+        <div
+          style={{
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "space-between",
+            padding: "14px 16px",
+            borderBottom: "1px solid var(--bd-border, #282c34)",
+            flexShrink: 0,
+          }}
+        >
           <h2
             style={{
               margin: 0,
@@ -343,458 +394,501 @@ export function PreferencesModal({
           </button>
         </div>
 
-        <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          <span style={{ fontWeight: 600 }}>Theme mode</span>
-          <select
-            aria-label="Theme mode"
-            value={preferences.themeMode}
-            onChange={(e) => {
-              const v = e.target.value;
-              onChangePreferences({
-                ...preferences,
-                themeMode: v === "light" || v === "dark" ? v : "system",
-              });
-            }}
-            style={{
-              background: "var(--bd-bg-app, #181a1f)",
-              color: "var(--bd-text, #dcdfe4)",
-              border: "1px solid var(--bd-border-strong, #3e4451)",
-              borderRadius: "4px",
-              padding: "6px 8px",
-              fontSize: "inherit",
-            }}
-          >
-            <option value="system">System (Auto)</option>
-            <option value="dark">Dark</option>
-            <option value="light">Light</option>
-          </select>
-        </label>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-          <span style={{ fontWeight: 600 }}>Link color</span>
-          <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-            {LINK_COLOR_PRESETS.map((preset) => {
-              const selected = preferences.linkColor.toLowerCase() === preset.value.toLowerCase();
-              return (
-                <button
-                  key={preset.label}
-                  type="button"
-                  aria-label={`Link color ${preset.label}`}
-                  aria-pressed={selected}
-                  title={`${preset.label} (${preset.value})`}
-                  onClick={() => onChangePreferences({ ...preferences, linkColor: preset.value })}
-                  style={{
-                    width: "22px",
-                    height: "22px",
-                    borderRadius: "50%",
-                    background: preset.value,
-                    border: selected
-                      ? "2px solid var(--bd-text, #ffffff)"
-                      : "1px solid var(--bd-border-strong, #3e4451)",
-                    cursor: "pointer",
-                  }}
-                />
-              );
-            })}
-            <input
-              type="color"
-              aria-label="Custom link color"
-              value={preferences.linkColor}
-              onChange={(e) => onChangePreferences({ ...preferences, linkColor: e.target.value })}
-              style={{
-                width: "28px",
-                height: "24px",
-                padding: 0,
-                border: "1px solid var(--bd-border-strong, #3e4451)",
-                borderRadius: "4px",
-                background: "transparent",
-                cursor: "pointer",
-              }}
-            />
-          </div>
-        </div>
-
-        <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
-          <span style={{ fontWeight: 600 }}>Font sizes (px)</span>
+        <div style={{ flex: 1, minHeight: 0, display: "flex" }}>
           <div
+            role="tablist"
+            aria-orientation="vertical"
+            aria-label="Settings sections"
             style={{
-              display: "grid",
-              gridTemplateColumns: "1fr 1fr",
-              gap: "8px 12px",
-            }}
-          >
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Tabs</span>
-              <input
-                aria-label="Tabs font size"
-                type="number"
-                min={10}
-                max={24}
-                value={preferences.fontSizes.tabs}
-                onChange={(e) => updateFontSize("tabs", e.target.value)}
-                style={{
-                  background: "var(--bd-bg-app, #181a1f)",
-                  color: "var(--bd-text, #dcdfe4)",
-                  border: "1px solid var(--bd-border-strong, #3e4451)",
-                  borderRadius: "4px",
-                  padding: "4px 6px",
-                  fontSize: "inherit",
-                }}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Document view</span>
-              <input
-                aria-label="Document font size"
-                type="number"
-                min={10}
-                max={24}
-                value={preferences.fontSizes.document}
-                onChange={(e) => updateFontSize("document", e.target.value)}
-                style={{
-                  background: "var(--bd-bg-app, #181a1f)",
-                  color: "var(--bd-text, #dcdfe4)",
-                  border: "1px solid var(--bd-border-strong, #3e4451)",
-                  borderRadius: "4px",
-                  padding: "4px 6px",
-                  fontSize: "inherit",
-                }}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Code block view</span>
-              <input
-                aria-label="Code block font size"
-                type="number"
-                min={10}
-                max={24}
-                value={preferences.fontSizes.codeBlock}
-                onChange={(e) => updateFontSize("codeBlock", e.target.value)}
-                style={{
-                  background: "var(--bd-bg-app, #181a1f)",
-                  color: "var(--bd-text, #dcdfe4)",
-                  border: "1px solid var(--bd-border-strong, #3e4451)",
-                  borderRadius: "4px",
-                  padding: "4px 6px",
-                  fontSize: "inherit",
-                }}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>System (popups, buttons, lists)</span>
-              <input
-                aria-label="System font size"
-                type="number"
-                min={10}
-                max={24}
-                value={preferences.fontSizes.system}
-                onChange={(e) => updateFontSize("system", e.target.value)}
-                style={{
-                  background: "var(--bd-bg-app, #181a1f)",
-                  color: "var(--bd-text, #dcdfe4)",
-                  border: "1px solid var(--bd-border-strong, #3e4451)",
-                  borderRadius: "4px",
-                  padding: "4px 6px",
-                  fontSize: "inherit",
-                }}
-              />
-            </label>
-            <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
-              <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Status bar (bottom)</span>
-              <input
-                aria-label="Status bar font size"
-                type="number"
-                min={10}
-                max={24}
-                value={preferences.fontSizes.statusBar}
-                onChange={(e) => updateFontSize("statusBar", e.target.value)}
-                style={{
-                  background: "var(--bd-bg-app, #181a1f)",
-                  color: "var(--bd-text, #dcdfe4)",
-                  border: "1px solid var(--bd-border-strong, #3e4451)",
-                  borderRadius: "4px",
-                  padding: "4px 6px",
-                  fontSize: "inherit",
-                }}
-              />
-            </label>
-          </div>
-        </div>
-
-        <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          <span style={{ fontWeight: 600 }}>Event start time rounding</span>
-          <select
-            aria-label="Event start time rounding"
-            value={preferences.eventTimeRounding}
-            onChange={(e) =>
-              onChangePreferences({
-                ...preferences,
-                eventTimeRounding: Number(e.target.value) as EventTimeRoundingMinutes,
-              })
-            }
-            style={{
-              background: "var(--bd-bg-app, #181a1f)",
-              color: "var(--bd-text, #dcdfe4)",
-              border: "1px solid var(--bd-border-strong, #3e4451)",
-              borderRadius: "4px",
-              padding: "6px 8px",
-              fontSize: "inherit",
-            }}
-          >
-            <option value={0}>Exact current time (no rounding)</option>
-            <option value={5}>Nearest 5 minutes</option>
-            <option value={10}>Nearest 10 minutes</option>
-            <option value={15}>Quarter-hour (15 minutes)</option>
-            <option value={30}>Half-hour (30 minutes)</option>
-            <option value={60}>Hour (60 minutes)</option>
-          </select>
-        </label>
-
-        <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          <span style={{ fontWeight: 600 }}>Time format</span>
-          <select
-            aria-label="Time format"
-            value={preferences.timeFormat}
-            onChange={(e) =>
-              onChangePreferences({
-                ...preferences,
-                timeFormat: e.target.value === "12h" ? "12h" : "24h",
-              })
-            }
-            style={{
-              background: "var(--bd-bg-app, #181a1f)",
-              color: "var(--bd-text, #dcdfe4)",
-              border: "1px solid var(--bd-border-strong, #3e4451)",
-              borderRadius: "4px",
-              padding: "6px 8px",
-              fontSize: "inherit",
-            }}
-          >
-            <option value="12h">12-hour (2:30 PM)</option>
-            <option value="24h">24-hour (14:30)</option>
-          </select>
-        </label>
-
-        <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-          <span style={{ fontWeight: 600 }}>Max event card lines</span>
-          <input
-            type="number"
-            aria-label="Max event card lines"
-            min={3}
-            max={200}
-            value={preferences.eventCardMaxLines}
-            onChange={(e) =>
-              onChangePreferences({
-                ...preferences,
-                eventCardMaxLines: clampEventCardMaxLines(
-                  e.target.value,
-                  DEFAULT_PREFERENCES.eventCardMaxLines,
-                ),
-              })
-            }
-            style={{
-              background: "var(--bd-bg-app, #181a1f)",
-              color: "var(--bd-text, #dcdfe4)",
-              border: "1px solid var(--bd-border-strong, #3e4451)",
-              borderRadius: "4px",
-              padding: "6px 8px",
-              fontSize: "inherit",
-            }}
-          />
-        </label>
-
-        <label
-          style={{
-            display: "flex",
-            alignItems: "center",
-            gap: "8px",
-            cursor: "pointer",
-          }}
-        >
-          <input
-            type="checkbox"
-            checked={preferences.showLineNumbers}
-            onChange={(e) =>
-              onChangePreferences({ ...preferences, showLineNumbers: e.target.checked })
-            }
-          />
-          <span>Show editor line numbers</span>
-        </label>
-
-        {(onOpenSyncSettings || renderPluginsPanel) && (
-          <div
-            style={{
-              borderTop: "1px solid var(--bd-border, #282c34)",
-              paddingTop: "12px",
+              width: "168px",
+              flexShrink: 0,
+              background: "var(--bd-bg-surface, #1e222a)",
+              borderRight: "1px solid var(--bd-border, #282c34)",
+              padding: "10px 8px",
               display: "flex",
               flexDirection: "column",
-              gap: "8px",
+              gap: "4px",
+              overflowY: "auto",
             }}
           >
-            <span style={{ fontWeight: 600 }}>Integrations &amp; Tools</span>
-            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
-              {onOpenSyncSettings && (
+            {groups.map((group) => {
+              const selected = resolvedGroup === group.id;
+              return (
                 <button
+                  key={group.id}
                   type="button"
-                  onClick={() => {
-                    onClose();
-                    onOpenSyncSettings();
-                  }}
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveGroup(group.id)}
                   style={{
-                    background: "var(--bd-bg-control, #2c313c)",
-                    color: "var(--bd-success-text, #98c379)",
-                    border: "1px solid var(--bd-border-strong, #3e4451)",
-                    padding: "6px 10px",
-                    borderRadius: "4px",
+                    textAlign: "left",
+                    padding: "7px 10px",
+                    borderRadius: "5px",
+                    border: "none",
+                    borderLeft: selected
+                      ? "3px solid var(--bd-link-color, #61afef)"
+                      : "3px solid transparent",
+                    background: selected ? "var(--bd-bg-hover, #2c313c)" : "transparent",
+                    color: selected
+                      ? "var(--bd-text-strong, #ffffff)"
+                      : "var(--bd-text-muted, #9da5b4)",
+                    fontWeight: selected ? 600 : 500,
                     cursor: "pointer",
                     fontSize: "inherit",
                   }}
                 >
-                  Cloud Sync &amp; E2EE...
+                  {group.label}
                 </button>
-              )}
-            </div>
-            {renderPluginsPanel ? renderPluginsPanel() : null}
+              );
+            })}
           </div>
-        )}
 
-        {semanticStatus && (
-          <div style={{ display: "grid", gap: "8px", borderTop: "1px solid var(--bd-border-subtle, #2c313c)", paddingTop: "10px" }}>
-            <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
-              <strong style={{ fontSize: "12px", textTransform: "uppercase", color: "var(--bd-text-muted, #9da5b4)" }}>
-                Semantic Search (Local Pure-Go)
-              </strong>
-              <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
-                {semanticStatus.activeModelId
-                  ? `Active Model: ${semanticStatus.activeModelId}`
-                  : "Active Model: FTS5 Only (No local model active)"}
-              </span>
-            </div>
-            <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
-              Data-only model files stored in <code>{semanticStatus.modelsDir}</code> (no extra executables).
-            </div>
-            {semanticError && (
-              <div role="alert" style={{ fontSize: "11px", color: "var(--bd-danger-text, #e06c75)" }}>
-                {semanticError}
-              </div>
+          <div
+            role="tabpanel"
+            aria-label={groups.find((g) => g.id === resolvedGroup)?.label ?? "General"}
+            style={{
+              flex: 1,
+              minWidth: 0,
+              overflowY: "auto",
+              padding: "16px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "14px",
+            }}
+          >
+            {resolvedGroup === "general" && (
+              <>
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontWeight: 600 }}>Event start time rounding</span>
+                  <select
+                    aria-label="Event start time rounding"
+                    value={preferences.eventTimeRounding}
+                    onChange={(e) =>
+                      onChangePreferences({
+                        ...preferences,
+                        eventTimeRounding: Number(e.target.value) as EventTimeRoundingMinutes,
+                      })
+                    }
+                    style={FIELD_STYLE}
+                  >
+                    <option value={0}>Exact current time (no rounding)</option>
+                    <option value={5}>Nearest 5 minutes</option>
+                    <option value={10}>Nearest 10 minutes</option>
+                    <option value={15}>Quarter-hour (15 minutes)</option>
+                    <option value={30}>Half-hour (30 minutes)</option>
+                    <option value={60}>Hour (60 minutes)</option>
+                  </select>
+                </label>
+
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontWeight: 600 }}>Time format</span>
+                  <select
+                    aria-label="Time format"
+                    value={preferences.timeFormat}
+                    onChange={(e) =>
+                      onChangePreferences({
+                        ...preferences,
+                        timeFormat: e.target.value === "12h" ? "12h" : "24h",
+                      })
+                    }
+                    style={FIELD_STYLE}
+                  >
+                    <option value="12h">12-hour (2:30 PM)</option>
+                    <option value="24h">24-hour (14:30)</option>
+                  </select>
+                </label>
+
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontWeight: 600 }}>Max event card lines</span>
+                  <input
+                    type="number"
+                    aria-label="Max event card lines"
+                    min={3}
+                    max={200}
+                    value={preferences.eventCardMaxLines}
+                    onChange={(e) =>
+                      onChangePreferences({
+                        ...preferences,
+                        eventCardMaxLines: clampEventCardMaxLines(
+                          e.target.value,
+                          DEFAULT_PREFERENCES.eventCardMaxLines,
+                        ),
+                      })
+                    }
+                    style={FIELD_STYLE}
+                  />
+                </label>
+              </>
             )}
-            <div style={{ display: "grid", gap: "6px" }}>
-              {semanticStatus.models.map((model) => {
-                const isBusy = busyModelId === model.id;
-                return (
+
+            {resolvedGroup === "appearance" && (
+              <>
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontWeight: 600 }}>Theme mode</span>
+                  <select
+                    aria-label="Theme mode"
+                    value={preferences.themeMode}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      onChangePreferences({
+                        ...preferences,
+                        themeMode: v === "light" || v === "dark" ? v : "system",
+                      });
+                    }}
+                    style={FIELD_STYLE}
+                  >
+                    <option value="system">System (Auto)</option>
+                    <option value="dark">Dark</option>
+                    <option value="light">Light</option>
+                  </select>
+                </label>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                  <span style={{ fontWeight: 600 }}>Link color</span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    {LINK_COLOR_PRESETS.map((preset) => {
+                      const selected =
+                        preferences.linkColor.toLowerCase() === preset.value.toLowerCase();
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          aria-label={`Link color ${preset.label}`}
+                          aria-pressed={selected}
+                          title={`${preset.label} (${preset.value})`}
+                          onClick={() =>
+                            onChangePreferences({ ...preferences, linkColor: preset.value })
+                          }
+                          style={{
+                            width: "22px",
+                            height: "22px",
+                            borderRadius: "50%",
+                            background: preset.value,
+                            border: selected
+                              ? "2px solid var(--bd-text, #ffffff)"
+                              : "1px solid var(--bd-border-strong, #3e4451)",
+                            cursor: "pointer",
+                          }}
+                        />
+                      );
+                    })}
+                    <input
+                      type="color"
+                      aria-label="Custom link color"
+                      value={preferences.linkColor}
+                      onChange={(e) =>
+                        onChangePreferences({ ...preferences, linkColor: e.target.value })
+                      }
+                      style={{
+                        width: "28px",
+                        height: "24px",
+                        padding: 0,
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
+                        borderRadius: "4px",
+                        background: "transparent",
+                        cursor: "pointer",
+                      }}
+                    />
+                  </div>
+                </div>
+
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <span style={{ fontWeight: 600 }}>Font sizes (px)</span>
                   <div
-                    key={model.id}
                     style={{
-                      display: "flex",
-                      justifyContent: "space-between",
-                      alignItems: "center",
-                      gap: "8px",
-                      padding: "6px 8px",
-                      borderRadius: "4px",
-                      border: "1px solid var(--bd-border-subtle, #2c313c)",
-                      background: "var(--bd-bg-surface, #1e222a)",
+                      display: "grid",
+                      gridTemplateColumns: "1fr 1fr",
+                      gap: "8px 12px",
                     }}
                   >
-                    <div style={{ display: "grid", gap: "2px" }}>
-                      <div style={{ fontWeight: 600, fontSize: "12px" }}>{model.name}</div>
-                      <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
-                        {model.description}
-                      </div>
-                    </div>
-                    <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
-                      {!model.installed && onInstallSemanticModel && (
-                        <button
-                          type="button"
-                          disabled={busyModelId !== null}
-                          onClick={async () => {
-                            setSemanticError(null);
-                            setBusyModelId(model.id);
-                            try {
-                              await onInstallSemanticModel(model.id);
-                            } catch (err) {
-                              setSemanticError(err instanceof Error ? err.message : String(err));
-                            } finally {
-                              setBusyModelId(null);
-                            }
-                          }}
-                          style={{
-                            background: "var(--bd-bg-control, #2c313c)",
-                            color: "var(--bd-link-color, #61afef)",
-                            border: "1px solid var(--bd-border-strong, #3e4451)",
-                            padding: "4px 8px",
-                            borderRadius: "4px",
-                            cursor: busyModelId !== null ? "wait" : "pointer",
-                            fontSize: "11px",
-                          }}
-                        >
-                          {isBusy ? "Installing..." : "Install & Activate"}
-                        </button>
-                      )}
-                      {model.installed && !model.active && onSelectSemanticModel && (
-                        <button
-                          type="button"
-                          disabled={busyModelId !== null}
-                          onClick={async () => {
-                            setSemanticError(null);
-                            setBusyModelId(model.id);
-                            try {
-                              await onSelectSemanticModel(model.id);
-                            } catch (err) {
-                              setSemanticError(err instanceof Error ? err.message : String(err));
-                            } finally {
-                              setBusyModelId(null);
-                            }
-                          }}
-                          style={{
-                            background: "var(--bd-bg-control, #2c313c)",
-                            color: "#98c379",
-                            border: "1px solid var(--bd-border-strong, #3e4451)",
-                            padding: "4px 8px",
-                            borderRadius: "4px",
-                            cursor: busyModelId !== null ? "wait" : "pointer",
-                            fontSize: "11px",
-                          }}
-                        >
-                          {isBusy ? "Activating..." : "Activate"}
-                        </button>
-                      )}
-                      {model.active && onSelectSemanticModel && (
-                        <button
-                          type="button"
-                          disabled={busyModelId !== null}
-                          onClick={async () => {
-                            setSemanticError(null);
-                            setBusyModelId(model.id);
-                            try {
-                              await onSelectSemanticModel("");
-                            } catch (err) {
-                              setSemanticError(err instanceof Error ? err.message : String(err));
-                            } finally {
-                              setBusyModelId(null);
-                            }
-                          }}
-                          style={{
-                            background: "var(--bd-bg-control, #2c313c)",
-                            color: "var(--bd-text-muted, #9da5b4)",
-                            border: "1px solid var(--bd-border-strong, #3e4451)",
-                            padding: "4px 8px",
-                            borderRadius: "4px",
-                            cursor: busyModelId !== null ? "wait" : "pointer",
-                            fontSize: "11px",
-                          }}
-                        >
-                          {isBusy ? "Disabling..." : "Disable"}
-                        </button>
-                      )}
-                    </div>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                      <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Tabs</span>
+                      <input
+                        aria-label="Tabs font size"
+                        type="number"
+                        min={10}
+                        max={24}
+                        value={preferences.fontSizes.tabs}
+                        onChange={(e) => updateFontSize("tabs", e.target.value)}
+                        style={NUMBER_FIELD_STYLE}
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                      <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Document view</span>
+                      <input
+                        aria-label="Document font size"
+                        type="number"
+                        min={10}
+                        max={24}
+                        value={preferences.fontSizes.document}
+                        onChange={(e) => updateFontSize("document", e.target.value)}
+                        style={NUMBER_FIELD_STYLE}
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                      <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Code block view</span>
+                      <input
+                        aria-label="Code block font size"
+                        type="number"
+                        min={10}
+                        max={24}
+                        value={preferences.fontSizes.codeBlock}
+                        onChange={(e) => updateFontSize("codeBlock", e.target.value)}
+                        style={NUMBER_FIELD_STYLE}
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                      <span style={{ color: "var(--bd-text, #dcdfe4)" }}>
+                        System (popups, buttons, lists)
+                      </span>
+                      <input
+                        aria-label="System font size"
+                        type="number"
+                        min={10}
+                        max={24}
+                        value={preferences.fontSizes.system}
+                        onChange={(e) => updateFontSize("system", e.target.value)}
+                        style={NUMBER_FIELD_STYLE}
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "3px" }}>
+                      <span style={{ color: "var(--bd-text, #dcdfe4)" }}>Status bar (bottom)</span>
+                      <input
+                        aria-label="Status bar font size"
+                        type="number"
+                        min={10}
+                        max={24}
+                        value={preferences.fontSizes.statusBar}
+                        onChange={(e) => updateFontSize("statusBar", e.target.value)}
+                        style={NUMBER_FIELD_STYLE}
+                      />
+                    </label>
                   </div>
-                );
-              })}
-            </div>
-          </div>
-        )}
+                </div>
 
-        <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginTop: "4px" }}>
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "center",
+                    gap: "8px",
+                    cursor: "pointer",
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    checked={preferences.showLineNumbers}
+                    onChange={(e) =>
+                      onChangePreferences({ ...preferences, showLineNumbers: e.target.checked })
+                    }
+                  />
+                  <span>Show editor line numbers</span>
+                </label>
+              </>
+            )}
+
+            {resolvedGroup === "sync" && (renderSyncPanel ? renderSyncPanel() : onOpenSyncSettings ? (
+              <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
+                <span style={{ fontWeight: 600 }}>Cloud Sync &amp; End-to-End Encryption</span>
+                <p style={{ margin: 0, color: "var(--bd-text-muted, #9da5b4)", fontSize: "12px" }}>
+                  Configure remote storage (S3, GCS, Azure, or Git) and optional passphrase-based
+                  encryption for the active Mind.
+                </p>
+                <div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      onClose();
+                      onOpenSyncSettings();
+                    }}
+                    style={{
+                      background: "var(--bd-bg-control, #2c313c)",
+                      color: "var(--bd-success-text, #98c379)",
+                      border: "1px solid var(--bd-border-strong, #3e4451)",
+                      padding: "6px 10px",
+                      borderRadius: "4px",
+                      cursor: "pointer",
+                      fontSize: "inherit",
+                    }}
+                  >
+                    Cloud Sync &amp; E2EE...
+                  </button>
+                </div>
+              </div>
+            ) : null)}
+
+            {resolvedGroup === "ai" && semanticStatus && (
+              <div style={{ display: "grid", gap: "8px" }}>
+                <div
+                  style={{
+                    display: "flex",
+                    justifyContent: "space-between",
+                    alignItems: "center",
+                    gap: "8px",
+                  }}
+                >
+                  <strong
+                    style={{
+                      fontSize: "12px",
+                      textTransform: "uppercase",
+                      color: "var(--bd-text-muted, #9da5b4)",
+                    }}
+                  >
+                    Semantic Search (Local Pure-Go)
+                  </strong>
+                  <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                    {semanticStatus.activeModelId
+                      ? `Active Model: ${semanticStatus.activeModelId}`
+                      : "Active Model: FTS5 Only (No local model active)"}
+                  </span>
+                </div>
+                <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                  Data-only model files stored in <code>{semanticStatus.modelsDir}</code> (no extra
+                  executables).
+                </div>
+                {semanticError && (
+                  <div
+                    role="alert"
+                    style={{ fontSize: "11px", color: "var(--bd-danger-text, #e06c75)" }}
+                  >
+                    {semanticError}
+                  </div>
+                )}
+                <div style={{ display: "grid", gap: "6px" }}>
+                  {semanticStatus.models.map((model) => {
+                    const isBusy = busyModelId === model.id;
+                    return (
+                      <div
+                        key={model.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "8px",
+                          padding: "6px 8px",
+                          borderRadius: "4px",
+                          border: "1px solid var(--bd-border-subtle, #2c313c)",
+                          background: "var(--bd-bg-surface, #1e222a)",
+                        }}
+                      >
+                        <div style={{ display: "grid", gap: "2px" }}>
+                          <div style={{ fontWeight: 600, fontSize: "12px" }}>{model.name}</div>
+                          <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                            {model.description}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                          {!model.installed && onInstallSemanticModel && (
+                            <button
+                              type="button"
+                              disabled={busyModelId !== null}
+                              onClick={async () => {
+                                setSemanticError(null);
+                                setBusyModelId(model.id);
+                                try {
+                                  await onInstallSemanticModel(model.id);
+                                } catch (err) {
+                                  setSemanticError(
+                                    err instanceof Error ? err.message : String(err),
+                                  );
+                                } finally {
+                                  setBusyModelId(null);
+                                }
+                              }}
+                              style={{
+                                background: "var(--bd-bg-control, #2c313c)",
+                                color: "var(--bd-link-color, #61afef)",
+                                border: "1px solid var(--bd-border-strong, #3e4451)",
+                                padding: "4px 8px",
+                                borderRadius: "4px",
+                                cursor: busyModelId !== null ? "wait" : "pointer",
+                                fontSize: "11px",
+                              }}
+                            >
+                              {isBusy ? "Installing..." : "Install & Activate"}
+                            </button>
+                          )}
+                          {model.installed && !model.active && onSelectSemanticModel && (
+                            <button
+                              type="button"
+                              disabled={busyModelId !== null}
+                              onClick={async () => {
+                                setSemanticError(null);
+                                setBusyModelId(model.id);
+                                try {
+                                  await onSelectSemanticModel(model.id);
+                                } catch (err) {
+                                  setSemanticError(
+                                    err instanceof Error ? err.message : String(err),
+                                  );
+                                } finally {
+                                  setBusyModelId(null);
+                                }
+                              }}
+                              style={{
+                                background: "var(--bd-bg-control, #2c313c)",
+                                color: "#98c379",
+                                border: "1px solid var(--bd-border-strong, #3e4451)",
+                                padding: "4px 8px",
+                                borderRadius: "4px",
+                                cursor: busyModelId !== null ? "wait" : "pointer",
+                                fontSize: "11px",
+                              }}
+                            >
+                              {isBusy ? "Activating..." : "Activate"}
+                            </button>
+                          )}
+                          {model.active && onSelectSemanticModel && (
+                            <button
+                              type="button"
+                              disabled={busyModelId !== null}
+                              onClick={async () => {
+                                setSemanticError(null);
+                                setBusyModelId(model.id);
+                                try {
+                                  await onSelectSemanticModel("");
+                                } catch (err) {
+                                  setSemanticError(
+                                    err instanceof Error ? err.message : String(err),
+                                  );
+                                } finally {
+                                  setBusyModelId(null);
+                                }
+                              }}
+                              style={{
+                                background: "var(--bd-bg-control, #2c313c)",
+                                color: "var(--bd-text-muted, #9da5b4)",
+                                border: "1px solid var(--bd-border-strong, #3e4451)",
+                                padding: "4px 8px",
+                                borderRadius: "4px",
+                                cursor: busyModelId !== null ? "wait" : "pointer",
+                                fontSize: "11px",
+                              }}
+                            >
+                              {isBusy ? "Disabling..." : "Disable"}
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {resolvedGroup === "plugins" && renderPluginsPanel && renderPluginsPanel()}
+          </div>
+        </div>
+
+        <div
+          style={{
+            display: "flex",
+            justifyContent: "space-between",
+            alignItems: "center",
+            padding: "12px 16px",
+            borderTop: "1px solid var(--bd-border, #282c34)",
+            flexShrink: 0,
+          }}
+        >
           <button
             type="button"
             onClick={() =>

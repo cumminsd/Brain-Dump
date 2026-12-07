@@ -9,7 +9,7 @@ import {
   MigrationWizardModal,
   PreferencesModal,
   RecorderPanel,
-  SyncSettingsModal,
+  SyncSettingsPanel,
   TodoBoardView,
   useAutoSync,
   applyPreferencesToDocument,
@@ -325,7 +325,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [migrationOpen, setMigrationOpen] = useState(false);
   const [migrationProgress, setMigrationProgress] = useState<MigrationProgress | null>(null);
   const [activeInitialPanes, setActiveInitialPanes] = useState<PaneTabState[] | undefined>(initialPanes);
-  const [syncSettingsOpen, setSyncSettingsOpen] = useState(false);
+  const [preferencesInitialGroup, setPreferencesInitialGroup] = useState<"general" | "sync">("general");
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [syncSettings, setSyncSettings] = useState<
     SyncSettingsConfig & { hasSavedPassphrase?: boolean }
@@ -2035,7 +2035,10 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         showLineNumbers={showLineNumbers}
         timeFormat={preferences.timeFormat}
         onToggleLineNumbers={handleToggleLineNumbers}
-        onOpenPreferences={() => setPreferencesOpen(true)}
+        onOpenPreferences={() => {
+          setPreferencesInitialGroup("general");
+          setPreferencesOpen(true);
+        }}
         onRefreshCalendar={workspaceGateway ? () => void refreshWorkspaceFilesAndTodos() : undefined}
         onOpenMigrationWizard={
           workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
@@ -2053,7 +2056,8 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                     setError(err instanceof Error ? err.message : "Failed to load sync settings");
                   }
                 }
-                setSyncSettingsOpen(true);
+                setPreferencesInitialGroup("sync");
+                setPreferencesOpen(true);
               }
             : undefined
         }
@@ -2287,11 +2291,45 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       )}
       <PreferencesModal
         isOpen={preferencesOpen}
+        initialGroup={preferencesInitialGroup}
         preferences={preferences}
         onChangePreferences={handleChangePreferences}
-        onOpenSyncSettings={
+        renderSyncPanel={
           workspaceGateway?.getSyncSettings && workspaceGateway?.saveSyncSettings
-            ? () => setSyncSettingsOpen(true)
+            ? () => (
+                <SyncSettingsPanel
+                  initialConfig={syncSettings}
+                  defaultMindName={workspace?.activeMind?.name}
+                  hasSavedPassphrase={Boolean(syncSettings.hasSavedPassphrase)}
+                  onTestConnection={workspaceGateway.testSyncConnection}
+                  onDetectS3Region={workspaceGateway.detectS3BucketRegion}
+                  onSaved={() => setPreferencesOpen(false)}
+                  onSave={async (cfg, creds) => {
+                    const nextStatus = await workspaceGateway.saveSyncSettings!(cfg, creds);
+                    if (cfg.provider === "") {
+                      setSyncSettings({
+                        ...cfg,
+                        hasSavedPassphrase: false,
+                        maskedAccessKey: undefined,
+                        maskedSecretKey: undefined,
+                      });
+                    } else if (workspaceGateway.getSyncSettings) {
+                      try {
+                        const refreshed = await workspaceGateway.getSyncSettings();
+                        setSyncSettings(refreshed);
+                      } catch {
+                        setSyncSettings({ ...cfg, hasSavedPassphrase: cfg.e2eeEnabled });
+                      }
+                    } else {
+                      setSyncSettings({ ...cfg, hasSavedPassphrase: cfg.e2eeEnabled });
+                    }
+                    setSyncStatus(mapBackendSyncStatus(nextStatus));
+                    if (cfg.provider !== "") {
+                      scheduleAutoSync();
+                    }
+                  }}
+                />
+              )
             : undefined
         }
         semanticStatus={semanticStatus}
@@ -2596,37 +2634,6 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             await activateMindState(state);
             setMigrationProgress(null);
             setMigrationOpen(false);
-          }}
-        />
-      ) : null}
-      {workspaceGateway?.saveSyncSettings ? (
-        <SyncSettingsModal
-          isOpen={syncSettingsOpen}
-          initialConfig={syncSettings}
-          defaultMindName={workspace?.activeMind?.name}
-          hasSavedPassphrase={Boolean(syncSettings.hasSavedPassphrase)}
-          onClose={() => setSyncSettingsOpen(false)}
-          onTestConnection={workspaceGateway.testSyncConnection}
-          onDetectS3Region={workspaceGateway.detectS3BucketRegion}
-          onSave={async (cfg, creds) => {
-            const nextStatus = await workspaceGateway.saveSyncSettings!(cfg, creds);
-            if (cfg.provider === "") {
-              setSyncSettings({ ...cfg, hasSavedPassphrase: false, maskedAccessKey: undefined, maskedSecretKey: undefined });
-            } else if (workspaceGateway.getSyncSettings) {
-              try {
-                const refreshed = await workspaceGateway.getSyncSettings();
-                setSyncSettings(refreshed);
-              } catch {
-                setSyncSettings({ ...cfg, hasSavedPassphrase: cfg.e2eeEnabled });
-              }
-            } else {
-              setSyncSettings({ ...cfg, hasSavedPassphrase: cfg.e2eeEnabled });
-            }
-            setSyncStatus(mapBackendSyncStatus(nextStatus));
-            setSyncSettingsOpen(false);
-            if (cfg.provider !== "") {
-              scheduleAutoSync();
-            }
           }}
         />
       ) : null}

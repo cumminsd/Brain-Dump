@@ -19,7 +19,7 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     expect(roundDateToMinutes(d, 60).toISOString()).toBe("2026-12-01T12:00:00.000Z");
   });
 
-  it("renders theme, link color, font sizes, event rounding, line numbers, and tools", () => {
+  it("renders left navigation groups and switches settings panes in the main area", () => {
     const onChangePreferences = vi.fn();
     const onClose = vi.fn();
     const onOpenSyncSettings = vi.fn();
@@ -29,17 +29,43 @@ describe("PreferencesModal & roundDateToMinutes", () => {
         isOpen={true}
         preferences={{ ...DEFAULT_PREFERENCES, eventTimeRounding: 15, showLineNumbers: false }}
         onChangePreferences={onChangePreferences}
-        onOpenSyncSettings={onOpenSyncSettings}
+        renderSyncPanel={() => <div>Inline Sync Settings Panel</div>}
+        semanticStatus={{
+          modelsDir: "/tmp/models",
+          activeModelId: "",
+          models: [
+            {
+              id: "all-MiniLM-L6-v2",
+              name: "all-MiniLM-L6-v2",
+              description: "Fast local embeddings",
+              dimensions: 384,
+              sizeMb: 23,
+              installed: false,
+              active: false,
+            },
+          ],
+        }}
+        onInstallSemanticModel={vi.fn()}
+        renderPluginsPanel={() => <div>Plugin list placeholder</div>}
         onClose={onClose}
       />,
     );
 
     expect(screen.getByRole("dialog", { name: /Preferences/i })).toBeInTheDocument();
+    const nav = screen.getByRole("tablist", { name: /Settings sections/i });
+    expect(nav).toBeInTheDocument();
 
-    // Theme mode -> light
-    fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
+    // General is active by default
+    expect(screen.getByRole("tab", { name: /^General$/i })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByLabelText(/Event start time rounding/i)).toBeInTheDocument();
+    expect(screen.queryByLabelText(/Theme mode/i)).toBeNull();
+
+    // Event rounding
+    fireEvent.change(screen.getByLabelText(/Event start time rounding/i), {
+      target: { value: "30" },
+    });
     expect(onChangePreferences).toHaveBeenLastCalledWith(
-      expect.objectContaining({ themeMode: "light" }),
+      expect.objectContaining({ eventTimeRounding: 30 }),
     );
 
     // Time format -> 12h
@@ -51,19 +77,33 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     // Max event card lines (default 20)
     expect(DEFAULT_PREFERENCES.themeMode).toBe("system");
     expect(DEFAULT_PREFERENCES.eventCardMaxLines).toBe(20);
-    expect(screen.getByRole("option", { name: /System/i })).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText(/Max event card lines/i), { target: { value: "12" } });
     expect(onChangePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ eventCardMaxLines: 12 }),
     );
+    expect(screen.queryByLabelText(/Show editor line numbers/i)).toBeNull();
 
-    // Link color preset
+    // Switch to Appearance group
+    fireEvent.click(screen.getByRole("tab", { name: /^Appearance$/i }));
+    expect(screen.queryByLabelText(/Event start time rounding/i)).toBeNull();
+    expect(screen.getByRole("option", { name: /System/i })).toBeInTheDocument();
+
+    // Line numbers (in Appearance)
+    fireEvent.click(screen.getByLabelText(/Show editor line numbers/i));
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ showLineNumbers: true }),
+    );
+
+    fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ themeMode: "light" }),
+    );
+
     fireEvent.click(screen.getByRole("button", { name: /Link color Purple/i }));
     expect(onChangePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ linkColor: "#a882ff" }),
     );
 
-    // Font sizes
     fireEvent.change(screen.getByLabelText(/Tabs font size/i), { target: { value: "14" } });
     expect(onChangePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({
@@ -99,26 +139,21 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       }),
     );
 
-    // Event rounding
-    fireEvent.change(screen.getByLabelText(/Event start time rounding/i), {
-      target: { value: "30" },
-    });
-    expect(onChangePreferences).toHaveBeenLastCalledWith(
-      expect.objectContaining({ eventTimeRounding: 30 }),
-    );
-
-    // Line numbers
-    fireEvent.click(screen.getByLabelText(/Show editor line numbers/i));
-    expect(onChangePreferences).toHaveBeenLastCalledWith(
-      expect.objectContaining({ showLineNumbers: true }),
-    );
-
-    // Integrations & Done
+    // Switch to Sync group
+    fireEvent.click(screen.getByRole("tab", { name: /^Sync$/i }));
+    expect(screen.queryByLabelText(/Theme mode/i)).toBeNull();
     expect(screen.queryByRole("button", { name: /Import Obsidian Vault/i })).toBeNull();
     expect(screen.queryByRole("button", { name: /Create New Mind/i })).toBeNull();
+    expect(screen.getByText(/Inline Sync Settings Panel/i)).toBeInTheDocument();
+    expect(onOpenSyncSettings).not.toHaveBeenCalled();
 
-    fireEvent.click(screen.getByRole("button", { name: /Cloud Sync & E2EE/i }));
-    expect(onOpenSyncSettings).toHaveBeenCalledTimes(1);
+    // Switch to AI group
+    fireEvent.click(screen.getByRole("tab", { name: /^AI$/i }));
+    expect(screen.getByText(/all-MiniLM-L6-v2/i)).toBeInTheDocument();
+
+    // Switch to Plugins group
+    fireEvent.click(screen.getByRole("tab", { name: /^Plugins$/i }));
+    expect(screen.getByText(/Plugin list placeholder/i)).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Reset to Defaults/i }));
     expect(onChangePreferences).toHaveBeenLastCalledWith(DEFAULT_PREFERENCES);

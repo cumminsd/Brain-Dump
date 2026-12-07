@@ -258,8 +258,11 @@ describe("SyncSettingsModal", () => {
     fireEvent.change(mindInput, { target: { value: "Work" } });
 
     expect(screen.getByText("s3://other.darin/team/BrainDump/Work/")).toBeInTheDocument();
-    expect(screen.getByText(/AWS S3 Setup Guide & IAM Policy/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /AWS S3 Setup Guide & IAM Policy/i }));
+    expect(screen.getByRole("dialog", { name: /Sync Setup Guide/i })).toBeInTheDocument();
     expect(screen.getByText(/arn:aws:s3:::other\.darin\/team\/BrainDump\/\*/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /Close Setup Guide/i }));
+    expect(screen.queryByRole("dialog", { name: /Sync Setup Guide/i })).toBeNull();
 
     fireEvent.click(screen.getByRole("button", { name: /Save Sync Settings/i }));
     await waitFor(() => {
