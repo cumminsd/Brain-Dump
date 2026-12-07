@@ -8,91 +8,17 @@ import (
 	"path"
 	"strconv"
 	"strings"
-	"time"
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/ports"
 )
-
-var knownNonMarkdownExts = map[string]string{
-	".png":  "images",
-	".jpg":  "images",
-	".jpeg": "images",
-	".gif":  "images",
-	".webp": "images",
-	".svg":  "images",
-	".pdf":  "pdfs",
-	".docx": "word",
-	".doc":  "word",
-	".xlsx": "excel",
-	".xls":  "excel",
-	".csv":  "excel",
-	".pptx": "powerpoint",
-	".ppt":  "powerpoint",
-	".opus": "audio",
-	".wav":  "audio",
-	".mp3":  "audio",
-	".m4a":  "audio",
-}
-
-func classifyAssetCategory(relPath string) string {
-	clean := strings.ReplaceAll(relPath, "\\", "/")
-	if strings.HasPrefix(clean, "assets/") {
-		rest := strings.TrimPrefix(clean, "assets/")
-		if slashIdx := strings.IndexByte(rest, '/'); slashIdx > 0 {
-			sub := rest[:slashIdx]
-			switch sub {
-			case "images", "pdfs", "word", "excel", "powerpoint", "audio", "other":
-				return sub
-			}
-		}
-	}
-	ext := strings.ToLower(path.Ext(clean))
-	if cat, ok := knownNonMarkdownExts[ext]; ok {
-		return cat
-	}
-	return "other"
-}
 
 // ParseEventFilename validates canonical Event paths (events/YYYY-MM-DDTHH-mm-ss[-suffix].md)
 // and derives the calendar date and default ISO-8601 timestamp.
 func ParseEventFilename(relPath string) (dateISO string, occurredISO string, ok bool) {
-	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
-	dir, base := path.Split(clean)
-	if dir != "events/" || !strings.HasSuffix(strings.ToLower(base), ".md") {
-		return "", "", false
-	}
-	stem := base[:len(base)-3]
-	var parsed time.Time
-	var suffixStart int
-	if len(stem) >= 19 {
-		if t, err := time.ParseInLocation("2006-01-02T15-04-05", stem[:19], time.Local); err == nil {
-			parsed = t
-			suffixStart = 19
-		}
-	}
-	if parsed.IsZero() && len(stem) >= 16 {
-		if t, err := time.ParseInLocation("2006-01-02T15-04", stem[:16], time.Local); err == nil {
-			parsed = t
-			suffixStart = 16
-		}
-	}
-	if parsed.IsZero() {
-		return "", "", false
-	}
-	if len(stem) > suffixStart {
-		if stem[suffixStart] != '-' || len(stem) == suffixStart+1 {
-			return "", "", false
-		}
-		for i := suffixStart + 1; i < len(stem); i++ {
-			ch := stem[i]
-			if !((ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') || (ch >= '0' && ch <= '9') || ch == '-' || ch == '_') {
-				return "", "", false
-			}
-		}
-	}
-	return parsed.Format("2006-01-02"), parsed.Format(time.RFC3339), true
+	return mdmeta.ParseEventFilename(relPath)
 }
 
 // NormalizeLinkTarget normalizes a Mind-relative WikiLink or asset target into its canonical files.path form.
@@ -131,7 +57,7 @@ func NormalizeLinkTarget(_ string, rawTarget string) (string, bool) {
 	if ext == ".md" {
 		return cleaned, true
 	}
-	if _, isAssetExt := knownNonMarkdownExts[ext]; isAssetExt {
+	if mdmeta.IsKnownAssetExtension(ext) {
 		return cleaned, true
 	}
 	return cleaned + ".md", true
@@ -157,179 +83,6 @@ func normalizeRelativeMarkdownTarget(sourcePath, rawTarget string) (string, bool
 		joined = s
 	}
 	return NormalizeLinkTarget(sourcePath, joined)
-}
-
-type fmLinkEntry struct {
-	raw  string
-	line int
-}
-
-func parseFrontmatterBlock(lines []string) (Frontmatter, []fmLinkEntry, int, int, bool) {
-	if len(lines) == 0 || strings.TrimSpace(lines[0]) != "---" {
-		return Frontmatter{}, nil, 0, 0, false
-	}
-	closeIdx := -1
-	for i := 1; i < len(lines); i++ {
-		trimmed := strings.TrimSpace(lines[i])
-		if trimmed == "---" || trimmed == "..." {
-			closeIdx = i
-			break
-		}
-	}
-	if closeIdx == -1 {
-		return Frontmatter{}, nil, 0, 0, false
-	}
-
-	var fm Frontmatter
-	var fmLinks []fmLinkEntry
-	audioLine := 0
-	activeListKey := ""
-
-	for i := 1; i < closeIdx; i++ {
-		lineNum := i + 1
-		rawLine := lines[i]
-		trimmed := strings.TrimSpace(rawLine)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-
-		if strings.HasPrefix(trimmed, "- ") || trimmed == "-" {
-			itemVal := unquoteYAMLValue(strings.TrimSpace(strings.TrimPrefix(trimmed, "-")))
-			if itemVal != "" {
-				switch activeListKey {
-				case "links":
-					fm.Links = append(fm.Links, itemVal)
-					fmLinks = append(fmLinks, fmLinkEntry{raw: itemVal, line: lineNum})
-				case "tags":
-					fm.Tags = append(fm.Tags, itemVal)
-				}
-			}
-			continue
-		}
-
-		colonIdx := strings.IndexByte(trimmed, ':')
-		if colonIdx <= 0 {
-			activeListKey = ""
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(trimmed[:colonIdx]))
-		rest := strings.TrimSpace(trimmed[colonIdx+1:])
-		activeListKey = ""
-
-		switch key {
-		case "type":
-			fm.Type = unquoteYAMLValue(rest)
-		case "id":
-			fm.ID = unquoteYAMLValue(rest)
-		case "created_at":
-			fm.CreatedAt = unquoteYAMLValue(rest)
-		case "title":
-			fm.Title = unquoteYAMLValue(rest)
-		case "audio":
-			fm.Audio = unquoteYAMLValue(rest)
-			audioLine = lineNum
-		case "exclude_todos", "ignore_todos":
-			val := strings.ToLower(strings.TrimSpace(unquoteYAMLValue(rest)))
-			if val == "true" || val == "1" || val == "yes" {
-				fm.ExcludeTodos = true
-			} else if val == "false" || val == "0" || val == "no" {
-				fm.ExcludeTodos = false
-			}
-		case "todos":
-			val := strings.ToLower(strings.TrimSpace(unquoteYAMLValue(rest)))
-			if val == "false" || val == "0" || val == "no" {
-				fm.ExcludeTodos = true
-			}
-		case "links":
-			if rest == "" {
-				activeListKey = "links"
-			} else if items, ok := parseFlowList(rest); ok {
-				for _, it := range items {
-					fm.Links = append(fm.Links, it)
-					fmLinks = append(fmLinks, fmLinkEntry{raw: it, line: lineNum})
-				}
-			} else if val := unquoteYAMLValue(rest); val != "" {
-				fm.Links = append(fm.Links, val)
-				fmLinks = append(fmLinks, fmLinkEntry{raw: val, line: lineNum})
-			}
-		case "tags":
-			if rest == "" {
-				activeListKey = "tags"
-			} else if items, ok := parseFlowList(rest); ok {
-				fm.Tags = append(fm.Tags, items...)
-			} else if val := unquoteYAMLValue(rest); val != "" {
-				for _, part := range strings.FieldsFunc(val, func(r rune) bool { return r == ',' || unicode.IsSpace(r) }) {
-					if part != "" {
-						fm.Tags = append(fm.Tags, part)
-					}
-				}
-			}
-		}
-	}
-
-	return fm, fmLinks, audioLine, closeIdx + 1, true
-}
-
-func unquoteYAMLValue(s string) string {
-	s = strings.TrimSpace(s)
-	if len(s) >= 2 {
-		if (s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'') {
-			inner := s[1 : len(s)-1]
-			if s[0] == '"' {
-				inner = strings.ReplaceAll(inner, `\"`, `"`)
-				inner = strings.ReplaceAll(inner, `\\`, `\`)
-			}
-			return strings.TrimSpace(inner)
-		}
-	}
-	if idx := strings.Index(s, " #"); idx >= 0 {
-		s = strings.TrimSpace(s[:idx])
-	}
-	return s
-}
-
-func parseFlowList(s string) ([]string, bool) {
-	s = strings.TrimSpace(s)
-	if len(s) < 2 || s[0] != '[' || s[len(s)-1] != ']' {
-		return nil, false
-	}
-	inner := s[1 : len(s)-1]
-	var items []string
-	var cur strings.Builder
-	var quote byte
-	for i := 0; i < len(inner); i++ {
-		ch := inner[i]
-		if quote != 0 {
-			if ch == '\\' && i+1 < len(inner) {
-				cur.WriteByte(ch)
-				i++
-				cur.WriteByte(inner[i])
-				continue
-			}
-			if ch == quote {
-				quote = 0
-			}
-			cur.WriteByte(ch)
-			continue
-		}
-		if ch == '"' || ch == '\'' {
-			quote = ch
-			cur.WriteByte(ch)
-			continue
-		}
-		if ch == ',' {
-			if val := unquoteYAMLValue(cur.String()); val != "" {
-				items = append(items, val)
-			}
-			cur.Reset()
-			continue
-		}
-		cur.WriteByte(ch)
-	}
-	if val := unquoteYAMLValue(cur.String()); val != "" {
-		items = append(items, val)
-	}
-	return items, true
 }
 
 func stripBlockquoteAndIndent(line string) (string, int) {
@@ -521,7 +274,21 @@ func ParseMarkdown(relPath string, raw []byte) (*ParsedDocument, error) {
 	normalized := strings.ReplaceAll(content, "\r\n", "\n")
 	lines := strings.Split(normalized, "\n")
 
-	fm, fmLinks, audioLine, bodyStartIdx, hasFM := parseFrontmatterBlock(lines)
+	fmRes := mdmeta.ParseFrontmatterLines(lines)
+	fm := Frontmatter{
+		Type:         fmRes.Frontmatter.Type,
+		ID:           fmRes.Frontmatter.ID,
+		CreatedAt:    fmRes.Frontmatter.CreatedAt,
+		Title:        fmRes.Frontmatter.Title,
+		Links:        fmRes.Frontmatter.Links,
+		Tags:         fmRes.Frontmatter.Tags,
+		Audio:        fmRes.Frontmatter.Audio,
+		ExcludeTodos: fmRes.Frontmatter.ExcludeTodos,
+	}
+	fmLinks := fmRes.LinkEntries
+	audioLine := fmRes.AudioLine
+	bodyStartIdx := fmRes.BodyStartIndex
+	hasFM := fmRes.HasFrontmatter
 
 	doc := &ParsedDocument{
 		Frontmatter:    fm,
@@ -542,11 +309,11 @@ func ParseMarkdown(relPath string, raw []byte) (*ParsedDocument, error) {
 		addTag(t)
 	}
 	for _, l := range fmLinks {
-		if target, ok := NormalizeLinkTarget(cleanRel, l.raw); ok {
+		if target, ok := NormalizeLinkTarget(cleanRel, l.Raw); ok {
 			doc.Links = append(doc.Links, ParsedLink{
 				TargetPath: target,
 				IsEmbed:    false,
-				LineNumber: l.line,
+				LineNumber: l.Line,
 			})
 		}
 	}
@@ -566,9 +333,7 @@ func ParseMarkdown(relPath string, raw []byte) (*ParsedDocument, error) {
 	if dateISO, derivedOccurredISO, isCanonicalEvent := ParseEventFilename(cleanRel); isCanonicalEvent || strings.EqualFold(fm.Type, "event") {
 		occurred := derivedOccurredISO
 		if fm.CreatedAt != "" {
-			if _, err := time.Parse(time.RFC3339, fm.CreatedAt); err == nil {
-				occurred = fm.CreatedAt
-			} else if _, err := time.Parse("2006-01-02T15:04:05", fm.CreatedAt); err == nil {
+			if _, err := mdmeta.ParseTimestamp(fm.CreatedAt); err == nil {
 				occurred = fm.CreatedAt
 			}
 		}

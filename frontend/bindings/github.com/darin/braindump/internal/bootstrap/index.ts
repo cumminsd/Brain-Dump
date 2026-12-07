@@ -15,6 +15,7 @@ export type {
     ExplorerFile,
     HealthReport,
     ImportedAssetDTO,
+    LoadWorkspaceSessionResult,
     MigrationExecutionResult,
     MigrationPreviewReport,
     NoteDocument,

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/ports"
 )
 
@@ -22,102 +23,31 @@ type parsedEvent struct {
 	Body           string
 }
 
-// splitFrontmatter splits leading YAML frontmatter (`---\n...\n---\n`) from the Markdown body.
-func splitFrontmatter(raw string) (fmLines []string, body string, hasFM bool) {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	if !strings.HasPrefix(norm, "---\n") {
-		return nil, norm, false
-	}
-	rest := norm[4:]
-	lines := strings.Split(rest, "\n")
-	for i, line := range lines {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "---" || trimmed == "..." {
-			return lines[:i], strings.Join(lines[i+1:], "\n"), true
-		}
-	}
-	return nil, norm, false
-}
-
-func unquoteYAML(val string) string {
-	s := strings.TrimSpace(val)
-	if len(s) >= 2 && ((s[0] == '"' && s[len(s)-1] == '"') || (s[0] == '\'' && s[len(s)-1] == '\'')) {
-		return s[1 : len(s)-1]
-	}
-	return s
-}
-
 func parseEventMarkdown(eventPath, raw string) parsedEvent {
 	var out parsedEvent
-	fmLines, body, hasFM := splitFrontmatter(raw)
+	res := mdmeta.ParseFrontmatter(raw)
+	_, body, _ := mdmeta.SplitFrontmatter(raw)
 	out.Body = strings.TrimPrefix(body, "\n")
 
-	if hasFM {
-		var currentList string
-		for _, line := range fmLines {
-			trimmed := strings.TrimSpace(line)
-			if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-				continue
+	if res.HasFrontmatter {
+		fm := res.Frontmatter
+		out.ID = fm.ID
+		out.Title = fm.Title
+		out.Links = fm.Links
+		out.Tags = fm.Tags
+		if fm.CreatedAt != "" {
+			if ts, err := mdmeta.ParseTimestamp(fm.CreatedAt); err == nil {
+				out.CreatedAt = ts
+				out.HasCreatedAt = true
 			}
-			if (strings.HasPrefix(line, " ") || strings.HasPrefix(line, "\t")) && strings.HasPrefix(trimmed, "- ") {
-				item := unquoteYAML(strings.TrimPrefix(trimmed, "- "))
-				switch currentList {
-				case "links":
-					if item != "" {
-						out.Links = append(out.Links, item)
-					}
-				case "tags":
-					if item != "" {
-						out.Tags = append(out.Tags, item)
-					}
-				}
-				continue
-			}
-			currentList = ""
-			colonIdx := strings.IndexByte(trimmed, ':')
-			if colonIdx <= 0 {
-				continue
-			}
-			key := strings.TrimSpace(trimmed[:colonIdx])
-			val := strings.TrimSpace(trimmed[colonIdx+1:])
-			switch key {
-			case "id":
-				out.ID = unquoteYAML(val)
-			case "title":
-				out.Title = unquoteYAML(val)
-			case "created_at":
-				if ts, err := parseTimestamp(unquoteYAML(val)); err == nil {
-					out.CreatedAt = ts
-					out.HasCreatedAt = true
-				}
-			case "audio":
-				out.AudioAssetPath = stripWikiBrackets(unquoteYAML(val))
-			case "links":
-				if val == "" {
-					currentList = "links"
-				} else if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
-					for _, part := range strings.Split(val[1:len(val)-1], ",") {
-						if item := unquoteYAML(part); item != "" {
-							out.Links = append(out.Links, item)
-						}
-					}
-				}
-			case "tags":
-				if val == "" {
-					currentList = "tags"
-				} else if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
-					for _, part := range strings.Split(val[1:len(val)-1], ",") {
-						if item := unquoteYAML(part); item != "" {
-							out.Tags = append(out.Tags, item)
-						}
-					}
-				}
-			}
+		}
+		if fm.Audio != "" {
+			out.AudioAssetPath = stripWikiBrackets(fm.Audio)
 		}
 	}
 
 	// Filename timestamp is the authoritative occurred date/time; frontmatter created_at is an immutable audit field.
-	if ts, ok := parseTimestampFromEventPath(eventPath); ok {
+	if ts, ok := mdmeta.ParseEventTimestampFromPath(eventPath); ok {
 		out.CreatedAt = ts
 		out.HasCreatedAt = true
 	}
@@ -133,37 +63,6 @@ func parseEventMarkdown(eventPath, raw string) parsedEvent {
 // ExtractEventTitle returns the resolved display title for an Event Markdown file.
 func ExtractEventTitle(eventPath, raw string) string {
 	return parseEventMarkdown(eventPath, raw).Title
-}
-
-func parseTimestamp(s string) (time.Time, error) {
-	layouts := []string{
-		time.RFC3339Nano,
-		time.RFC3339,
-		"2006-01-02T15:04:05",
-		"2006-01-02 15:04:05",
-		"2006-01-02 15:04",
-	}
-	for _, layout := range layouts {
-		if t, err := time.Parse(layout, s); err == nil {
-			return t, nil
-		}
-	}
-	return time.Time{}, fmt.Errorf("invalid timestamp: %q", s)
-}
-
-func parseTimestampFromEventPath(eventPath string) (time.Time, bool) {
-	stem := eventStem(eventPath)
-	if len(stem) >= 19 {
-		if t, err := time.ParseInLocation("2006-01-02T15-04-05", stem[:19], time.Local); err == nil {
-			return t, true
-		}
-	}
-	if len(stem) >= 16 {
-		if t, err := time.ParseInLocation("2006-01-02T15-04", stem[:16], time.Local); err == nil {
-			return t, true
-		}
-	}
-	return time.Time{}, false
 }
 
 func eventStem(relPath string) string {
@@ -719,7 +618,7 @@ func extractFooterRefs(noteContent string) []LinkedEventRef {
 			title = ""
 		}
 		if ts.IsZero() {
-			if parsed, ok := parseTimestampFromEventPath(relPath); ok {
+			if parsed, ok := mdmeta.ParseEventTimestampFromPath(relPath); ok {
 				ts = parsed
 			}
 		}

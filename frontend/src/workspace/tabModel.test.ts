@@ -224,4 +224,65 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     expect(state.panes[leftPane].tabs.find((t) => t.uri === "notes/a.md")?.isActive).toBe(true);
     expect(state.panes["pane-right"].tabs.some((t) => t.uri === "notes/a.md")).toBe(false);
   });
+
+  it("restores saved split direction, ratios, pane locations, and activePaneId from initialLayout", () => {
+    const panes = [
+      {
+        paneId: "pane-1",
+        tabs: [
+          {
+            tabId: "t1",
+            uri: "a.md",
+            title: "a",
+            pinned: false,
+            isActive: true,
+            cursor: { line: 1, column: 1 },
+            scrollTop: 0,
+            foldedRanges: [],
+            viewer: {},
+          },
+        ],
+      },
+      {
+        paneId: "pane-2",
+        tabs: [
+          {
+            tabId: "t2",
+            uri: "b.md",
+            title: "b",
+            pinned: false,
+            isActive: true,
+            cursor: { line: 1, column: 1 },
+            scrollTop: 0,
+            foldedRanges: [],
+            viewer: {},
+          },
+        ],
+      },
+    ];
+    const savedLayout = {
+      layoutTree: {
+        type: "split",
+        splitId: "split-pane-2",
+        direction: "vertical",
+        ratio: 0.72,
+        first: { type: "pane", paneId: "pane-2" },
+        second: { type: "pane", paneId: "pane-1" },
+      },
+      activePaneId: "pane-2",
+    };
+
+    const restored = createInitialTabModelState(panes, savedLayout);
+    expect(restored.layoutTree).toEqual(savedLayout.layoutTree);
+    expect(restored.paneOrder).toEqual(["pane-2", "pane-1"]);
+    expect(restored.activePaneId).toBe("pane-2");
+
+    // Falls back cleanly if savedLayout has mismatched panes
+    const fallback = createInitialTabModelState(panes, {
+      layoutTree: { type: "pane", paneId: "missing" },
+      activePaneId: "missing",
+    });
+    expect(fallback.paneOrder).toEqual(["pane-1", "pane-2"]);
+    expect(fallback.activePaneId).toBe("pane-1");
+  });
 });

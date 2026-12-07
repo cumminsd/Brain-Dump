@@ -171,6 +171,8 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${SESSION_SVC}.UndockPaneToNewWindow`, req),
   redockWindowToMain: (undockedWindowId) =>
     Call.ByName(`${SESSION_SVC}.RedockWindowToMain`, undockedWindowId),
+  loadWorkspaceSession: (mindPath, winId) =>
+    Call.ByName(`${SESSION_SVC}.LoadWorkspaceSession`, mindPath, winId),
   saveWorkspaceSession: (payload) =>
     Call.ByName(`${SESSION_SVC}.SaveWorkspaceSession`, payload),
   subscribeRefactorMoved: (handler) => {

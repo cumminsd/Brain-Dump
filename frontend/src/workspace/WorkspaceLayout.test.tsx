@@ -297,6 +297,7 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
         mindName="Test Mind"
         mindPath="/minds/persist-test"
         initialPanes={persistedPayload!.panes}
+        initialLayout={persistedPayload!.dockviewLayout}
         initialToolPanel={persistedPayload!.toolPanel}
         files={[
           { path: "a.md", name: "a.md", isDir: false },
@@ -309,6 +310,8 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     );
 
     expect(screen.getByTestId("workspace-tab-b.md")).toBeInTheDocument();
+    const restoredSplit = screen.getByRole("separator", { name: /Resize split/i }).parentElement!;
+    expect(restoredSplit.firstElementChild).toHaveStyle({ flex: "0.7 1 0%" });
 
     // Close the only tab in the split pane -> closes the split pane automatically
     fireEvent.click(screen.getByRole("button", { name: /^Close b$/i }));
@@ -1019,5 +1022,56 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       layoutTree: expect.any(Object),
       paneOrder: expect.any(Array),
     });
+  });
+
+  it("restores and persists per-tab scrollTop and flushes pending session saves on beforeunload", async () => {
+    const saveWorkspaceSession = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WorkspaceLayout
+        mindName="Scroll Mind"
+        mindPath="/tmp/scroll-mind"
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-scroll-1",
+                uri: "notes/Long.md",
+                title: "Long",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 180,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        gateway={{
+          saveWorkspaceSession,
+          undockPaneToNewWindow: vi.fn(),
+          redockWindowToMain: vi.fn(),
+        }}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    const paneBody = screen.getByTestId("workspace-pane-body-pane-1");
+    expect(paneBody.scrollTop).toBe(180);
+
+    fireEvent.scroll(paneBody, { target: { scrollTop: 420 } });
+    fireEvent(window, new Event("beforeunload"));
+
+    expect(saveWorkspaceSession).toHaveBeenCalled();
+    const lastCall = saveWorkspaceSession.mock.calls[saveWorkspaceSession.mock.calls.length - 1][0];
+    expect(lastCall.panes[0].tabs[0].scrollTop).toBe(420);
   });
 });

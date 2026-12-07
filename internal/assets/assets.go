@@ -14,6 +14,7 @@ import (
 	"sync"
 	"unicode"
 
+	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/ports"
 )
 
@@ -27,24 +28,14 @@ var (
 type Category string
 
 const (
-	CategoryImages     Category = "images"
-	CategoryPDFs       Category = "pdfs"
-	CategoryWord       Category = "word"
-	CategoryExcel      Category = "excel"
-	CategoryPowerPoint Category = "powerpoint"
-	CategoryAudio      Category = "audio"
-	CategoryOther      Category = "other"
+	CategoryImages     Category = mdmeta.AssetCategoryImages
+	CategoryPDFs       Category = mdmeta.AssetCategoryPDFs
+	CategoryWord       Category = mdmeta.AssetCategoryWord
+	CategoryExcel      Category = mdmeta.AssetCategoryExcel
+	CategoryPowerPoint Category = mdmeta.AssetCategoryPowerPoint
+	CategoryAudio      Category = mdmeta.AssetCategoryAudio
+	CategoryOther      Category = mdmeta.AssetCategoryOther
 )
-
-var extCategories = map[string]Category{
-	".png": CategoryImages, ".jpg": CategoryImages, ".jpeg": CategoryImages,
-	".gif": CategoryImages, ".webp": CategoryImages, ".svg": CategoryImages,
-	".pdf":  CategoryPDFs,
-	".docx": CategoryWord, ".doc": CategoryWord,
-	".xlsx": CategoryExcel, ".xls": CategoryExcel, ".csv": CategoryExcel,
-	".pptx": CategoryPowerPoint, ".ppt": CategoryPowerPoint,
-	".opus": CategoryAudio, ".wav": CategoryAudio, ".mp3": CategoryAudio, ".m4a": CategoryAudio,
-}
 
 const (
 	assetsRoot     = "assets"
@@ -55,10 +46,7 @@ const (
 
 // CategoryForFilename deterministically maps a filename's extension to its category.
 func CategoryForFilename(name string) Category {
-	if c, ok := extCategories[strings.ToLower(path.Ext(name))]; ok {
-		return c
-	}
-	return CategoryOther
+	return Category(mdmeta.AssetCategoryForFilename(name))
 }
 
 // SanitizeFilename reduces an arbitrary client-supplied name to a safe base filename.

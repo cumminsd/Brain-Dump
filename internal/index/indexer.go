@@ -17,6 +17,7 @@ import (
 	"time"
 	"unicode"
 
+	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/ports"
 )
 
@@ -107,7 +108,7 @@ func (idx *Indexer) prepareEntry(ctx context.Context, relPath string, modTime ti
 		return &preparedItem{
 			path:          clean,
 			kind:          KindAsset,
-			assetCategory: classifyAssetCategory(clean),
+			assetCategory: mdmeta.ClassifyAssetCategory(clean),
 			title:         base,
 			sha256Hex:     hash,
 			mtimeUnixNs:   mtimeNs,

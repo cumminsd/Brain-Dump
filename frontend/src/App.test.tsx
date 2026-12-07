@@ -2284,4 +2284,66 @@ describe("Brain Dump Workspace Shell", () => {
       { timeout: 2000 },
     );
   });
+
+  it("restores saved open tabs and tool panel state on startup via loadWorkspaceSession", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.2.0-dev",
+        ready: true,
+        checkedAt: "2026-12-07T14:00:00Z",
+      }),
+    };
+    const loadWorkspaceSession = vi.fn().mockResolvedValue({
+      windowId: "main",
+      panes: [
+        {
+          paneId: "pane-1",
+          tabs: [
+            {
+              tabId: "tab-saved-1",
+              uri: "Notes/Reopened.md",
+              title: "Reopened",
+              pinned: false,
+              isActive: true,
+              cursor: { line: 1, column: 1 },
+              scrollTop: 0,
+              foldedRanges: [],
+              viewer: {},
+            },
+          ],
+        },
+      ],
+      toolPanel: { expanded: true, activeTool: "search", drawerWidth: 280 },
+    });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [{ name: "Reopened.md", path: "Notes/Reopened.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ name: "Reopened.md", path: "Notes/Reopened.md", isDir: false }]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Notes/Reopened.md",
+        title: "Reopened",
+        content: "# Reopened\n\nRestored content.\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-07", date: "2026-12-07", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      loadWorkspaceSession,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    expect(await screen.findByText(/Restored content\./i)).toBeInTheDocument();
+    expect(loadWorkspaceSession).toHaveBeenCalledWith("/tmp/Personal", "main");
+  });
 });

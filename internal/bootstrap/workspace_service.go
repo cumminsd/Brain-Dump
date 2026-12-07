@@ -17,6 +17,7 @@ import (
 	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/assets"
 	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
@@ -431,7 +432,7 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 				if strings.HasPrefix(clean, "events/") {
 					title = events.ExtractEventTitle(clean, string(raw))
 				} else {
-					aliases = extractFrontmatterAliases(string(raw))
+					aliases = mdmeta.ParseFrontmatter(string(raw)).Frontmatter.Aliases
 				}
 			} else {
 				s.logger.Warn("failed reading note for metadata extraction", "relPath", clean, "error", readErr)
@@ -493,10 +494,7 @@ func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDo
 			} else {
 				linkedRefs := make([]events.LinkedEventRef, 0, len(evRecs))
 				for _, rec := range evRecs {
-					occurredAt, parseErr := time.Parse(time.RFC3339, rec.OccurredAtISO)
-					if parseErr != nil {
-						occurredAt, _ = time.ParseInLocation("2006-01-02T15:04:05", rec.OccurredAtISO, time.Local)
-					}
+					occurredAt, _ := mdmeta.ParseTimestampInLocation(rec.OccurredAtISO, time.Local)
 					linkedRefs = append(linkedRefs, events.LinkedEventRef{
 						RelPath:    rec.Path,
 						OccurredAt: occurredAt,
@@ -981,13 +979,9 @@ func (s *WorkspaceService) RescheduleEvent(
 	if err != nil {
 		return events.RescheduleResult{}, err
 	}
-	parsed, parseErr := time.Parse(time.RFC3339, strings.TrimSpace(newOccurredAtISO))
+	parsed, parseErr := mdmeta.ParseTimestampInLocation(newOccurredAtISO, time.Local)
 	if parseErr != nil {
-		parsedLocal, localErr := time.ParseInLocation("2006-01-02T15:04:05", strings.TrimSpace(newOccurredAtISO), time.Local)
-		if localErr != nil {
-			return events.RescheduleResult{}, fmt.Errorf("invalid newOccurredAtISO: %w", parseErr)
-		}
-		parsed = parsedLocal
+		return events.RescheduleResult{}, fmt.Errorf("invalid newOccurredAtISO: %w", parseErr)
 	}
 	cleanPath, err := normalizeMarkdownRelPath(oldEventPath)
 	if err != nil {
@@ -1131,7 +1125,7 @@ func (s *WorkspaceService) ResolveWikiLink(ctx context.Context, target string) (
 			s.logger.Warn("failed reading note during search", "relPath", clean, "error", readErr)
 			continue
 		}
-		for _, alias := range extractFrontmatterAliases(string(raw)) {
+		for _, alias := range mdmeta.ParseFrontmatter(string(raw)).Frontmatter.Aliases {
 			if strings.EqualFold(alias, cleanTarget) {
 				return clean, nil
 			}
@@ -1139,61 +1133,6 @@ func (s *WorkspaceService) ResolveWikiLink(ctx context.Context, target string) (
 	}
 
 	return normTarget, nil
-}
-
-func extractFrontmatterAliases(raw string) []string {
-	norm := strings.ReplaceAll(raw, "\r\n", "\n")
-	if !strings.HasPrefix(norm, "---\n") {
-		return nil
-	}
-	end := strings.Index(norm[4:], "\n---")
-	if end < 0 {
-		return nil
-	}
-	fm := norm[4 : 4+end]
-	var aliases []string
-	inList := false
-	for _, line := range strings.Split(fm, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
-			continue
-		}
-		if inList && strings.HasPrefix(trimmed, "-") {
-			item := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, "-")), `"'`)
-			if item != "" {
-				aliases = append(aliases, item)
-			}
-			continue
-		}
-		inList = false
-		colon := strings.IndexByte(trimmed, ':')
-		if colon <= 0 {
-			continue
-		}
-		key := strings.ToLower(strings.TrimSpace(trimmed[:colon]))
-		val := strings.TrimSpace(trimmed[colon+1:])
-		if key != "alias" && key != "aliases" {
-			continue
-		}
-		if val == "" {
-			inList = true
-			continue
-		}
-		if strings.HasPrefix(val, "[") && strings.HasSuffix(val, "]") {
-			for _, part := range strings.Split(val[1:len(val)-1], ",") {
-				item := strings.Trim(strings.TrimSpace(part), `"'`)
-				if item != "" {
-					aliases = append(aliases, item)
-				}
-			}
-			continue
-		}
-		item := strings.Trim(val, `"'`)
-		if item != "" {
-			aliases = append(aliases, item)
-		}
-	}
-	return aliases
 }
 
 func normalizeMarkdownRelPath(rel string) (string, error) {

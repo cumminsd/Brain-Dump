@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"path"
 	"strings"
+
+	"github.com/darin/braindump/internal/mdmeta"
 )
 
 // mindLinkIndex holds file paths and unambiguous short-name lookup tables for a Mind.
@@ -132,7 +134,7 @@ func rewriteMarkdownDocument(
 	oldSourceDir := path.Dir(oldSourcePath)
 	newSourceDir := path.Dir(newSourcePath)
 
-	frontmatterEndLine := detectFrontmatterEndLine(text)
+	frontmatterEndLine := mdmeta.FrontmatterEndLine(text)
 
 	var sb strings.Builder
 	changed := false
@@ -228,7 +230,7 @@ func collectBacklinksInDocument(
 	}
 
 	sourceDir := path.Dir(sourcePath)
-	frontmatterEndLine := detectFrontmatterEndLine(text)
+	frontmatterEndLine := mdmeta.FrontmatterEndLine(text)
 
 	var results []Backlink
 	var inFence bool
@@ -284,41 +286,6 @@ func collectBacklinksInDocument(
 	}
 
 	return results
-}
-
-// detectFrontmatterEndLine returns the 1-based closing delimiter line index of leading YAML frontmatter,
-// or 0 if the document does not start with valid YAML frontmatter.
-func detectFrontmatterEndLine(text string) int {
-	firstNL := strings.IndexByte(text, '\n')
-	if firstNL == -1 {
-		return 0
-	}
-	firstLine := strings.TrimSuffix(text[:firstNL], "\r")
-	if strings.TrimRight(firstLine, " \t") != "---" {
-		return 0
-	}
-
-	lineIdx := 1
-	offset := firstNL + 1
-	for offset < len(text) {
-		lineIdx++
-		nl := strings.IndexByte(text[offset:], '\n')
-		var line string
-		var next int
-		if nl == -1 {
-			line = text[offset:]
-			next = len(text)
-		} else {
-			line = strings.TrimSuffix(text[offset:offset+nl], "\r")
-			next = offset + nl + 1
-		}
-		trimmed := strings.TrimRight(line, " \t")
-		if trimmed == "---" || trimmed == "..." {
-			return lineIdx
-		}
-		offset = next
-	}
-	return 0
 }
 
 func stripBlockquoteAndIndent(line string) string {
@@ -1032,7 +999,7 @@ func removeTargetLinksInDocument(sourcePath, text, targetClean string, idx *mind
 	}
 	targetStem := strings.TrimSuffix(path.Base(targetClean), path.Ext(targetClean))
 
-	fmEnd := detectFrontmatterEndLine(norm)
+	fmEnd := mdmeta.FrontmatterEndLine(norm)
 	changed := false
 	inFence := false
 	var fenceChar byte

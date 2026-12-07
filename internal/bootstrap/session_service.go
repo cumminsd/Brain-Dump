@@ -30,6 +30,14 @@ type SaveWorkspaceSessionRequest struct {
 	ToolPanel      session.LeftToolPanelState `json:"toolPanel"`
 }
 
+// LoadWorkspaceSessionResult returns a window's persisted layout, tabs, and tool panel state.
+type LoadWorkspaceSessionResult struct {
+	WindowID       string                     `json:"windowId"`
+	DockviewLayout json.RawMessage            `json:"dockviewLayout,omitempty"`
+	Panes          []session.PaneState        `json:"panes"`
+	ToolPanel      session.LeftToolPanelState `json:"toolPanel"`
+}
+
 // SessionAppService exposes WindowCoordinator session, undock, and redock operations to Wails.
 type SessionAppService struct {
 	coordinator *session.WindowCoordinator
@@ -62,13 +70,45 @@ func (s *SessionAppService) RedockWindowToMain(ctx context.Context, undockedWind
 	return err
 }
 
+// LoadWorkspaceSession loads the persisted layout, tabs, and tool panel state for mindPath and windowID.
+func (s *SessionAppService) LoadWorkspaceSession(ctx context.Context, mindPath, windowID string) (LoadWorkspaceSessionResult, error) {
+	trimmedMind := strings.TrimSpace(mindPath)
+	trimmedWin := strings.TrimSpace(windowID)
+	if trimmedWin == "" {
+		trimmedWin = session.PrimaryWindowID
+	}
+	if trimmedMind == "" {
+		return LoadWorkspaceSessionResult{WindowID: trimmedWin}, nil
+	}
+	ws, err := s.coordinator.LoadMindWorkspace(ctx, trimmedMind)
+	if err != nil {
+		return LoadWorkspaceSessionResult{}, err
+	}
+	winLayout := ws.Windows[trimmedWin]
+	return LoadWorkspaceSessionResult{
+		WindowID:       trimmedWin,
+		DockviewLayout: winLayout.DockviewLayout,
+		Panes:          winLayout.Panes,
+		ToolPanel:      ws.ToolPanel,
+	}, nil
+}
+
 // SaveWorkspaceSession persists the window's pane layout, tabs, and tool panel state via WindowCoordinator.
 func (s *SessionAppService) SaveWorkspaceSession(ctx context.Context, req SaveWorkspaceSessionRequest) error {
+	mindPath := strings.TrimSpace(req.MindPath)
+	if mindPath == "" {
+		return nil
+	}
 	windowID := strings.TrimSpace(req.WindowID)
 	if windowID == "" {
 		windowID = session.PrimaryWindowID
 	}
-	_, currentWS := s.coordinator.Snapshot()
+	global, currentWS := s.coordinator.Snapshot()
+	if strings.TrimSpace(global.ActiveMindPath) != mindPath {
+		if loadedWS, err := s.coordinator.LoadMindWorkspace(ctx, mindPath); err == nil {
+			currentWS = loadedWS
+		}
+	}
 	windows := make(map[string]session.WindowLayoutState, len(currentWS.Windows)+1)
 	for id, layout := range currentWS.Windows {
 		windows[id] = layout
@@ -83,5 +123,5 @@ func (s *SessionAppService) SaveWorkspaceSession(ctx context.Context, req SaveWo
 		Windows:       windows,
 		ToolPanel:     req.ToolPanel,
 	}
-	return s.coordinator.SetWorkspaceState(ctx, strings.TrimSpace(req.MindPath), nextWS, nil)
+	return s.coordinator.SetWorkspaceState(ctx, mindPath, nextWS, nil)
 }

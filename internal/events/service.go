@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/ports"
 )
 
@@ -565,7 +566,7 @@ func (s *Service) renameOwnedAudio(ctx context.Context, mindFS ports.MindFS, ent
 }
 
 func updateEventFrontmatter(raw string, _ time.Time, oldAudio, newAudio string) string {
-	fmLines, body, hasFM := splitFrontmatter(raw)
+	fmLines, body, hasFM := mdmeta.SplitFrontmatter(raw)
 	if !hasFM {
 		return raw
 	}

@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
 import {
   createInitialTabModelState,
@@ -59,6 +59,7 @@ export interface WorkspaceLayoutProps {
   mindPath: string;
   files?: ExplorerItem[];
   initialPanes?: PaneTabState[];
+  initialLayout?: unknown;
   initialToolPanel?: Partial<LeftToolPanelState>;
   backlinksByUri?: Record<string, NoteBacklinkItem[]>;
   historyByUri?: Record<string, FileHistorySnapshot[]>;
@@ -130,8 +131,9 @@ function loadSavedWorkspaceTabState(
   _windowId: string,
   _mindPath: string,
   initialPanes?: PaneTabState[],
+  initialLayout?: unknown,
 ): WorkspaceTabModelState {
-  return createInitialTabModelState(initialPanes);
+  return createInitialTabModelState(initialPanes, initialLayout);
 }
 
 /**
@@ -142,11 +144,13 @@ function PaneBody({
   paneId,
   activeTabId,
   scrollPositionsRef,
+  onScrollRecorded,
   children,
 }: {
   paneId: string;
   activeTabId: string | null;
   scrollPositionsRef: MutableRefObject<Record<string, number>>;
+  onScrollRecorded?: () => void;
   children: ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -204,6 +208,7 @@ function PaneBody({
           restoringTabRef.current = null;
         }
         scrollPositionsRef.current[activeTabId] = currentTop;
+        onScrollRecorded?.();
       }}
       style={{ flex: 1, padding: "4px 0 0 0", overflowY: "auto", minHeight: 0 }}
     >
@@ -220,6 +225,7 @@ export function WorkspaceLayout({
   mindPath,
   files = [],
   initialPanes,
+  initialLayout,
   initialToolPanel,
   backlinksByUri = {},
   historyByUri = {},
@@ -253,12 +259,21 @@ export function WorkspaceLayout({
   renderTabContent,
 }: WorkspaceLayoutProps) {
   const [tabState, dispatch] = useReducer(tabReducer, undefined, () =>
-    loadSavedWorkspaceTabState(windowId, mindPath, initialPanes),
+    loadSavedWorkspaceTabState(windowId, mindPath, initialPanes, initialLayout),
   );
   const [toolPanel, setToolPanel] = useState<LeftToolPanelState>(() =>
     loadSavedToolPanelState(windowId, mindPath, initialToolPanel),
   );
-  const [splitCounter, setSplitCounter] = useState(1);
+  const [splitCounter, setSplitCounter] = useState(() => {
+    let maxNum = 1;
+    for (const id of tabState.paneOrder) {
+      const m = /(\d+)$/.exec(id);
+      if (m) {
+        maxNum = Math.max(maxNum, Number(m[1]));
+      }
+    }
+    return maxNum;
+  });
   const [operationError, setOperationError] = useState<string | null>(null);
   const [creatingNote, setCreatingNote] = useState(false);
   const [newNotePath, setNewNotePath] = useState("");
@@ -280,6 +295,17 @@ export function WorkspaceLayout({
   const [moveItemError, setMoveItemError] = useState<string | null>(null);
   const draggedTabRef = useRef<{ paneId: string; tabId: string } | null>(null);
   const paneTabScrollTopRef = useRef<Record<string, number>>({});
+  const scrollSeededRef = useRef(false);
+  if (!scrollSeededRef.current) {
+    scrollSeededRef.current = true;
+    for (const pane of Object.values(tabState.panes)) {
+      for (const tab of pane.tabs) {
+        if (tab.scrollTop > 0) {
+          paneTabScrollTopRef.current[tab.tabId] = tab.scrollTop;
+        }
+      }
+    }
+  }
   const [dropPreview, setDropPreview] = useState<{ paneId: string; zone: DropZone } | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<{
     paneId: string;
@@ -426,33 +452,107 @@ export function WorkspaceLayout({
     });
   }, [subscribeRefactorMoved]);
 
+  const pendingSaveTimerRef = useRef<number | null>(null);
+  const latestPayloadRef = useRef<PersistedMindWorkspacePayload | null>(null);
+  const saveFnRef = useRef(gateway?.saveWorkspaceSession);
+  saveFnRef.current = gateway?.saveWorkspaceSession;
+
+  const buildCurrentSessionPayload = (): PersistedMindWorkspacePayload => {
+    const panes: PaneTabState[] = tabState.paneOrder
+      .map((id) => tabState.panes[id])
+      .filter((p): p is PaneTabState => Boolean(p))
+      .map((pane) => ({
+        ...pane,
+        tabs: pane.tabs.map((tab) => ({
+          ...tab,
+          scrollTop: paneTabScrollTopRef.current[tab.tabId] ?? tab.scrollTop,
+        })),
+      }));
+    return {
+      windowId,
+      mindPath,
+      dockviewLayout: {
+        layoutTree: tabState.layoutTree,
+        paneOrder: tabState.paneOrder,
+        activePaneId: tabState.activePaneId,
+      },
+      panes,
+      toolPanel,
+    };
+  };
+
+  latestPayloadRef.current = mindPath.trim() ? buildCurrentSessionPayload() : null;
+
+  const flushPendingSessionSave = useCallback(() => {
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+      pendingSaveTimerRef.current = null;
+    }
+    const saveFn = saveFnRef.current;
+    const payload = latestPayloadRef.current;
+    if (saveFn && payload) {
+      void saveFn(payload).catch((err: unknown) => reportFailure("save the workspace session", err));
+    }
+  }, []);
+
+  const scheduleDebouncedSessionSave = () => {
+    const saveFn = saveFnRef.current;
+    if (!saveFn || !mindPath.trim()) {
+      return;
+    }
+    latestPayloadRef.current = buildCurrentSessionPayload();
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+    }
+    pendingSaveTimerRef.current = window.setTimeout(() => {
+      pendingSaveTimerRef.current = null;
+      const payload = latestPayloadRef.current;
+      const fn = saveFnRef.current;
+      if (fn && payload) {
+        void fn(payload).catch((err: unknown) => reportFailure("save the workspace session", err));
+      }
+    }, 300);
+  };
+
   // Debounced (300ms) session persistence whenever tabs or tool panel state changes.
   useEffect(() => {
     const saveFn = gateway?.saveWorkspaceSession;
-    if (!saveFn) {
+    if (!saveFn || !mindPath.trim()) {
       return undefined;
     }
-    const panes: PaneTabState[] = tabState.paneOrder
-      .map((id) => tabState.panes[id])
-      .filter((p): p is PaneTabState => Boolean(p));
-
-    const handle = window.setTimeout(() => {
-      saveFn({
-        windowId,
-        mindPath,
-        dockviewLayout: {
-          layoutTree: tabState.layoutTree,
-          paneOrder: tabState.paneOrder,
-        },
-        panes,
-        toolPanel,
-      }).catch((err: unknown) => reportFailure("save the workspace session", err));
+    if (pendingSaveTimerRef.current !== null) {
+      window.clearTimeout(pendingSaveTimerRef.current);
+    }
+    pendingSaveTimerRef.current = window.setTimeout(() => {
+      pendingSaveTimerRef.current = null;
+      const payload = latestPayloadRef.current;
+      if (payload) {
+        void saveFn(payload).catch((err: unknown) => reportFailure("save the workspace session", err));
+      }
     }, 300);
 
     return () => {
-      window.clearTimeout(handle);
+      if (pendingSaveTimerRef.current !== null) {
+        window.clearTimeout(pendingSaveTimerRef.current);
+        pendingSaveTimerRef.current = null;
+      }
     };
   }, [gateway, mindPath, tabState, toolPanel, windowId]);
+
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      if (pendingSaveTimerRef.current !== null) {
+        flushPendingSessionSave();
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (pendingSaveTimerRef.current !== null) {
+        flushPendingSessionSave();
+      }
+    };
+  }, [flushPendingSessionSave]);
 
   const activePane = tabState.panes[tabState.activePaneId];
   const activeTab = activePane?.tabs.find((t) => t.isActive) ?? null;
@@ -811,6 +911,7 @@ export function WorkspaceLayout({
             paneId={paneId}
             activeTabId={paneActiveTab?.tabId ?? null}
             scrollPositionsRef={paneTabScrollTopRef}
+            onScrollRecorded={scheduleDebouncedSessionSave}
           >
             {paneActiveTab ? (
               renderTabContent ? (

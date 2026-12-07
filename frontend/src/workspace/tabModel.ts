@@ -296,10 +296,29 @@ function collapsePaneIfEmpty(
   };
 }
 
+function isValidSplitNode(node: unknown): node is SplitNode {
+  if (!node || typeof node !== "object") return false;
+  const n = node as Partial<SplitNode>;
+  if (n.type === "pane") {
+    return typeof n.paneId === "string" && n.paneId.length > 0;
+  }
+  if (n.type === "split") {
+    return (
+      typeof n.splitId === "string" &&
+      (n.direction === "horizontal" || n.direction === "vertical") &&
+      typeof n.ratio === "number" &&
+      Number.isFinite(n.ratio) &&
+      isValidSplitNode(n.first) &&
+      isValidSplitNode(n.second)
+    );
+  }
+  return false;
+}
+
 export function isValidWorkspaceTabModelState(raw: unknown): raw is WorkspaceTabModelState {
   if (!raw || typeof raw !== "object") return false;
   const candidate = raw as Partial<WorkspaceTabModelState>;
-  if (!candidate.layoutTree || !candidate.panes || !Array.isArray(candidate.paneOrder)) {
+  if (!isValidSplitNode(candidate.layoutTree) || !candidate.panes || !Array.isArray(candidate.paneOrder)) {
     return false;
   }
   if (candidate.paneOrder.length === 0 || !candidate.activePaneId) {
@@ -309,7 +328,10 @@ export function isValidWorkspaceTabModelState(raw: unknown): raw is WorkspaceTab
   return leaves.length > 0 && leaves.every((id) => Boolean(candidate.panes?.[id]));
 }
 
-export function createInitialTabModelState(initialPanes?: PaneTabState[]): WorkspaceTabModelState {
+export function createInitialTabModelState(
+  initialPanes?: PaneTabState[],
+  initialLayout?: unknown,
+): WorkspaceTabModelState {
   if (!initialPanes || initialPanes.length === 0) {
     return {
       layoutTree: { type: "pane", paneId: DEFAULT_PANE_ID },
@@ -329,11 +351,38 @@ export function createInitialTabModelState(initialPanes?: PaneTabState[]): Works
       tabs: ensureSingleActiveTab(orderTabsPinnedFirst(pane.tabs.map((t) => ({ ...t })))),
     };
   }
+
+  let layoutTree = buildInitialSplitTree(paneOrder);
+  let restoredOrder = paneOrder;
+  let activePaneId = paneOrder[0];
+
+  if (initialLayout && typeof initialLayout === "object") {
+    const candidate = initialLayout as {
+      layoutTree?: unknown;
+      activePaneId?: unknown;
+    };
+    if (isValidSplitNode(candidate.layoutTree)) {
+      const leaves = collectPaneOrder(candidate.layoutTree);
+      const leafSet = new Set(leaves);
+      const matchesAllPanes =
+        leaves.length === paneOrder.length &&
+        leaves.every((id) => Boolean(panes[id])) &&
+        paneOrder.every((id) => leafSet.has(id));
+      if (matchesAllPanes) {
+        layoutTree = candidate.layoutTree;
+        restoredOrder = leaves;
+      }
+    }
+    if (typeof candidate.activePaneId === "string" && panes[candidate.activePaneId]) {
+      activePaneId = candidate.activePaneId;
+    }
+  }
+
   return {
-    layoutTree: buildInitialSplitTree(paneOrder),
-    paneOrder,
+    layoutTree,
+    paneOrder: restoredOrder,
     panes,
-    activePaneId: paneOrder[0],
+    activePaneId,
   };
 }
 

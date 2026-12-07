@@ -259,6 +259,15 @@ export interface WorkspaceGateway {
     tabIds: string[];
   }) => Promise<{ windowId: string }>;
   redockWindowToMain?: (undockedWindowId: string) => Promise<void>;
+  loadWorkspaceSession?: (
+    mindPath: string,
+    windowId: string,
+  ) => Promise<{
+    windowId?: string;
+    dockviewLayout?: unknown;
+    panes?: PaneTabState[];
+    toolPanel?: Partial<PersistedMindWorkspacePayload["toolPanel"]>;
+  } | null>;
   saveWorkspaceSession?: (payload: PersistedMindWorkspacePayload) => Promise<void>;
 }
 
@@ -311,6 +320,10 @@ function mapBackendSyncStatus(s: {
 }
 
 export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, codeBlockRegistry }: AppProps) {
+  const params = new URLSearchParams(globalThis.location?.search ?? "");
+  const windowId = params.get("windowId") || "main";
+  const isDetachedWindow = windowId !== "main";
+
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [signedUpdateReady, setSignedUpdateReady] = useState<{ version: string; verified: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -325,6 +338,10 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [migrationOpen, setMigrationOpen] = useState(false);
   const [migrationProgress, setMigrationProgress] = useState<MigrationProgress | null>(null);
   const [activeInitialPanes, setActiveInitialPanes] = useState<PaneTabState[] | undefined>(initialPanes);
+  const [activeInitialLayout, setActiveInitialLayout] = useState<unknown>(undefined);
+  const [activeInitialToolPanel, setActiveInitialToolPanel] = useState<
+    Partial<PersistedMindWorkspacePayload["toolPanel"]> | undefined
+  >(undefined);
   const [preferencesInitialGroup, setPreferencesInitialGroup] = useState<"general" | "sync">("general");
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [syncSettings, setSyncSettings] = useState<
@@ -732,6 +749,21 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     };
   }, [gateway]);
 
+  const loadSavedSessionForMind = useCallback(
+    async (mindPath: string) => {
+      if (!workspaceGateway?.loadWorkspaceSession || !mindPath.trim()) {
+        return null;
+      }
+      try {
+        return await workspaceGateway.loadWorkspaceSession(mindPath, windowId);
+      } catch (err: unknown) {
+        console.warn("[App] failed to load saved workspace session", err);
+        return null;
+      }
+    },
+    [windowId, workspaceGateway],
+  );
+
   useEffect(() => {
     if (!workspaceGateway) {
       return;
@@ -742,6 +774,17 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       .then(async (state) => {
         if (!active) {
           return;
+        }
+        if (state.activeMind?.rootDir && !initialPanes) {
+          const saved = await loadSavedSessionForMind(state.activeMind.rootDir);
+          if (!active) {
+            return;
+          }
+          if (saved) {
+            setActiveInitialPanes(saved.panes && saved.panes.length > 0 ? saved.panes : undefined);
+            setActiveInitialLayout(saved.dockviewLayout);
+            setActiveInitialToolPanel(saved.toolPanel);
+          }
         }
         setWorkspace(state);
         setWorkspaceLoaded(true);
@@ -761,7 +804,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   return () => {
       active = false;
     };
-  }, [workspaceGateway]);
+  }, [initialPanes, loadSavedSessionForMind, workspaceGateway]);
 
   useEffect(() => {
     if (!migrationOpen || !workspaceGateway?.subscribeMigrationProgress) {
@@ -1076,7 +1119,12 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       setOpenTabUris([]);
       setRequestOpenUri(null);
       setRequestRenameTab(null);
-      setActiveInitialPanes(undefined);
+      const saved = nextState.activeMind?.rootDir
+        ? await loadSavedSessionForMind(nextState.activeMind.rootDir)
+        : null;
+      setActiveInitialPanes(saved?.panes && saved.panes.length > 0 ? saved.panes : undefined);
+      setActiveInitialLayout(saved?.dockviewLayout);
+      setActiveInitialToolPanel(saved?.toolPanel);
       setTodos([]);
       setLastTranscript(null);
       setLastRecordingResult(null);
@@ -1087,7 +1135,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         setTodos(todoList ?? []);
       }
     },
-    [resetNoteBuffers, workspaceGateway],
+    [loadSavedSessionForMind, resetNoteBuffers, workspaceGateway],
   );
   ensureNoteLoadedRef.current = ensureNoteLoaded;
 
@@ -1878,10 +1926,6 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
     );
   }
 
-  const params = new URLSearchParams(globalThis.location?.search ?? "");
-  const windowId = params.get("windowId") || "main";
-  const isDetachedWindow = windowId !== "main";
-
   const activeMindName = workspace?.activeMind?.name ?? "Work Mind";
   const activeMindPath = workspace?.activeMind?.rootDir ?? "~/BrainDumpMinds/Work";
   const openTodoCount = todos.filter((t) => !t.completed).length;
@@ -1927,6 +1971,8 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         mindPath={activeMindPath}
         files={workspace?.files ?? []}
         initialPanes={activeInitialPanes}
+        initialLayout={activeInitialLayout}
+        initialToolPanel={activeInitialToolPanel}
         requestOpenUri={requestOpenUri}
         requestRenameTab={requestRenameTab}
         onOpenTabsChange={setOpenTabUris}

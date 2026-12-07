@@ -209,6 +209,11 @@ func (c *WindowCoordinator) Snapshot() (UISession, MindWorkspace) {
 	return cloneUISession(c.global), cloneMindWorkspace(c.workspace)
 }
 
+// LoadMindWorkspace loads the persisted workspace layout and tool-panel state for mindPath.
+func (c *WindowCoordinator) LoadMindWorkspace(ctx context.Context, mindPath string) (MindWorkspace, error) {
+	return c.mgr.LoadMindWorkspace(ctx, mindPath)
+}
+
 // undockPlan is the immutable result of validating an UndockRequest under c.mu.
 type undockPlan struct {
 	srcWindowID    string

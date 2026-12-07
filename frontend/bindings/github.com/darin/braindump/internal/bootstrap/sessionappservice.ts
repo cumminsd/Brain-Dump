@@ -15,6 +15,13 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 import * as $models from "./models.js";
 
 /**
+ * LoadWorkspaceSession loads the persisted layout, tabs, and tool panel state for mindPath and windowID.
+ */
+export function LoadWorkspaceSession(mindPath: string, windowID: string): $CancellablePromise<$models.LoadWorkspaceSessionResult> {
+    return $Call.ByID(4276564169, mindPath, windowID);
+}
+
+/**
  * RedockWindowToMain merges an undocked OS window's tabs back into the primary window and closes it.
  */
 export function RedockWindowToMain(undockedWindowID: string): $CancellablePromise<void> {

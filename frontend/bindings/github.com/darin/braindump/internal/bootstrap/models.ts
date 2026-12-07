@@ -68,6 +68,16 @@ export interface ImportedAssetDTO {
 }
 
 /**
+ * LoadWorkspaceSessionResult returns a window's persisted layout, tabs, and tool panel state.
+ */
+export interface LoadWorkspaceSessionResult {
+    "windowId": string;
+    "dockviewLayout"?: json$0.RawMessage;
+    "panes": session$0.PaneState[] | null;
+    "toolPanel": session$0.LeftToolPanelState;
+}
+
+/**
  * MigrationExecutionResult is the JSON-friendly outcome of executing an Obsidian migration.
  */
 export interface MigrationExecutionResult {
