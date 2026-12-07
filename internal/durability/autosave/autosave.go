@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -65,6 +66,7 @@ type Config struct {
 	WAL              WALJournal
 	Clock            ports.Clock
 	EventBus         ports.WindowEventBus
+	Logger           *slog.Logger
 	WALDelay         time.Duration
 	IdleFlushDelay   time.Duration
 	MaxFlushInterval time.Duration
@@ -108,6 +110,7 @@ type Coordinator struct {
 	wal         WALJournal
 	clock       ports.Clock
 	bus         ports.WindowEventBus
+	logger      *slog.Logger
 	walDelay    time.Duration
 	idleDelay   time.Duration
 	maxInterval time.Duration
@@ -154,11 +157,17 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 		return nil, ErrInvalidConfig
 	}
 
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+
 	return &Coordinator{
 		fs:          cfg.FS,
 		wal:         cfg.WAL,
 		clock:       cfg.Clock,
 		bus:         cfg.EventBus,
+		logger:      logger,
 		walDelay:    walDelay,
 		idleDelay:   idleDelay,
 		maxInterval: maxInterval,
@@ -214,6 +223,26 @@ func (c *Coordinator) lockPath(cleanRel string) func() {
 	}
 }
 
+// SetLogger sets an optional structured logger on the Auto-Save Coordinator.
+func (c *Coordinator) SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.logger = logger
+}
+
+func (c *Coordinator) getLogger() *slog.Logger {
+	c.mu.Lock()
+	l := c.logger
+	c.mu.Unlock()
+	if l == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return l
+}
+
 // backgroundTick runs a timer-driven Tick, surfacing failures on the EventBus. It is a no-op
 // once the coordinator is closed; Close waits for any tick already admitted here.
 func (c *Coordinator) backgroundTick() {
@@ -227,6 +256,7 @@ func (c *Coordinator) backgroundTick() {
 	defer c.ticks.Done()
 
 	c.tick(context.Background(), func(path string, err error) {
+		c.getLogger().Error("autosave background tick failed", "path", path, "err", err)
 		c.bus.Emit(TopicSaveError, ErrorEvent{Path: path, Err: err.Error()})
 	})
 }

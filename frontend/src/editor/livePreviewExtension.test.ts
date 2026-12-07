@@ -1,4 +1,4 @@
-import { EditorSelection, EditorState } from "@codemirror/state";
+import { EditorSelection, EditorState, Text } from "@codemirror/state";
 import { EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
 import { highlightExtension } from "./highlightExtension";
@@ -216,6 +216,45 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
     ).find((s) => s.textContent === "def");
     expect(defSpanAfterCursor?.getAttribute("style")).toContain("color: rgb(198, 120, 221)");
 
+    view.destroy();
+  });
+
+  it("caches fenced code block ranges in a StateField so cursor-only movements do not scan all lines", () => {
+    const parent = document.createElement("div");
+    const lines = [
+      "Top line",
+      "```mermaid",
+      "graph TD",
+      "  A --> B",
+      "```",
+      ...Array.from({ length: 120 }, (_, i) => `Paragraph line ${i + 1}`),
+    ];
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: lines.join("\n"),
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          livePreviewExtension({
+            shouldRenderFencedBlock: (lang) => lang === "mermaid",
+            renderFencedBlock: () => {
+              const dom = document.createElement("div");
+              dom.textContent = "Mermaid preview";
+              return { dom };
+            },
+          }),
+        ],
+      }),
+      parent,
+    });
+
+    const lineSpy = vi.spyOn(Text.prototype, "line");
+    // Move cursor on line 1 (non-doc-changing transaction)
+    view.dispatch({ selection: EditorSelection.cursor(3) });
+    // With 125 lines, a full O(lines) fence scan in transactionFilter + decorateFencedCodeBlocks
+    // would call doc.line() 250+ times. Cached StateField + viewport-only decoration should be much smaller.
+    expect(lineSpy.mock.calls.length).toBeLessThan(60);
+
+    lineSpy.mockRestore();
     view.destroy();
   });
 });

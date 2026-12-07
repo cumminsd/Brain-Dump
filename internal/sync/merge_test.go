@@ -2,7 +2,9 @@ package sync_test
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -201,5 +203,130 @@ func TestEngine_TrueConflict_ReturnsFullContentAndResolvesWithMerged(t *testing.
 	gotA, _ := fsA.ReadFile(ctx, "notes/shared.md")
 	if string(gotA) != finalMerged {
 		t.Fatalf("expected %q on A, got %q", finalMerged, string(gotA))
+	}
+}
+
+func TestThreeWayMerge_HighLineCountMemoryBudget(t *testing.T) {
+	const lineCount = 50000
+	lines := make([]string, lineCount)
+	for i := range lines {
+		lines[i] = fmt.Sprintf("line-%06d: some typical markdown note content", i)
+	}
+	base := strings.Join(lines, "\n") + "\n"
+
+	localLines := append([]string(nil), lines...)
+	localLines[10] = "line-000010: edited by local"
+	localLines[40000] = "line-040000: edited by local"
+	local := strings.Join(localLines, "\n") + "\n"
+
+	remoteLines := append([]string(nil), lines...)
+	remoteLines[20000] = "line-020000: edited by remote"
+	remoteLines[lineCount-10] = "line-remote: edited by remote"
+	remoteText := strings.Join(remoteLines, "\n") + "\n"
+
+	runtime.GC()
+	var before, after runtime.MemStats
+	runtime.ReadMemStats(&before)
+
+	merged, hasConflict := sync.ThreeWayMerge(base, local, remoteText)
+
+	runtime.ReadMemStats(&after)
+	if hasConflict {
+		t.Fatalf("expected clean merge on non-overlapping high-line-count edits")
+	}
+	if !strings.Contains(merged, "line-000010: edited by local") ||
+		!strings.Contains(merged, "line-040000: edited by local") ||
+		!strings.Contains(merged, "line-020000: edited by remote") ||
+		!strings.Contains(merged, "line-remote: edited by remote") {
+		t.Fatalf("expected all scattered edits in merged output")
+	}
+
+	allocDelta := after.TotalAlloc - before.TotalAlloc
+	const maxAllowedAlloc = 32 * 1024 * 1024 // 32 MiB for 50k lines
+	if allocDelta > maxAllowedAlloc {
+		t.Fatalf("ThreeWayMerge allocated too much memory for %d lines: %d bytes (limit %d)", lineCount, allocDelta, maxAllowedAlloc)
+	}
+}
+
+func TestThreeWayMerge_EmptyBaseAndCRLF(t *testing.T) {
+	// Empty base with distinct local and remote content produces conflict markers.
+	merged, hasConflict := sync.ThreeWayMerge("", "local line\n", "remote line\n")
+	if !hasConflict {
+		t.Fatalf("expected conflict when merging two distinct files against empty base")
+	}
+	if !strings.Contains(merged, "<<<<<<< Local") || !strings.Contains(merged, "remote line") {
+		t.Fatalf("expected conflict markers, got:\n%s", merged)
+	}
+
+	// Empty base with identical content merges cleanly.
+	same, sameConflict := sync.ThreeWayMerge("", "same\r\nline\r\n", "same\nline\n")
+	if sameConflict || same != "same\nline\n" {
+		t.Fatalf("expected clean CRLF-normalized merge, got conflict=%v out=%q", sameConflict, same)
+	}
+
+	// CRLF in base, local, and remote merges cleanly and normalizes to LF.
+	base := "alpha\r\nbeta\r\ngamma\r\n"
+	local := "alpha local\r\nbeta\r\ngamma\r\n"
+	remoteText := "alpha\r\nbeta\r\ngamma remote\r\n"
+	crlfMerged, crlfConflict := sync.ThreeWayMerge(base, local, remoteText)
+	if crlfConflict {
+		t.Fatalf("expected clean CRLF merge, got conflict:\n%s", crlfMerged)
+	}
+	want := "alpha local\nbeta\ngamma remote\n"
+	if crlfMerged != want {
+		t.Fatalf("unexpected CRLF merge output:\ngot:  %q\nwant: %q", crlfMerged, want)
+	}
+}
+
+func TestEngine_BinaryAndOversizedGuards(t *testing.T) {
+	ctx := context.Background()
+	engA, fsA, storeA, engB, fsB, storeB := newTwoDeviceMergeEnv(t, "mind-guards")
+
+	// 1. NUL byte in .md file -> treated as binary (IsBinary=true, no 3-way merge preview).
+	if err := fsA.WriteFileAtomic(ctx, "notes/nul.md", []byte("hello\x00worldA"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsB.WriteFileAtomic(ctx, "notes/nul.md", []byte("hello\x00worldB"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-guards", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+	resNul, err := engB.SyncOnce(ctx, "mind-guards", false, storeB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resNul.State != sync.StateConflict || len(resNul.Conflicts) != 1 || !resNul.Conflicts[0].IsBinary {
+		t.Fatalf("expected binary conflict for NUL-byte file, got %+v", resNul)
+	}
+
+	// Resolve NUL conflict so we can test oversized guard cleanly.
+	if _, err := engB.ResolveConflicts(ctx, "mind-guards", false, storeB, map[string]sync.ConflictResolution{
+		"notes/nul.md": sync.ResolutionKeepLocal,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-guards", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// 2. Oversized (> 4 MiB) text file -> treated as non-mergeable (IsBinary=true, no merge OOM).
+	bigA := []byte(strings.Repeat("A", 4*1024*1024+100))
+	bigB := []byte(strings.Repeat("B", 4*1024*1024+100))
+	if err := fsA.WriteFileAtomic(ctx, "notes/huge.md", bigA, ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fsB.WriteFileAtomic(ctx, "notes/huge.md", bigB, ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-guards", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+	resBig, err := engB.SyncOnce(ctx, "mind-guards", false, storeB, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resBig.State != sync.StateConflict || len(resBig.Conflicts) != 1 || !resBig.Conflicts[0].IsBinary {
+		t.Fatalf("expected IsBinary=true for >4MiB file conflict, got %+v", resBig)
 	}
 }

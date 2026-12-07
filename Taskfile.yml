@@ -39,7 +39,7 @@ tasks:
   test:unit:
     desc: Run Go unit tests with race detector
     cmds:
-      - go test -race ./internal/...
+      - go test -race ./internal/... ./cmd/...
 
   test:integration:
     desc: Run Go integration test suite

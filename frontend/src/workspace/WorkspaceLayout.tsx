@@ -1,11 +1,8 @@
 import { useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
-import { createDockview, themeAbyss, type DockviewApi } from "dockview";
-import "dockview/dist/styles/dockview.css";
 import {
   createInitialTabModelState,
   extractPaneForUndock,
-  isValidWorkspaceTabModelState,
   tabReducer,
   type DropZone,
   type PaneTabState,
@@ -121,53 +118,19 @@ function computeDropZone(rect: DOMRect, clientX: number, clientY: number): DropZ
   return "center";
 }
 
-function getLayoutStorageKey(windowId: string, mindPath: string): string {
-  return `braindump.workspaceLayout.${windowId}.${mindPath || "default"}`;
-}
-
-function getToolPanelStorageKey(windowId: string, mindPath: string): string {
-  return `braindump.toolPanel.${windowId}.${mindPath || "default"}`;
-}
-
 function loadSavedToolPanelState(
-  windowId: string,
-  mindPath: string,
+  _windowId: string,
+  _mindPath: string,
   initialToolPanel?: Partial<LeftToolPanelState>,
 ): LeftToolPanelState {
-  if (!initialToolPanel) {
-    try {
-      const raw = globalThis.localStorage?.getItem(getToolPanelStorageKey(windowId, mindPath));
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (parsed && typeof parsed === "object") {
-          return buildInitialToolPanel(parsed as Partial<LeftToolPanelState>);
-        }
-      }
-    } catch {
-      // ignore corrupted or unavailable localStorage
-    }
-  }
   return buildInitialToolPanel(initialToolPanel);
 }
 
 function loadSavedWorkspaceTabState(
-  windowId: string,
-  mindPath: string,
+  _windowId: string,
+  _mindPath: string,
   initialPanes?: PaneTabState[],
 ): WorkspaceTabModelState {
-  if (!initialPanes) {
-    try {
-      const raw = globalThis.localStorage?.getItem(getLayoutStorageKey(windowId, mindPath));
-      if (raw) {
-        const parsed: unknown = JSON.parse(raw);
-        if (isValidWorkspaceTabModelState(parsed)) {
-          return parsed;
-        }
-      }
-    } catch {
-      // ignore corrupted or unavailable localStorage
-    }
-  }
   return createInitialTabModelState(initialPanes);
 }
 
@@ -420,9 +383,6 @@ export function WorkspaceLayout({
     }
   };
 
-  const dockviewHostRef = useRef<HTMLDivElement | null>(null);
-  const dockviewApiRef = useRef<DockviewApi | null>(null);
-
   useEffect(() => {
     if (requestOpenUri) {
       dispatch({
@@ -455,64 +415,6 @@ export function WorkspaceLayout({
     onOpenTabsChange(uris);
   }, [onOpenTabsChange, tabState.panes]);
 
-  // Mount Dockview grid engine and dispose cleanly on unmount.
-  useEffect(() => {
-    const hostEl = dockviewHostRef.current;
-    if (!hostEl) {
-      return undefined;
-    }
-    const api = createDockview(hostEl, {
-      theme: themeAbyss,
-      createComponent: ({ id }) => {
-        const element = document.createElement("div");
-        element.dataset.dockviewPanelId = id;
-        return {
-          element,
-          init: () => undefined,
-        };
-      },
-    });
-    dockviewApiRef.current = api;
-    return () => {
-      dockviewApiRef.current = null;
-      api.dispose();
-    };
-  }, []);
-
-  // Synchronize open tabs into DockviewApi panels so Dockview layout tree tracks panes/tabs.
-  useEffect(() => {
-    const api = dockviewApiRef.current;
-    if (!api) {
-      return;
-    }
-    const desiredIds = new Set<string>();
-    for (const paneId of tabState.paneOrder) {
-      const pane = tabState.panes[paneId];
-      if (!pane) {
-        continue;
-      }
-      for (const tab of pane.tabs) {
-        desiredIds.add(tab.tabId);
-        const existing = api.getPanel(tab.tabId);
-        if (!existing) {
-          api.addPanel({
-            id: tab.tabId,
-            component: "workspace-tab-renderer",
-            title: tab.title,
-            params: { uri: tab.uri, title: tab.title, paneId },
-          });
-        } else {
-          existing.api.setTitle(tab.title);
-        }
-      }
-    }
-    for (const panel of [...api.panels]) {
-      if (!desiredIds.has(panel.id)) {
-        api.removePanel(panel);
-      }
-    }
-  }, [tabState]);
-
   // Subscribe to live refactor.moved events over WorkspaceSessionGateway.
   const subscribeRefactorMoved = gateway?.subscribeRefactorMoved;
   useEffect(() => {
@@ -523,32 +425,6 @@ export function WorkspaceLayout({
       dispatch({ type: "APPLY_FILE_MOVE", oldPath, newPath });
     });
   }, [subscribeRefactorMoved]);
-
-  // Persist open tabs, panes, split tree, and ratios to localStorage whenever tabState changes.
-  useEffect(() => {
-    if (initialPanes) return;
-    try {
-      globalThis.localStorage?.setItem(
-        getLayoutStorageKey(windowId, mindPath),
-        JSON.stringify(tabState),
-      );
-    } catch {
-      // ignore storage failures in restricted contexts
-    }
-  }, [initialPanes, mindPath, tabState, windowId]);
-
-  // Persist side pane open/closed state and active tool across reloads.
-  useEffect(() => {
-    if (initialToolPanel) return;
-    try {
-      globalThis.localStorage?.setItem(
-        getToolPanelStorageKey(windowId, mindPath),
-        JSON.stringify(toolPanel),
-      );
-    } catch {
-      // ignore storage failures in restricted contexts
-    }
-  }, [initialToolPanel, mindPath, toolPanel, windowId]);
 
   // Debounced (300ms) session persistence whenever tabs or tool panel state changes.
   useEffect(() => {
@@ -561,11 +437,13 @@ export function WorkspaceLayout({
       .filter((p): p is PaneTabState => Boolean(p));
 
     const handle = window.setTimeout(() => {
-      const serializedLayout = dockviewApiRef.current?.toJSON() ?? null;
       saveFn({
         windowId,
         mindPath,
-        dockviewLayout: serializedLayout,
+        dockviewLayout: {
+          layoutTree: tabState.layoutTree,
+          paneOrder: tabState.paneOrder,
+        },
         panes,
         toolPanel,
       }).catch((err: unknown) => reportFailure("save the workspace session", err));
@@ -1264,13 +1142,6 @@ export function WorkspaceLayout({
           <div style={{ display: "flex", flex: 1, minHeight: 0 }}>
             {renderSplitTree(tabState.layoutTree)}
           </div>
-
-          <div
-            ref={dockviewHostRef}
-            data-testid="dockview-engine-host"
-            aria-hidden="true"
-            style={{ width: 0, height: 0, overflow: "hidden" }}
-          />
         </main>
 
         <BacklinksHistoryDrawer

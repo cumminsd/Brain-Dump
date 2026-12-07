@@ -399,9 +399,6 @@ func (s *WorkspaceService) DetectS3BucketRegion(ctx context.Context, bucketName 
 		endpoint = "https://s3.us-east-1.amazonaws.com"
 	}
 	client := s.s3RegionClient
-	if client == nil {
-		client = &http.Client{Timeout: 5 * time.Second}
-	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -821,9 +818,16 @@ func withSyncTimeout(ctx context.Context) (context.Context, context.CancelFunc) 
 	return context.WithTimeout(ctx, defaultSyncTimeout)
 }
 
-const lifecycleSyncTimeout = 30 * time.Second
+const (
+	lifecycleSyncTimeout = 30 * time.Second
+	shutdownSyncTimeout  = 5 * time.Second
+)
 
 func (s *WorkspaceService) syncActiveMindIfEnabled(ctx context.Context) {
+	s.syncActiveMindWithTimeout(ctx, lifecycleSyncTimeout)
+}
+
+func (s *WorkspaceService) syncActiveMindWithTimeout(ctx context.Context, timeout time.Duration) {
 	if s.mindSvc == nil {
 		return
 	}
@@ -831,7 +835,7 @@ func (s *WorkspaceService) syncActiveMindIfEnabled(ctx context.Context) {
 	if active == nil || active.Manifest.Sync == nil || !active.Manifest.Sync.Enabled {
 		return
 	}
-	syncCtx, cancel := context.WithTimeout(ctx, lifecycleSyncTimeout)
+	syncCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 	if _, syncErr := s.TriggerSync(syncCtx); syncErr != nil {
 		s.logger.Warn("lifecycle sync failed", "mindId", active.Manifest.MindID, "error", syncErr)

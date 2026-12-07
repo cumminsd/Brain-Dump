@@ -362,9 +362,12 @@ func (s *Service) RescheduleEvent(ctx context.Context, mindFS ports.MindFS, oldE
 	}
 	newStem := eventStem(newClean)
 
-	entries, err := mindFS.ListFiles(ctx)
-	if err != nil {
-		return RescheduleResult{}, err
+	var entries []ports.FileEntry
+	if s.indexQuerier == nil {
+		entries, err = mindFS.ListFiles(ctx)
+		if err != nil {
+			return RescheduleResult{}, err
+		}
 	}
 
 	// Check for owned audio file assets/audio/<oldStem>.*
@@ -384,18 +387,19 @@ func (s *Service) RescheduleEvent(ctx context.Context, mindFS ports.MindFS, oldE
 		}
 	}
 
+	candidatePaths, err := s.incomingMarkdownPathsLocked(ctx, mindFS, entries, oldClean, newClean)
+	if err != nil {
+		return RescheduleResult{}, err
+	}
+
 	var rewritten []string
-	// Rewrite all incoming references across all other .md files in the Mind, and re-sort Note footers.
-	for _, entry := range entries {
-		p := entry.RelPath
-		if p == oldClean || p == newClean || !strings.HasSuffix(strings.ToLower(p), ".md") {
-			continue
-		}
-		if strings.HasPrefix(p, ".braindump/") || strings.HasPrefix(p, "templates/") {
-			continue
-		}
+	// Rewrite all incoming references across candidate .md files, and re-sort Note footers.
+	for _, p := range candidatePaths {
 		data, err := mindFS.ReadFile(ctx, p)
 		if err != nil {
+			if errors.Is(err, ports.ErrFileNotFound) {
+				continue
+			}
 			return RescheduleResult{}, err
 		}
 		orig := string(data)
@@ -457,6 +461,10 @@ func (s *Service) DeleteEvent(ctx context.Context, mindFS ports.MindFS, eventRel
 	if !strings.HasPrefix(clean, "events/") || !strings.HasSuffix(strings.ToLower(clean), ".md") || strings.Contains(clean, "..") {
 		return nil, fmt.Errorf("%w: %q", ErrInvalidEventPath, eventRelPath)
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
 	if _, err := mindFS.ReadFile(ctx, clean); err != nil {
 		return nil, err
 	}
@@ -465,22 +473,27 @@ func (s *Service) DeleteEvent(ctx context.Context, mindFS ports.MindFS, eventRel
 	}
 
 	stem := eventStem(clean)
-	entries, err := mindFS.ListFiles(ctx)
+	var entries []ports.FileEntry
+	if s.indexQuerier == nil {
+		var err error
+		entries, err = mindFS.ListFiles(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	candidatePaths, err := s.incomingMarkdownPathsLocked(ctx, mindFS, entries, clean)
 	if err != nil {
 		return nil, err
 	}
 
 	var modified []string
-	for _, entry := range entries {
-		p := entry.RelPath
-		if p == clean || !strings.HasSuffix(strings.ToLower(p), ".md") {
-			continue
-		}
-		if strings.HasPrefix(p, ".braindump/") || strings.HasPrefix(p, "templates/") {
-			continue
-		}
+	for _, p := range candidatePaths {
 		data, readErr := mindFS.ReadFile(ctx, p)
 		if readErr != nil {
+			if errors.Is(readErr, ports.ErrFileNotFound) {
+				continue
+			}
 			return nil, readErr
 		}
 		orig := string(data)
@@ -567,6 +580,65 @@ func updateEventFrontmatter(raw string, _ time.Time, oldAudio, newAudio string) 
 	return "---\n" + strings.Join(fmLines, "\n") + "\n---\n" + body
 }
 
+func (s *Service) incomingMarkdownPathsLocked(
+	ctx context.Context,
+	mindFS ports.MindFS,
+	entries []ports.FileEntry,
+	targetPath string,
+	extraExclude ...string,
+) ([]string, error) {
+	excluded := map[string]struct{}{targetPath: {}}
+	for _, ex := range extraExclude {
+		if ex != "" {
+			excluded[ex] = struct{}{}
+		}
+	}
+
+	if s.indexQuerier != nil {
+		links, err := s.indexQuerier.GetIncomingLinks(ctx, targetPath)
+		if err != nil {
+			return nil, err
+		}
+		seen := make(map[string]struct{}, len(links))
+		paths := make([]string, 0, len(links))
+		for _, l := range links {
+			p := l.SourcePath
+			if _, skip := excluded[p]; skip {
+				continue
+			}
+			if !strings.HasSuffix(strings.ToLower(p), ".md") || strings.HasPrefix(p, ".braindump/") || strings.HasPrefix(p, "templates/") {
+				continue
+			}
+			if _, dup := seen[p]; dup {
+				continue
+			}
+			seen[p] = struct{}{}
+			paths = append(paths, p)
+		}
+		return paths, nil
+	}
+
+	if entries == nil {
+		var err error
+		entries, err = mindFS.ListFiles(ctx)
+		if err != nil {
+			return nil, err
+		}
+	}
+	paths := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		p := entry.RelPath
+		if _, skip := excluded[p]; skip {
+			continue
+		}
+		if !strings.HasSuffix(strings.ToLower(p), ".md") || strings.HasPrefix(p, ".braindump/") || strings.HasPrefix(p, "templates/") {
+			continue
+		}
+		paths = append(paths, p)
+	}
+	return paths, nil
+}
+
 // CompileDailyNote returns a read-only chronological compilation of all Events on dateYYYYMMDD,
 // sorted oldest at the top -> newest at the bottom.
 func (s *Service) CompileDailyNote(ctx context.Context, mindFS ports.MindFS, dateYYYYMMDD string) (DailyNote, error) {
@@ -577,17 +649,35 @@ func (s *Service) CompileDailyNote(ctx context.Context, mindFS ports.MindFS, dat
 		return DailyNote{}, ErrInvalidDate
 	}
 
-	entries, err := mindFS.ListFiles(ctx)
-	if err != nil {
-		return DailyNote{}, err
+	s.mu.Lock()
+	querier := s.indexQuerier
+	s.mu.Unlock()
+
+	var eventPaths []string
+	if querier != nil {
+		recs, err := querier.ListEventsByDate(ctx, dateYYYYMMDD)
+		if err != nil {
+			return DailyNote{}, err
+		}
+		eventPaths = make([]string, 0, len(recs))
+		for _, r := range recs {
+			eventPaths = append(eventPaths, r.Path)
+		}
+	} else {
+		entries, err := mindFS.ListFiles(ctx)
+		if err != nil {
+			return DailyNote{}, err
+		}
+		for _, entry := range entries {
+			p := entry.RelPath
+			if strings.HasPrefix(p, "events/") && strings.HasSuffix(strings.ToLower(p), ".md") {
+				eventPaths = append(eventPaths, p)
+			}
+		}
 	}
 
 	var cards []DailyNoteCard
-	for _, entry := range entries {
-		p := entry.RelPath
-		if !strings.HasPrefix(p, "events/") || !strings.HasSuffix(strings.ToLower(p), ".md") {
-			continue
-		}
+	for _, p := range eventPaths {
 		rawBytes, err := mindFS.ReadFile(ctx, p)
 		if err != nil {
 			return DailyNote{}, err

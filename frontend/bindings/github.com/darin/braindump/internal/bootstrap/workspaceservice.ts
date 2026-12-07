@@ -66,7 +66,8 @@ export function ActiveRecordingPaths(): $CancellablePromise<string[] | null> {
 }
 
 /**
- * Close stops any active recording and releases cached plugin compilation caches on shutdown.
+ * Close stops any active recording, closes plugin and index runtimes, and then runs
+ * best-effort bounded remote sync on shutdown so slow network sync never starves local teardown.
  */
 export function Close(): $CancellablePromise<void> {
     return $Call.ByID(1264157604);
@@ -364,6 +365,14 @@ export function SearchNotes(query: string): $CancellablePromise<$models.SearchHi
  */
 export function SelectSemanticModel(modelID: string): $CancellablePromise<$models.SemanticSearchStatus> {
     return $Call.ByID(2862810009, modelID);
+}
+
+/**
+ * SetDirtyBuffer records or clears an unsaved editor buffer for the active Mind so
+ * orphan asset pruning protects assets referenced by in-progress edits.
+ */
+export function SetDirtyBuffer(relPath: string, content: string, dirty: boolean): $CancellablePromise<void> {
+    return $Call.ByID(3303459146, relPath, content, dirty);
 }
 
 /**

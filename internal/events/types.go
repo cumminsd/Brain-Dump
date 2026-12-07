@@ -4,11 +4,13 @@
 package events
 
 import (
+	"context"
 	"errors"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/templates"
 )
@@ -114,13 +116,38 @@ type DailyNote struct {
 	Cards    []DailyNoteCard `json:"cards"`
 }
 
+// EventIndexQuerier queries the SQLite index for events by date and incoming links.
+type EventIndexQuerier interface {
+	ListEventsByDate(ctx context.Context, dateISO string) ([]index.EventRecord, error)
+	GetIncomingLinks(ctx context.Context, targetPath string) ([]index.LinkRecord, error)
+}
+
 // Service coordinates Event creation, FormatGuard, live transclusion, rescheduling, and Daily Notes.
 type Service struct {
-	mu     sync.Mutex
-	seq    atomic.Uint64
-	clock  ports.Clock
-	bus    ports.WindowEventBus
-	tplSvc *templates.Service
+	mu           sync.Mutex
+	seq          atomic.Uint64
+	clock        ports.Clock
+	bus          ports.WindowEventBus
+	tplSvc       *templates.Service
+	indexQuerier EventIndexQuerier
+}
+
+// SetIndexQuerier injects an optional SQLite index querier so Daily Notes, RescheduleEvent,
+// and DeleteEvent avoid full-Mind markdown scans.
+func (s *Service) SetIndexQuerier(q EventIndexQuerier) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.indexQuerier = q
+}
+
+// NewServiceWithIndex constructs an Event Service with an optional SQLite index querier.
+func NewServiceWithIndex(clock ports.Clock, bus ports.WindowEventBus, querier EventIndexQuerier) (*Service, error) {
+	svc, err := NewService(clock, bus)
+	if err != nil {
+		return nil, err
+	}
+	svc.indexQuerier = querier
+	return svc, nil
 }
 
 // NewServiceWithTemplates constructs an Event Service with injected clock, bus, and template service.

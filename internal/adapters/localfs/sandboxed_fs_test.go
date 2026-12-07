@@ -228,3 +228,218 @@ func TestNewSandboxedMindFS_CanonicalizesSymlinkedRoot(t *testing.T) {
 		t.Fatalf("file not written under physical root: %v", err)
 	}
 }
+
+func TestSandboxedMindFS_CreateDir(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		dir     string
+		scope   ports.WriteScope
+		wantErr error
+	}{
+		{name: "user nested dir", dir: "Notes/Projects/Alpha", scope: ports.WriteScopeUser},
+		{name: "user rejects events root", dir: "events", scope: ports.WriteScopeUser, wantErr: ports.ErrProtectedEventsDir},
+		{name: "user rejects events subdir", dir: "events/2026", scope: ports.WriteScopeUser, wantErr: ports.ErrProtectedEventsDir},
+		{name: "event engine allows events subdir", dir: "events/2026", scope: ports.WriteScopeEventEngine},
+		{name: "user rejects .braindump", dir: ".braindump/custom", scope: ports.WriteScopeUser, wantErr: ports.ErrProtectedSystemDir},
+		{name: "event engine rejects .braindump", dir: ".braindump/custom", scope: ports.WriteScopeEventEngine, wantErr: ports.ErrProtectedSystemDir},
+		{name: "system allows .braindump", dir: ".braindump/custom", scope: ports.WriteScopeSystem},
+		{name: "rejects parent traversal", dir: "../outside", scope: ports.WriteScopeUser, wantErr: ports.ErrPathOutsideMind},
+		{name: "rejects absolute path", dir: "/tmp/outside", scope: ports.WriteScopeUser, wantErr: ports.ErrPathOutsideMind},
+		{name: "rejects empty path", dir: "   ", scope: ports.WriteScopeUser, wantErr: ports.ErrPathOutsideMind},
+		{name: "rejects dot path", dir: ".", scope: ports.WriteScopeUser, wantErr: ports.ErrPathOutsideMind},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fs, root := newFS(t)
+			err := fs.CreateDir(ctx, tc.dir, tc.scope)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("CreateDir(%q, %v): got %v, want %v", tc.dir, tc.scope, err, tc.wantErr)
+			}
+			if tc.wantErr == nil {
+				info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(tc.dir)))
+				if statErr != nil || !info.IsDir() {
+					t.Fatalf("expected directory %q to exist on disk (err=%v)", tc.dir, statErr)
+				}
+			}
+		})
+	}
+
+	t.Run("rejects symlink escape", func(t *testing.T) {
+		t.Parallel()
+		fs, root := newFS(t)
+		outside := t.TempDir()
+		if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		err := fs.CreateDir(ctx, "escape/sub", ports.WriteScopeUser)
+		if !errors.Is(err, ports.ErrPathOutsideMind) {
+			t.Fatalf("got %v, want ErrPathOutsideMind", err)
+		}
+		if _, statErr := os.Stat(filepath.Join(outside, "sub")); !os.IsNotExist(statErr) {
+			t.Fatalf("outside directory should not have been created (err=%v)", statErr)
+		}
+	})
+}
+
+func TestSandboxedMindFS_RemoveDir(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	cases := []struct {
+		name    string
+		setup   func(t *testing.T, fs ports.MindFS)
+		dir     string
+		scope   ports.WriteScope
+		wantErr error
+	}{
+		{
+			name: "removes existing user dir and contents",
+			setup: func(t *testing.T, fs ports.MindFS) {
+				if err := fs.WriteFileAtomic(ctx, "Archive/2026/a.md", []byte("x"), ports.WriteScopeUser); err != nil {
+					t.Fatal(err)
+				}
+			},
+			dir:   "Archive/2026",
+			scope: ports.WriteScopeUser,
+		},
+		{
+			name:    "missing dir returns ErrFileNotFound",
+			dir:     "Archive/missing",
+			scope:   ports.WriteScopeUser,
+			wantErr: ports.ErrFileNotFound,
+		},
+		{
+			name: "user rejects events dir",
+			setup: func(t *testing.T, fs ports.MindFS) {
+				if err := fs.CreateDir(ctx, "events/sub", ports.WriteScopeEventEngine); err != nil {
+					t.Fatal(err)
+				}
+			},
+			dir:     "events/sub",
+			scope:   ports.WriteScopeUser,
+			wantErr: ports.ErrProtectedEventsDir,
+		},
+		{
+			name: "event engine removes events subdir",
+			setup: func(t *testing.T, fs ports.MindFS) {
+				if err := fs.CreateDir(ctx, "events/sub", ports.WriteScopeEventEngine); err != nil {
+					t.Fatal(err)
+				}
+			},
+			dir:   "events/sub",
+			scope: ports.WriteScopeEventEngine,
+		},
+		{
+			name:    "user rejects .braindump",
+			dir:     ".braindump/tmp",
+			scope:   ports.WriteScopeUser,
+			wantErr: ports.ErrProtectedSystemDir,
+		},
+		{
+			name:    "event engine rejects .braindump",
+			dir:     ".braindump/tmp",
+			scope:   ports.WriteScopeEventEngine,
+			wantErr: ports.ErrProtectedSystemDir,
+		},
+		{
+			name:    "rejects parent traversal",
+			dir:     "../outside",
+			scope:   ports.WriteScopeUser,
+			wantErr: ports.ErrPathOutsideMind,
+		},
+		{
+			name:    "rejects absolute path",
+			dir:     "/tmp/outside",
+			scope:   ports.WriteScopeUser,
+			wantErr: ports.ErrPathOutsideMind,
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			fs, root := newFS(t)
+			if tc.setup != nil {
+				tc.setup(t, fs)
+			}
+			err := fs.RemoveDir(ctx, tc.dir, tc.scope)
+			if !errors.Is(err, tc.wantErr) {
+				t.Fatalf("RemoveDir(%q, %v): got %v, want %v", tc.dir, tc.scope, err, tc.wantErr)
+			}
+			if tc.wantErr == nil {
+				if _, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(tc.dir))); !os.IsNotExist(statErr) {
+					t.Fatalf("expected directory %q to be removed (err=%v)", tc.dir, statErr)
+				}
+			}
+		})
+	}
+
+	t.Run("rejects symlink escape", func(t *testing.T) {
+		t.Parallel()
+		fs, root := newFS(t)
+		outside := t.TempDir()
+		outsideSub := filepath.Join(outside, "victim")
+		if err := os.MkdirAll(outsideSub, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(outside, filepath.Join(root, "escape")); err != nil {
+			t.Skipf("symlinks unsupported: %v", err)
+		}
+		err := fs.RemoveDir(ctx, "escape/victim", ports.WriteScopeUser)
+		if !errors.Is(err, ports.ErrPathOutsideMind) {
+			t.Fatalf("got %v, want ErrPathOutsideMind", err)
+		}
+		if _, statErr := os.Stat(outsideSub); statErr != nil {
+			t.Fatalf("outside directory was disturbed: %v", statErr)
+		}
+	})
+}
+
+func TestSandboxedMindFS_ListDirs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs, root := newFS(t)
+
+	for _, dir := range []string{"Notes", "Notes/Work", "Projects/Alpha"} {
+		if err := fs.CreateDir(ctx, dir, ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := fs.CreateDir(ctx, "events", ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.CreateDir(ctx, ".braindump/cache/bookmarks", ports.WriteScopeSystem); err != nil {
+		t.Fatal(err)
+	}
+
+	outside := t.TempDir()
+	_ = os.Symlink(outside, filepath.Join(root, "escape-dir"))
+
+	dirs, err := fs.ListDirs(ctx)
+	if err != nil {
+		t.Fatalf("ListDirs: %v", err)
+	}
+
+	got := make(map[string]bool, len(dirs))
+	for _, d := range dirs {
+		got[d] = true
+	}
+
+	wantPresent := []string{"Notes", "Notes/Work", "Projects", "Projects/Alpha", "events"}
+	for _, w := range wantPresent {
+		if !got[w] {
+			t.Errorf("expected %q in ListDirs output, got %v", w, dirs)
+		}
+	}
+	wantAbsent := []string{".braindump", ".braindump/tmp", ".braindump/cache", ".braindump/cache/bookmarks", "escape-dir"}
+	for _, a := range wantAbsent {
+		if got[a] {
+			t.Errorf("did not expect %q in ListDirs output, got %v", a, dirs)
+		}
+	}
+}

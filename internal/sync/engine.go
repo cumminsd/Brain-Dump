@@ -50,6 +50,7 @@ type Engine struct {
 	clock  ports.Clock
 	bus    ports.WindowEventBus
 	logger *slog.Logger
+	syncMu stdsync.Mutex
 }
 
 // NewEngine constructs a SyncEngine with fail-fast dependency validation.
@@ -146,6 +147,8 @@ func (e *Engine) syncInternal(
 	if store == nil {
 		return SyncResult{}, errors.New("sync: RemoteStore is required")
 	}
+	e.syncMu.Lock()
+	defer e.syncMu.Unlock()
 	started := e.clock.Now()
 
 	var cipher *crypto.Cipher
@@ -740,6 +743,7 @@ func (e *Engine) syncInternal(
 	}); saveErr != nil {
 		return e.failWithState(mindID, StateAuthError, "Sync State Error", saveErr)
 	}
+	e.pruneBaseSnapshots(ctx, localEntries, nextKnown)
 
 	result.State = StateSynced
 	result.LastSyncedAt = now
@@ -937,6 +941,31 @@ func (e *Engine) ensureBaseSnapshotFromDisk(ctx context.Context, relPath, sha st
 		return
 	}
 	e.saveBaseSnapshot(ctx, relPath, sha, raw)
+}
+
+func (e *Engine) pruneBaseSnapshots(ctx context.Context, entries []ports.FileEntry, known map[string]string) {
+	keep := make(map[string]struct{}, len(known))
+	for _, sha := range known {
+		if sha != "" {
+			keep[sha] = struct{}{}
+		}
+	}
+	prefix := syncBaseDir + "/"
+	for _, entry := range entries {
+		if !strings.HasPrefix(entry.RelPath, prefix) {
+			continue
+		}
+		sha := strings.TrimPrefix(entry.RelPath, prefix)
+		if sha == "" || strings.Contains(sha, "/") {
+			continue
+		}
+		if _, ok := keep[sha]; ok {
+			continue
+		}
+		if err := e.fs.Remove(ctx, entry.RelPath, ports.WriteScopeSystem); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
+			e.logger.Warn("failed pruning obsolete sync base snapshot", "path", entry.RelPath, "err", err)
+		}
+	}
 }
 
 func (e *Engine) emitStatus(ev StatusEvent) {

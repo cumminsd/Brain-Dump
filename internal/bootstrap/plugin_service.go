@@ -2,13 +2,78 @@ package bootstrap
 
 import (
 	"context"
+	"fmt"
+	"log/slog"
 	"path/filepath"
 	"strings"
+	stdsync "sync"
 
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/plugins"
 	"github.com/darin/braindump/internal/ports"
 )
+
+// pluginDelegate owns per-Mind WASM plugin runtimes and lifecycle.
+type pluginDelegate struct {
+	clock  ports.Clock
+	bus    ports.WindowEventBus
+	logger *slog.Logger
+
+	mu       stdsync.Mutex
+	services map[string]*plugins.Service
+}
+
+func newPluginDelegate(clock ports.Clock, bus ports.WindowEventBus, logger *slog.Logger) *pluginDelegate {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	return &pluginDelegate{
+		clock:    clock,
+		bus:      bus,
+		logger:   logger,
+		services: make(map[string]*plugins.Service),
+	}
+}
+
+func (d *pluginDelegate) serviceForMind(active *mind.Mind) (*plugins.Service, error) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+
+	if d.services == nil {
+		d.services = make(map[string]*plugins.Service)
+	}
+	if cached := d.services[active.Manifest.MindID]; cached != nil {
+		return cached, nil
+	}
+
+	svc, err := plugins.NewService(plugins.Deps{
+		MindFS:   active.FS,
+		Clock:    d.clock,
+		EventBus: d.bus,
+		Searcher: mindPluginSearcher{fs: active.FS},
+		Logger:   d.logger,
+	})
+	if err != nil {
+		return nil, err
+	}
+	d.services[active.Manifest.MindID] = svc
+	return svc, nil
+}
+
+func (d *pluginDelegate) closeAll(ctx context.Context) []error {
+	d.mu.Lock()
+	services := d.services
+	d.services = nil
+	d.mu.Unlock()
+
+	var errs []error
+	for mindID, pSvc := range services {
+		if err := pSvc.Close(ctx); err != nil {
+			errs = append(errs, fmt.Errorf("close plugin service %s: %w", mindID, err))
+		}
+	}
+	return errs
+}
 
 // mindPluginSearcher searches notes directly on a specific Mind's MindFS and
 // stops scanning once limit matches are collected.
@@ -55,37 +120,12 @@ func (m mindPluginSearcher) SearchFTS(ctx context.Context, query string, limit i
 	return hits, nil
 }
 
-func (s *WorkspaceService) pluginServiceForMind(active *mind.Mind) (*plugins.Service, error) {
-	s.pluginMu.Lock()
-	defer s.pluginMu.Unlock()
-
-	if s.pluginServices == nil {
-		s.pluginServices = make(map[string]*plugins.Service)
-	}
-	if cached := s.pluginServices[active.Manifest.MindID]; cached != nil {
-		return cached, nil
-	}
-
-	svc, err := plugins.NewService(plugins.Deps{
-		MindFS:   active.FS,
-		Clock:    s.clock,
-		EventBus: s.bus,
-		Searcher: mindPluginSearcher{fs: active.FS},
-		Logger:   s.logger,
-	})
-	if err != nil {
-		return nil, err
-	}
-	s.pluginServices[active.Manifest.MindID] = svc
-	return svc, nil
-}
-
 func (s *WorkspaceService) activePluginService(ctx context.Context) (*mind.Mind, *plugins.Service, error) {
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
 		return nil, nil, err
 	}
-	svc, err := s.pluginServiceForMind(active)
+	svc, err := s.plugins.serviceForMind(active)
 	if err != nil {
 		return active, nil, err
 	}

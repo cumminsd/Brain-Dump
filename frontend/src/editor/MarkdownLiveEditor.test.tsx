@@ -1,6 +1,7 @@
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { Text } from "@codemirror/state";
+import { EditorSelection, Text } from "@codemirror/state";
 import { createRef, Profiler, useState } from "react";
+import * as eventsFooterParser from "./eventsFooterParser";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createDefaultCodeBlockRegistry } from "../blocks/registry";
@@ -829,5 +830,53 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     } finally {
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
+  });
+
+  it("caches protected events-footer span in a StateField so cursor-only transactions do not re-scan", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    const rawNote = [
+      "# Note",
+      "Body text",
+      "",
+      "<!-- braindump:events:start -->",
+      "## Events",
+      "- [[events/2026-12-06T09-00-00.md]]",
+      "<!-- braindump:events:end -->",
+    ].join("\n");
+
+    render(<MarkdownLiveEditor ref={editorRef} value={rawNote} isEvent={false} sourceMode={false} />);
+    const view = editorRef.current!.getView()!;
+    const spy = vi.spyOn(eventsFooterParser, "findProtectedEventsFooterSpan");
+    spy.mockClear();
+
+    act(() => {
+      view.dispatch({ selection: EditorSelection.cursor(2) });
+    });
+
+    expect(spy).not.toHaveBeenCalled();
+    spy.mockRestore();
+  });
+
+  it("skips doc.toString() and docVersion re-renders on keystrokes when onChange is omitted and Find is closed", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    const onCommit = vi.fn();
+
+    render(
+      <Profiler id="uncontrolled-editor" onRender={() => onCommit()}>
+        <MarkdownLiveEditor ref={editorRef} value="hello" />
+      </Profiler>,
+    );
+    const view = editorRef.current!.getView()!;
+    const toStringSpy = vi.spyOn(Text.prototype, "toString");
+    toStringSpy.mockClear();
+    onCommit.mockClear();
+
+    act(() => {
+      view.dispatch({ changes: { from: 5, insert: "!" } });
+    });
+
+    expect(toStringSpy).not.toHaveBeenCalled();
+    expect(onCommit).not.toHaveBeenCalled();
+    toStringSpy.mockRestore();
   });
 });

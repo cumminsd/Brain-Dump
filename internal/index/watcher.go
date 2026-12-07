@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"strings"
@@ -309,12 +310,14 @@ type WatcherDeps struct {
 	Indexer     *Indexer
 	Watcher     FSWatcher
 	EventBus    ports.WindowEventBus
+	Logger      *slog.Logger
 }
 
 // WatcherService consumes FSWatcher events, updates the SQLite index incrementally, and broadcasts IndexDelta events.
 type WatcherService struct {
 	deps      WatcherDeps
-	mu        sync.Mutex // guards cancel and closed between Start and Close
+	logger    *slog.Logger
+	mu        sync.Mutex // guards cancel, closed, and logger between Start and Close
 	cancel    context.CancelFunc
 	closed    bool
 	wg        sync.WaitGroup
@@ -334,7 +337,31 @@ func NewWatcherService(deps WatcherDeps) (*WatcherService, error) {
 	if deps.EventBus == nil {
 		return nil, errors.New("EventBus dependency is required")
 	}
-	return &WatcherService{deps: deps}, nil
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	return &WatcherService{deps: deps, logger: logger}, nil
+}
+
+// SetLogger sets an optional structured logger on the WatcherService.
+func (s *WatcherService) SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.logger = logger
+}
+
+func (s *WatcherService) getLogger() *slog.Logger {
+	s.mu.Lock()
+	l := s.logger
+	s.mu.Unlock()
+	if l == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return l
 }
 
 // ErrWatcherClosed indicates Start was called after Close.
@@ -383,6 +410,7 @@ func (s *WatcherService) loop(ctx context.Context) {
 			}
 			if err != nil {
 				if !errors.Is(err, context.Canceled) {
+					s.getLogger().Error("watcher failed to index file", "mindId", s.deps.MindRootDir, "path", ev.RelPath, "err", err)
 					s.deps.EventBus.Emit(TopicWatcherError, err.Error())
 				}
 				continue
@@ -395,6 +423,7 @@ func (s *WatcherService) loop(ctx context.Context) {
 				return
 			}
 			if err != nil {
+				s.getLogger().Warn("filesystem watcher error", "mindId", s.deps.MindRootDir, "err", err)
 				s.deps.EventBus.Emit(TopicWatcherError, err.Error())
 			}
 		}

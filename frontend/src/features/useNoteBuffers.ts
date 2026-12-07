@@ -1,0 +1,192 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+
+export interface UseNoteBuffersOptions {
+  readNote?: (relPath: string) => Promise<{ content: string }>;
+  saveNote?: (relPath: string, content: string) => Promise<void>;
+  onError: (msg: string | null) => void;
+  onEventSaved?: (relPath: string) => void;
+  onAfterSave?: (relPath: string) => Promise<void> | void;
+}
+
+export function useNoteBuffers({
+  readNote,
+  saveNote,
+  onError,
+  onEventSaved,
+  onAfterSave,
+}: UseNoteBuffersOptions) {
+  const [noteBuffers, setNoteBuffers] = useState<Record<string, string>>({});
+  const [loadedNotes, setLoadedNotes] = useState<Record<string, boolean>>({});
+  const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved">("saved");
+
+  const noteBuffersRef = useRef(noteBuffers);
+  noteBuffersRef.current = noteBuffers;
+  const loadedNotesRef = useRef<Record<string, boolean>>({});
+  loadedNotesRef.current = loadedNotes;
+  const failedNotesRef = useRef<Set<string>>(new Set());
+  const loadingNotesRef = useRef<Set<string>>(new Set());
+  const movedAwayPathsRef = useRef<Set<string>>(new Set());
+  const pendingSavesRef = useRef<Record<string, string>>({});
+  const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
+  const onEventSavedRef = useRef(onEventSaved);
+  onEventSavedRef.current = onEventSaved;
+  const onAfterSaveRef = useRef(onAfterSave);
+  onAfterSaveRef.current = onAfterSave;
+
+  useEffect(() => {
+    const flushPendingSaves = () => {
+      const timers = saveTimersRef.current;
+      for (const timer of Object.values(timers)) {
+        clearTimeout(timer);
+      }
+      saveTimersRef.current = {};
+      if (!saveNote) {
+        return;
+      }
+      const pending = pendingSavesRef.current;
+      const entries = Object.entries(pending);
+      pendingSavesRef.current = {};
+      for (const [relPath, content] of entries) {
+        void saveNote(relPath, content).catch((err: unknown) => {
+          onErrorRef.current(err instanceof Error ? err.message : `Failed to save ${relPath}`);
+        });
+      }
+    };
+    window.addEventListener("beforeunload", flushPendingSaves);
+    return () => {
+      window.removeEventListener("beforeunload", flushPendingSaves);
+      flushPendingSaves();
+    };
+  }, [saveNote]);
+
+  const ensureNoteLoaded = useCallback(
+    (relPath: string) => {
+      if (
+        !readNote ||
+        loadedNotesRef.current[relPath] ||
+        failedNotesRef.current.has(relPath) ||
+        loadingNotesRef.current.has(relPath) ||
+        movedAwayPathsRef.current.has(relPath)
+      ) {
+        return;
+      }
+      loadingNotesRef.current.add(relPath);
+      readNote(relPath)
+        .then((doc) => {
+          failedNotesRef.current.delete(relPath);
+          loadedNotesRef.current[relPath] = true;
+          setLoadedNotes((prev) => ({ ...prev, [relPath]: true }));
+          setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
+        })
+        .catch((err: unknown) => {
+          failedNotesRef.current.add(relPath);
+          loadedNotesRef.current[relPath] = false;
+          setLoadedNotes((prev) => ({ ...prev, [relPath]: false }));
+          const msg = err instanceof Error ? err.message : String(err);
+          onErrorRef.current(msg ? `Failed to open ${relPath}: ${msg}` : `Failed to open ${relPath}`);
+        })
+        .finally(() => {
+          loadingNotesRef.current.delete(relPath);
+        });
+    },
+    [readNote],
+  );
+
+  const handleNoteChange = useCallback(
+    (relPath: string, next: string) => {
+      setNoteBuffers((prev) => ({ ...prev, [relPath]: next }));
+      if (!saveNote) {
+        return;
+      }
+      pendingSavesRef.current[relPath] = next;
+      setSaveState("unsaved");
+      if (saveTimersRef.current[relPath]) {
+        clearTimeout(saveTimersRef.current[relPath]);
+      }
+      saveTimersRef.current[relPath] = setTimeout(() => {
+        delete saveTimersRef.current[relPath];
+        delete pendingSavesRef.current[relPath];
+        setSaveState("saving");
+        saveNote(relPath, next)
+          .then(async () => {
+            setSaveState("saved");
+            if (relPath.startsWith("events/")) {
+              onEventSavedRef.current?.(relPath);
+              if (readNote) {
+                const openNotes = Object.keys(loadedNotesRef.current).filter(
+                  (p) => !p.startsWith("events/") && pendingSavesRef.current[p] === undefined,
+                );
+                await Promise.all(
+                  openNotes.map(async (notePath) => {
+                    try {
+                      const updatedDoc = await readNote(notePath);
+                      if (pendingSavesRef.current[notePath] === undefined) {
+                        setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
+                      }
+                    } catch (err: unknown) {
+                      console.error(`Failed to reload note ${notePath} after event save:`, err);
+                    }
+                  }),
+                );
+              }
+            }
+            await onAfterSaveRef.current?.(relPath);
+          })
+          .catch(async (err: unknown) => {
+            const msg = err instanceof Error ? err.message : `Failed to save ${relPath}`;
+            onErrorRef.current(msg);
+            if (/already exists/i.test(msg) && readNote) {
+              try {
+                const doc = await readNote(relPath);
+                if (doc?.content !== undefined) {
+                  setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
+                  setSaveState("saved");
+                  return;
+                }
+              } catch (reloadErr: unknown) {
+                console.error(`Failed to reload ${relPath} after save conflict:`, reloadErr);
+              }
+            }
+            setSaveState("unsaved");
+          });
+      }, 500);
+    },
+    [readNote, saveNote],
+  );
+
+  const resetNoteBuffers = useCallback(() => {
+    for (const timer of Object.values(saveTimersRef.current)) {
+      clearTimeout(timer);
+    }
+    saveTimersRef.current = {};
+    pendingSavesRef.current = {};
+    failedNotesRef.current.clear();
+    loadingNotesRef.current.clear();
+    movedAwayPathsRef.current.clear();
+    setNoteBuffers({});
+    setLoadedNotes({});
+    setSaveState("saved");
+  }, []);
+
+  return {
+    noteBuffers,
+    setNoteBuffers,
+    noteBuffersRef,
+    loadedNotes,
+    setLoadedNotes,
+    loadedNotesRef,
+    saveState,
+    setSaveState,
+    failedNotesRef,
+    loadingNotesRef,
+    movedAwayPathsRef,
+    pendingSavesRef,
+    saveTimersRef,
+    ensureNoteLoaded,
+    handleNoteChange,
+    resetNoteBuffers,
+  };
+}

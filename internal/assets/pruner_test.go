@@ -1,12 +1,16 @@
 package assets
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/testkit"
 )
@@ -419,5 +423,155 @@ func TestPruner_RejectsUntrustedTrashMetadataPathAndNilBus(t *testing.T) {
 	}
 	if _, err := fs.ReadFile(ctx, "events/2026-11-28T09-00-00.md"); err != nil {
 		t.Fatalf("protected event file should not have been deleted: %v", err)
+	}
+}
+
+type fakeAssetIndexQuerier struct {
+	unreferenced []index.FileRecord
+	err          error
+	calls        int
+}
+
+func (f *fakeAssetIndexQuerier) FindUnreferencedAssets(_ context.Context) ([]index.FileRecord, error) {
+	f.calls++
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.unreferenced, nil
+}
+
+type mdReadCountingFS struct {
+	ports.MindFS
+	mdReads int
+}
+
+func (c *mdReadCountingFS) ReadFile(ctx context.Context, relPath string) ([]byte, error) {
+	if len(relPath) >= 3 && relPath[len(relPath)-3:] == ".md" {
+		c.mdReads++
+	}
+	return c.MindFS.ReadFile(ctx, relPath)
+}
+
+func TestPruner_UsesSQLiteIndexQuerierWithoutScanningMarkdownFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))
+	baseFS := testkit.NewInMemoryMindFSWithClock(clock)
+
+	// Seed notes and assets.
+	if err := baseFS.WriteFileAtomic(ctx, "notes/a.md", []byte("See ![[assets/images/used.png]]"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseFS.WriteFileAtomic(ctx, "assets/images/used.png", []byte("png"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseFS.WriteFileAtomic(ctx, "assets/images/orphan.png", []byte("png"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance past 30-min grace window.
+	orphanMod := clock.Now().UTC()
+	clock.Advance(45 * time.Minute)
+
+	countingFS := &mdReadCountingFS{MindFS: baseFS}
+	querier := &fakeAssetIndexQuerier{
+		unreferenced: []index.FileRecord{
+			{
+				Path:          "assets/images/orphan.png",
+				Kind:          index.KindAsset,
+				AssetCategory: "images",
+				MtimeUnixNs:   orphanMod.UnixNano(),
+				SizeBytes:     3,
+			},
+		},
+	}
+
+	pruner, err := NewPruner(PrunerDeps{
+		FS:           countingFS,
+		Clock:        clock,
+		Buffers:      &fakeBufferProvider{},
+		Recorder:     &fakeRecordingProvider{},
+		EventBus:     testkit.NewInMemoryEventBus(),
+		IndexQuerier: querier,
+	})
+	if err != nil {
+		t.Fatalf("NewPruner: %v", err)
+	}
+
+	res, err := pruner.PruneOnce(ctx)
+	if err != nil {
+		t.Fatalf("PruneOnce: %v", err)
+	}
+	if querier.calls != 1 {
+		t.Fatalf("expected FindUnreferencedAssets called once, got %d", querier.calls)
+	}
+	if countingFS.mdReads != 0 {
+		t.Fatalf("expected 0 markdown file reads when IndexQuerier is injected, got %d", countingFS.mdReads)
+	}
+	if len(res.Trashed) != 1 || res.Trashed[0].OriginalPath != "assets/images/orphan.png" {
+		t.Fatalf("expected orphan.png trashed, got %+v", res.Trashed)
+	}
+}
+
+type syncLogBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncLogBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncLogBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestPruner_LogsErrorsWithStructuredSlog(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))
+	baseFS := testkit.NewInMemoryMindFSWithClock(clock)
+	bus := testkit.NewInMemoryEventBus()
+	tickCh := make(chan time.Time, 1)
+	var logOut syncLogBuf
+
+	pruner, err := NewPruner(PrunerDeps{
+		FS:           baseFS,
+		Clock:        clock,
+		Buffers:      &fakeBufferProvider{},
+		Recorder:     &fakeRecordingProvider{},
+		EventBus:     bus,
+		IndexQuerier: &fakeAssetIndexQuerier{err: errors.New("sqlite locked")},
+		NewTicker:    func(time.Duration) Ticker { return &fakeTicker{ch: tickCh} },
+		Logger:       slog.New(slog.NewJSONHandler(&logOut, nil)),
+	})
+	if err != nil {
+		t.Fatalf("NewPruner: %v", err)
+	}
+
+	errCh := make(chan any, 1)
+	unsub := bus.Subscribe(TopicAssetsPrunerError, func(p any) { errCh <- p })
+	defer unsub()
+
+	done := make(chan error, 1)
+	go func() { done <- pruner.StartScheduler(ctx, time.Minute) }()
+	tickCh <- clock.Now()
+
+	select {
+	case <-errCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected TopicAssetsPrunerError")
+	}
+	cancel()
+	<-done
+
+	if !strings.Contains(logOut.String(), "sqlite locked") {
+		t.Fatalf("expected structured slog error, got: %s", logOut.String())
 	}
 }

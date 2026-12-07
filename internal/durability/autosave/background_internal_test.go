@@ -1,8 +1,12 @@
 package autosave
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -137,4 +141,54 @@ func TestCoordinator_CloseWaitsForInFlightBackgroundTicks(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("Close did not return after tick finished")
 	}
+}
+
+type syncBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestCoordinator_LogsBackgroundSaveErrors(t *testing.T) {
+	ctx := context.Background()
+	boom := errors.New("disk full")
+	fs := failingWriteFS{MindFS: testkit.NewInMemoryMindFS(), err: boom}
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC))
+	bus := testkit.NewInMemoryEventBus()
+	got := make(chan ErrorEvent, 4)
+	bus.Subscribe(TopicSaveError, func(p any) {
+		if ev, ok := p.(ErrorEvent); ok {
+			got <- ev
+		}
+	})
+	c := newTestCoordinator(t, fs, clock, bus)
+	var logOut syncBuf
+	c.SetLogger(slog.New(slog.NewJSONHandler(&logOut, nil)))
+
+	if err := c.UpdateBuffer(ctx, "Notes/a.md", []byte("hello")); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(time.Second)
+
+	select {
+	case <-got:
+	case <-time.After(2 * time.Second):
+		t.Fatal("background save failure was not surfaced on EventBus")
+	}
+	logged := logOut.String()
+	if !strings.Contains(logged, "Notes/a.md") || !strings.Contains(logged, "disk full") {
+		t.Fatalf("expected structured log with path and err, got: %s", logged)
+	}
+	fs.err = nil
 }

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"net/http"
 	"path/filepath"
 	"strings"
 	"time"
@@ -78,12 +77,13 @@ func (s *WorkspaceService) SetAIProviderFactory(f AIProviderFactory) {
 	s.aiProviderFactory = f
 }
 
-// Close stops any active recording and releases cached plugin compilation caches on shutdown.
+// Close stops any active recording, closes plugin and index runtimes, and then runs
+// best-effort bounded remote sync on shutdown so slow network sync never starves local teardown.
 func (s *WorkspaceService) Close(ctx context.Context) error {
 	var errs []error
+	localStart := time.Now()
 	s.stopAssetPruner()
-	s.stopAllBackgroundEmbeddingSyncs()
-	s.syncActiveMindIfEnabled(ctx)
+	s.search.stopAllBackgroundEmbeddingSyncs()
 
 	s.mediaMu.Lock()
 	recSvc := s.activeRecorder
@@ -98,25 +98,17 @@ func (s *WorkspaceService) Close(ctx context.Context) error {
 		}
 	}
 
-	s.pluginMu.Lock()
-	for mindID, pSvc := range s.pluginServices {
-		if err := pSvc.Close(ctx); err != nil {
-			errs = append(errs, fmt.Errorf("close plugin service %s: %w", mindID, err))
-		}
-	}
-	s.pluginServices = nil
-	s.pluginMu.Unlock()
+	errs = append(errs, s.plugins.closeAll(ctx)...)
 
-	s.indexerMu.Lock()
-	for mindID, idx := range s.indexers {
-		if idx != nil && idx.Store() != nil {
-			if err := idx.Store().Close(); err != nil {
-				errs = append(errs, fmt.Errorf("close index store %s: %w", mindID, err))
-			}
-		}
+	if err := s.search.closeAll(); err != nil {
+		errs = append(errs, err)
 	}
-	s.indexers = nil
-	s.indexerMu.Unlock()
+
+	s.logger.Info("workspace local teardown completed", "durationMs", time.Since(localStart).Milliseconds())
+
+	syncStart := time.Now()
+	s.syncActiveMindWithTimeout(ctx, shutdownSyncTimeout)
+	s.logger.Info("workspace shutdown sync phase completed", "durationMs", time.Since(syncStart).Milliseconds())
 
 	return errors.Join(errs...)
 }
@@ -302,14 +294,10 @@ func (s *WorkspaceService) defaultTranscriber(_ context.Context, mindID string, 
 			ModelPath:  cfg.WhisperModel,
 		}, runner)
 	default:
-		client := s.httpClient
-		if client == nil {
-			client = &http.Client{Timeout: defaultMediaHTTPTimeout}
-		}
 		return transcriber.NewCloudSTTAdapter(transcriber.CloudSTTConfig{
 			Provider:  stt,
 			SecretKey: aiAPIKeySecretKey(mindID, stt),
-		}, s.secrets, client)
+		}, s.secrets, s.httpClient)
 	}
 }
 

@@ -7,11 +7,13 @@ import {
   DailyNoteView,
   FrontmatterModal,
   MigrationWizardModal,
+  MindManagerModal,
   PreferencesModal,
   RecorderPanel,
   SyncSettingsPanel,
   TodoBoardView,
   useAutoSync,
+  useNoteBuffers,
   applyPreferencesToDocument,
   loadPreferences,
   resolveThemeMode,
@@ -51,6 +53,7 @@ import {
   type ExplorerItem,
   type LeftPanelSearchHit,
   type PaneTabState,
+  type PersistedMindWorkspacePayload,
   type WorkspaceTab,
 } from "./workspace";
 import { formatTabTitle } from "./workspace/tabModel";
@@ -250,6 +253,13 @@ export interface WorkspaceGateway {
   setPluginEnabled?: (pluginId: string, enabled: boolean) => Promise<void>;
   grantPluginCapabilities?: (pluginId: string, capabilities: PluginCapability[]) => Promise<void>;
   invokePlugin?: (pluginId: string, fnName: string, payload: string) => Promise<PluginInvokeResult>;
+  undockPaneToNewWindow?: (params: {
+    sourceWindowId: string;
+    sourcePaneId: string;
+    tabIds: string[];
+  }) => Promise<{ windowId: string }>;
+  redockWindowToMain?: (undockedWindowId: string) => Promise<void>;
+  saveWorkspaceSession?: (payload: PersistedMindWorkspacePayload) => Promise<void>;
 }
 
 export interface AppProps {
@@ -309,19 +319,9 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [newMindName, setNewMindName] = useState("Personal");
   const [creatingMind, setCreatingMind] = useState(false);
   const [mindManagerOpen, setMindManagerOpen] = useState(false);
-  const [renamingMindId, setRenamingMindId] = useState<string | null>(null);
-  const [renameMindValue, setRenameMindValue] = useState("");
-  const [confirmDeleteMindId, setConfirmDeleteMindId] = useState<string | null>(null);
-
-  const [noteBuffers, setNoteBuffers] = useState<Record<string, string>>({});
-  const [loadedNotes, setLoadedNotes] = useState<Record<string, boolean>>({});
-  const [saveState, setSaveState] = useState<"saved" | "saving" | "unsaved">("saved");
 
   const [dailyNotesByDate, setDailyNotesByDate] = useState<Record<string, DailyEventEntry[]>>({});
   const [todos, setTodos] = useState<BackendTodo[]>([]);
-  const loadedNotesRef = useRef<Record<string, boolean>>({});
-  loadedNotesRef.current = loadedNotes;
-  const failedNotesRef = useRef<Set<string>>(new Set());
   const [migrationOpen, setMigrationOpen] = useState(false);
   const [migrationProgress, setMigrationProgress] = useState<MigrationProgress | null>(null);
   const [activeInitialPanes, setActiveInitialPanes] = useState<PaneTabState[] | undefined>(initialPanes);
@@ -433,8 +433,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           );
         }
       })
-      .catch(() => {
-        // Leave default if backend gateway does not support semantic search status
+      .catch((err: unknown) => {
+        console.error("Failed to fetch semantic search status:", err);
       });
     return () => {
       cancelled = true;
@@ -451,8 +451,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           setSemanticStatus(status);
         }
       })
-      .catch(() => {
-        // Leave null if backend gateway does not support semantic search status
+      .catch((err: unknown) => {
+        console.error("Failed to refresh semantic search status:", err);
       });
     return () => {
       cancelled = true;
@@ -498,15 +498,32 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     [handleChangePreferences, preferences],
   );
 
-  const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
-  const pendingSavesRef = useRef<Record<string, string>>({});
-  const loadingNotesRef = useRef<Set<string>>(new Set());
-  const movedAwayPathsRef = useRef<Set<string>>(new Set());
+  const afterSaveRef = useRef<(() => Promise<void> | void) | null>(null);
+  const {
+    noteBuffers,
+    setNoteBuffers,
+    noteBuffersRef,
+    loadedNotes,
+    setLoadedNotes,
+    loadedNotesRef,
+    saveState,
+    failedNotesRef,
+    movedAwayPathsRef,
+    pendingSavesRef,
+    saveTimersRef,
+    ensureNoteLoaded,
+    handleNoteChange,
+    resetNoteBuffers,
+  } = useNoteBuffers({
+    readNote: workspaceGateway?.readNote,
+    saveNote: workspaceGateway?.saveNote,
+    onError: setError,
+    onEventSaved: () => setDailyNotesByDate({}),
+    onAfterSave: () => afterSaveRef.current?.(),
+  });
   const loadingDailyRef = useRef<Set<string>>(new Set());
   const tabScrollTopRef = useRef<Record<string, number>>({});
   const eventCardCacheRef = useRef<Record<string, DailyEventEntry>>({});
-  const noteBuffersRef = useRef(noteBuffers);
-  noteBuffersRef.current = noteBuffers;
   const todosRef = useRef(todos);
   todosRef.current = todos;
   const todosBySourcePath = useMemo(() => {
@@ -556,7 +573,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       const [files, todoList, ...dailyResults] = await Promise.all([
         workspaceGateway.listFiles(),
         workspaceGateway.listTodos("all"),
-        ...openDailyDates.map((date) => workspaceGateway.getDailyNote(date).catch(() => null)),
+        ...openDailyDates.map((date) =>
+          workspaceGateway.getDailyNote(date).catch((err: unknown) => {
+            console.error(`Failed to refresh daily note ${date}:`, err);
+            return null;
+          }),
+        ),
       ]);
       setWorkspace((prev) => (prev ? { ...prev, files: files ?? [] } : prev));
       setTodos(todoList ?? []);
@@ -614,8 +636,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
                   prev[p] === doc.content ? prev : { ...prev, [p]: doc.content },
                 );
               }
-            } catch {
-              // Ignore transient read errors if remote deleted the file.
+            } catch (err: unknown) {
+              console.error(`Failed to reload note ${p} after sync:`, err);
             }
           }),
         );
@@ -644,6 +666,10 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     syncKey: workspace?.activeMind?.mindId,
     onSync: runSyncPass,
   });
+  afterSaveRef.current = () => {
+    scheduleAutoSync();
+    return refreshWorkspaceFilesAndTodos();
+  };
 
   useEffect(() => {
     if (!workspaceGateway || !workspace?.activeMind?.mindId || typeof window === "undefined") {
@@ -695,7 +721,9 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       void gateway
         .getUpdateStatus()
         .then(applyStatus)
-        .catch(() => undefined);
+        .catch((err: unknown) => {
+          console.error("Failed to fetch update status:", err);
+        });
     }
     const unsubscribe = gateway.subscribeUpdateStatus?.(applyStatus);
     return () => {
@@ -793,7 +821,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     try {
       const list = await workspaceGateway.listPlugins();
       setMindPlugins(list ?? []);
-    } catch {
+    } catch (err: unknown) {
+      console.error("Failed to list mind plugins:", err);
       setMindPlugins([]);
     }
   }, [workspaceGateway]);
@@ -825,8 +854,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           eventPath: st.eventPath,
         });
       })
-      .catch(() => {
-        // Ignore transient status hydration errors on startup.
+      .catch((err: unknown) => {
+        console.error("Failed to fetch recording status:", err);
       });
   return () => {
       active = false;
@@ -844,32 +873,6 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     }, 1000);
   return () => clearInterval(timer);
   }, [recorderStatus.recording]);
-
-  useEffect(() => {
-    const flushPendingSaves = () => {
-      const timers = saveTimersRef.current;
-      for (const timer of Object.values(timers)) {
-        clearTimeout(timer);
-      }
-      saveTimersRef.current = {};
-      if (!workspaceGateway) {
-        return;
-      }
-      const pending = pendingSavesRef.current;
-      const entries = Object.entries(pending);
-      pendingSavesRef.current = {};
-      for (const [relPath, content] of entries) {
-        void workspaceGateway.saveNote(relPath, content).catch((err: unknown) => {
-          setError(err instanceof Error ? err.message : `Failed to save ${relPath}`);
-        });
-      }
-    };
-    window.addEventListener("beforeunload", flushPendingSaves);
-  return () => {
-      window.removeEventListener("beforeunload", flushPendingSaves);
-      flushPendingSaves();
-    };
-  }, [workspaceGateway]);
 
 function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   if (typeof file.arrayBuffer === "function") {
@@ -969,39 +972,6 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     });
   }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
 
-  const ensureNoteLoaded = useCallback(
-    (relPath: string) => {
-      if (
-        !workspaceGateway ||
-        loadedNotesRef.current[relPath] ||
-        failedNotesRef.current.has(relPath) ||
-        loadingNotesRef.current.has(relPath) ||
-        movedAwayPathsRef.current.has(relPath)
-      ) {
-        return;
-      }
-      loadingNotesRef.current.add(relPath);
-      workspaceGateway
-        .readNote(relPath)
-        .then((doc) => {
-          failedNotesRef.current.delete(relPath);
-          loadedNotesRef.current[relPath] = true;
-          setLoadedNotes((prev) => ({ ...prev, [relPath]: true }));
-          setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
-        })
-        .catch((err: unknown) => {
-          failedNotesRef.current.add(relPath);
-          loadedNotesRef.current[relPath] = false;
-          setLoadedNotes((prev) => ({ ...prev, [relPath]: false }));
-          const msg = err instanceof Error ? err.message : String(err);
-          setError(msg ? `Failed to open ${relPath}: ${msg}` : `Failed to open ${relPath}`);
-        })
-        .finally(() => {
-          loadingNotesRef.current.delete(relPath);
-        });
-    },
-    [workspaceGateway],
-  );
   ensureNoteLoadedRef.current = ensureNoteLoaded;
 
   const ensureDailyLoaded = useCallback(
@@ -1099,17 +1069,9 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 
   const activateMindState = useCallback(
     async (nextState: WorkspaceState) => {
-      for (const timer of Object.values(saveTimersRef.current)) {
-        clearTimeout(timer);
-      }
-      saveTimersRef.current = {};
-      pendingSavesRef.current = {};
-      loadedNotesRef.current = {};
-      failedNotesRef.current.clear();
+      resetNoteBuffers();
       tabScrollTopRef.current = {};
       eventCardCacheRef.current = {};
-      setLoadedNotes({});
-      setNoteBuffers({});
       setDailyNotesByDate({});
       setOpenTabUris([]);
       setRequestOpenUri(null);
@@ -1118,7 +1080,6 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       setTodos([]);
       setLastTranscript(null);
       setLastRecordingResult(null);
-      setSaveState("saved");
       setError(null);
       setWorkspace(nextState);
       if (workspaceGateway) {
@@ -1126,7 +1087,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         setTodos(todoList ?? []);
       }
     },
-    [workspaceGateway],
+    [resetNoteBuffers, workspaceGateway],
   );
   ensureNoteLoadedRef.current = ensureNoteLoaded;
 
@@ -1155,8 +1116,6 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       try {
         const nextState = await workspaceGateway.renameMind(mindId, trimmed);
         setWorkspace(nextState);
-        setRenamingMindId(null);
-        setRenameMindValue("");
         setError(null);
       } catch (err: unknown) {
         setError(err instanceof Error ? err.message : "Failed to rename Mind");
@@ -1185,7 +1144,6 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
             // ignore storage failures
           }
         }
-        setConfirmDeleteMindId(null);
         setMindManagerOpen(false);
         if (deletedActive) {
           await activateMindState(nextState);
@@ -1238,68 +1196,6 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       }
     },
     [queueOpenUri, refreshWorkspaceFilesAndTodos, scheduleAutoSync, workspaceGateway],
-  );
-
-  const handleNoteChange = useCallback(
-    (relPath: string, next: string) => {
-      setNoteBuffers((prev) => ({ ...prev, [relPath]: next }));
-      if (!workspaceGateway) {
-        return;
-      }
-      pendingSavesRef.current[relPath] = next;
-      setSaveState("unsaved");
-      if (saveTimersRef.current[relPath]) {
-        clearTimeout(saveTimersRef.current[relPath]);
-      }
-      saveTimersRef.current[relPath] = setTimeout(() => {
-        delete saveTimersRef.current[relPath];
-        delete pendingSavesRef.current[relPath];
-        setSaveState("saving");
-        workspaceGateway
-          .saveNote(relPath, next)
-          .then(async () => {
-            setSaveState("saved");
-            if (relPath.startsWith("events/")) {
-              setDailyNotesByDate({});
-              const openNotes = Object.keys(loadedNotesRef.current).filter(
-                (p) => !p.startsWith("events/") && pendingSavesRef.current[p] === undefined,
-              );
-              await Promise.all(
-                openNotes.map(async (notePath) => {
-                  try {
-                    const updatedDoc = await workspaceGateway?.readNote(notePath);
-                    if (pendingSavesRef.current[notePath] === undefined) {
-                      setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
-                    }
-                  } catch {
-                    // Ignore transient read errors for closed/deleted notes.
-                  }
-                }),
-              );
-            }
-            scheduleAutoSync();
-            return refreshWorkspaceFilesAndTodos();
-          })
-          .catch(async (err: unknown) => {
-            const msg = err instanceof Error ? err.message : `Failed to save ${relPath}`;
-            setError(msg);
-            if (/already exists/i.test(msg)) {
-              try {
-                const doc = await workspaceGateway.readNote(relPath);
-                if (doc?.content !== undefined) {
-                  setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
-                  setSaveState("saved");
-                  return;
-                }
-              } catch {
-                // Keep unsaved state if reload fails
-              }
-            }
-            setSaveState("unsaved");
-          });
-      }, 500);
-    },
-    [refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
 
   const handleToggleTodo = useCallback(
@@ -1400,8 +1296,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
             if (doc?.content !== undefined && pendingSavesRef.current[p] === undefined) {
               setNoteBuffers((prev) => ({ ...prev, [p]: doc.content }));
             }
-          } catch {
-            // Ignore refresh failures for individual open tabs
+          } catch (err: unknown) {
+            console.error(`Failed to refresh open note ${p} after delete:`, err);
           }
         }),
       );
@@ -1452,8 +1348,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
             ) {
               setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
             }
-          } catch {
-            // Ignore transient reload failures for background tabs
+          } catch (err: unknown) {
+            console.error(`Failed to reload background note ${notePath} after refactor:`, err);
           }
         }),
       );
@@ -1505,8 +1401,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
             ) {
               setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
             }
-          } catch {
-            // Ignore transient reload failures for background tabs
+          } catch (err: unknown) {
+            console.error(`Failed to reload background note ${notePath} after refactor:`, err);
           }
         }),
       );
@@ -1616,14 +1512,36 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
 
   const workspaceLayoutGateway = useMemo(
     () =>
+      workspaceGateway?.undockPaneToNewWindow ||
+      workspaceGateway?.redockWindowToMain ||
+      workspaceGateway?.saveWorkspaceSession ||
       workspaceGateway?.subscribeRefactorMoved
         ? {
-            undockPaneToNewWindow: async () => ({ windowId: "main" }),
-            redockWindowToMain: async () => {},
+            undockPaneToNewWindow: async (params: {
+              sourceWindowId: string;
+              sourcePaneId: string;
+              tabs: WorkspaceTab[];
+            }) => {
+              if (!workspaceGateway.undockPaneToNewWindow) {
+                throw new Error("Undock window service is unavailable");
+              }
+              return workspaceGateway.undockPaneToNewWindow({
+                sourceWindowId: params.sourceWindowId,
+                sourcePaneId: params.sourcePaneId,
+                tabIds: params.tabs.map((t) => t.tabId),
+              });
+            },
+            redockWindowToMain: async (undockedWindowId: string) => {
+              if (!workspaceGateway.redockWindowToMain) {
+                throw new Error("Redock window service is unavailable");
+              }
+              return workspaceGateway.redockWindowToMain(undockedWindowId);
+            },
+            saveWorkspaceSession: workspaceGateway.saveWorkspaceSession,
             subscribeRefactorMoved: workspaceGateway.subscribeRefactorMoved,
           }
         : undefined,
-    [workspaceGateway?.subscribeRefactorMoved],
+    [workspaceGateway],
   );
 
   const handleImportClipboardAsset = useCallback(
@@ -2210,8 +2128,9 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               void workspaceGateway
                 .saveNote(targetUri, nextMarkdown)
                 .then(() => refreshWorkspaceFilesAndTodos())
-                .catch(() => {
-                  // Debounced save in handleNoteChange will surface persistent errors.
+                .catch((err: unknown) => {
+                  console.error(`Failed to save frontmatter for ${targetUri}:`, err);
+                  setError(err instanceof Error ? err.message : `Failed to save ${targetUri}`);
                 });
             }
           }
@@ -2342,253 +2261,25 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         renderPluginsPanel={renderPluginsSection}
         onClose={() => setPreferencesOpen(false)}
       />
-      {mindManagerOpen && (
-        <div
-          className="bd-modal-backdrop"
-          onKeyDown={(e) => {
-            if (e.key === "Escape" && !creatingMind) {
-              setMindManagerOpen(false);
-            }
-          }}
-        >
-          <div
-            role="dialog"
-            aria-modal="true"
-            aria-label="Minds"
-            className="bd-modal-dialog"
-            style={{ width: "min(480px, 92vw)", maxHeight: "82vh", overflowY: "auto" }}
-          >
-            <div className="bd-daily-card-header">
-              <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-text, #dcdfe4)" }}>
-                Minds
-              </span>
-              <button
-                type="button"
-                className="bd-btn"
-                aria-label="Close Minds"
-                disabled={creatingMind}
-                onClick={() => setMindManagerOpen(false)}
-              >
-                ×
-              </button>
-            </div>
-
-            <div className="bd-todo-group" style={{ gap: "6px" }}>
-              <span className="bd-todo-group-header">Select Mind</span>
-              {(workspace?.minds ?? []).map((m) => {
-                const isCurrent = m.mindId === workspace?.activeMind?.mindId;
-                const isRenaming = renamingMindId === m.mindId;
-                const isConfirmingDelete = confirmDeleteMindId === m.mindId;
-                return (
-                  <div
-                    key={m.mindId}
-                    className="bd-daily-card"
-                    style={{
-                      gap: "6px",
-                      borderColor: isCurrent
-                        ? "var(--bd-link-color, #61afef)"
-                        : "var(--bd-border, #2c313a)",
-                    }}
-                  >
-                    {isRenaming ? (
-                      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                        <input
-                          type="text"
-                          className="bd-input"
-                          aria-label={`Rename ${m.name} to`}
-                          value={renameMindValue}
-                          onChange={(e) => setRenameMindValue(e.target.value)}
-                          disabled={creatingMind}
-                          style={{ flex: 1 }}
-                          autoFocus
-                        />
-                        <button
-                          type="button"
-                          className="bd-btn bd-btn-primary"
-                          disabled={creatingMind || !renameMindValue.trim()}
-                          onClick={() => void handleRenameMind(m.mindId, renameMindValue)}
-                        >
-                          Save
-                        </button>
-                        <button
-                          type="button"
-                          className="bd-btn"
-                          disabled={creatingMind}
-                          onClick={() => {
-                            setRenamingMindId(null);
-                            setRenameMindValue("");
-                          }}
-                        >
-                          Cancel
-                        </button>
-                      </div>
-                    ) : (
-                      <div className="bd-daily-card-header" style={{ gap: "8px" }}>
-                        <button
-                          type="button"
-                          disabled={creatingMind}
-                          onClick={() => {
-                            setMindManagerOpen(false);
-                            if (!isCurrent) {
-                              void handleSwitchMind(m.mindId);
-                            }
-                          }}
-                          style={{
-                            flex: 1,
-                            textAlign: "left",
-                            background: "transparent",
-                            border: "none",
-                            padding: 0,
-                            cursor: "pointer",
-                            display: "flex",
-                            flexDirection: "column",
-                            gap: "2px",
-                          }}
-                        >
-                          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontWeight: 600, fontSize: "13px", color: "var(--bd-text, #dcdfe4)" }}>
-                            <span>{m.name}</span>
-                            {isCurrent && <span className="bd-pill">Active</span>}
-                          </span>
-                          <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)" }}>
-                            {m.rootDir}
-                          </span>
-                        </button>
-                        <div style={{ display: "flex", gap: "4px", flexShrink: 0 }}>
-                          {workspaceGateway?.renameMind ? (
-                            <button
-                              type="button"
-                              className="bd-btn"
-                              aria-label={`Rename ${m.name}`}
-                              disabled={creatingMind}
-                              onClick={() => {
-                                setConfirmDeleteMindId(null);
-                                setRenamingMindId(m.mindId);
-                                setRenameMindValue(m.name);
-                              }}
-                              style={{ fontSize: "11px", padding: "2px 6px" }}
-                            >
-                              Rename
-                            </button>
-                          ) : null}
-                          {workspaceGateway?.deleteMind ? (
-                            <button
-                              type="button"
-                              className="bd-btn"
-                              aria-label={`Delete ${m.name}`}
-                              disabled={creatingMind}
-                              onClick={() => {
-                                setRenamingMindId(null);
-                                setConfirmDeleteMindId(m.mindId);
-                              }}
-                              style={{ fontSize: "11px", padding: "2px 6px" }}
-                            >
-                              Delete
-                            </button>
-                          ) : null}
-                        </div>
-                      </div>
-                    )}
-                    {isConfirmingDelete && (
-                      <div
-                        style={{
-                          display: "flex",
-                          justifyContent: "space-between",
-                          alignItems: "center",
-                          gap: "8px",
-                          paddingTop: "6px",
-                          borderTop: "1px solid var(--bd-border, #2c313a)",
-                          fontSize: "12px",
-                        }}
-                      >
-                        <span style={{ color: "var(--bd-danger-text, #e06c75)" }}>
-                          Delete &ldquo;{m.name}&rdquo; and its files?
-                        </span>
-                        <div style={{ display: "flex", gap: "6px" }}>
-                          <button
-                            type="button"
-                            className="bd-btn"
-                            disabled={creatingMind}
-                            onClick={() => setConfirmDeleteMindId(null)}
-                          >
-                            Cancel
-                          </button>
-                          <button
-                            type="button"
-                            className="bd-btn bd-btn-primary"
-                            disabled={creatingMind}
-                            onClick={() => void handleDeleteMind(m.mindId)}
-                          >
-                            Confirm Delete
-                          </button>
-                        </div>
-                      </div>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-
-            <form
-              onSubmit={handleCreateMind}
-              className="bd-todo-group"
-              style={{
-                gap: "8px",
-                borderTop: "1px solid var(--bd-border, #2c313a)",
-                paddingTop: "12px",
-              }}
-            >
-              <span className="bd-todo-group-header">Create New Mind</span>
-              <label
-                htmlFor="bd-create-mind-name"
-                style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}
-              >
-                Mind Name
-              </label>
-              <div style={{ display: "flex", gap: "8px" }}>
-                <input
-                  id="bd-create-mind-name"
-                  type="text"
-                  className="bd-input"
-                  style={{ flex: 1 }}
-                  placeholder="Work"
-                  value={newMindName}
-                  onChange={(e) => setNewMindName(e.target.value)}
-                  disabled={creatingMind}
-                />
-                <button
-                  type="submit"
-                  className="bd-btn bd-btn-primary"
-                  disabled={creatingMind || !newMindName.trim()}
-                >
-                  {creatingMind ? "Creating..." : "Create Mind"}
-                </button>
-              </div>
-            </form>
-            {workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration && (
-              <div
-                style={{
-                  display: "flex",
-                  justifyContent: "flex-start",
-                  borderTop: "1px solid var(--bd-border, #2c313a)",
-                  paddingTop: "10px",
-                }}
-              >
-                <button
-                  type="button"
-                  className="bd-btn"
-                  disabled={creatingMind}
-                  onClick={() => {
-                    setMindManagerOpen(false);
-                    setMigrationOpen(true);
-                  }}
-                >
-                  Import Obsidian Vault...
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
+      <MindManagerModal
+        isOpen={mindManagerOpen}
+        minds={workspace?.minds ?? []}
+        activeMindId={workspace?.activeMind?.mindId}
+        creatingMind={creatingMind}
+        newMindName={newMindName}
+        canRename={Boolean(workspaceGateway?.renameMind)}
+        canDelete={Boolean(workspaceGateway?.deleteMind)}
+        canImportObsidian={Boolean(
+          workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration,
+        )}
+        onClose={() => setMindManagerOpen(false)}
+        onSwitchMind={handleSwitchMind}
+        onRenameMind={handleRenameMind}
+        onDeleteMind={handleDeleteMind}
+        onCreateMind={handleCreateMind}
+        onChangeNewMindName={setNewMindName}
+        onOpenImportObsidian={() => setMigrationOpen(true)}
+      />
       {workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration ? (
         <MigrationWizardModal
           isOpen={migrationOpen}

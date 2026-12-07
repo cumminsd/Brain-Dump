@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import { Call, Events } from "@wailsio/runtime";
 import { App, type HealthReport, type SystemGateway, type UpdateStatusEvent, type WorkspaceGateway } from "./App";
+import { ErrorBoundary, registerGlobalErrorHandlers } from "./ErrorBoundary";
 import { createDefaultCodeBlockRegistry } from "./blocks/registry";
 import "./blocks/blocks.css";
 import { PluginRegistry } from "./plugins";
@@ -10,6 +11,8 @@ import "./styles.css";
 const WORKSPACE_SVC = "github.com/darin/braindump/internal/bootstrap.WorkspaceService";
 
 const SYSTEM_SVC = "github.com/darin/braindump/internal/bootstrap.SystemService";
+
+const SESSION_SVC = "github.com/darin/braindump/internal/bootstrap.SessionAppService";
 
 const wailsSystemGateway: SystemGateway = {
   async getHealthStatus(): Promise<HealthReport> {
@@ -164,6 +167,12 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.GrantPluginCapabilities`, pluginID, capabilities),
   invokePlugin: (pluginID, fnName, payload) =>
     Call.ByName(`${WORKSPACE_SVC}.InvokePlugin`, pluginID, fnName, payload),
+  undockPaneToNewWindow: (req) =>
+    Call.ByName(`${SESSION_SVC}.UndockPaneToNewWindow`, req),
+  redockWindowToMain: (undockedWindowId) =>
+    Call.ByName(`${SESSION_SVC}.RedockWindowToMain`, undockedWindowId),
+  saveWorkspaceSession: (payload) =>
+    Call.ByName(`${SESSION_SVC}.SaveWorkspaceSession`, payload),
   subscribeRefactorMoved: (handler) => {
     const cancel = Events.On("refactor.moved", (ev: { data?: unknown }) => {
       if (ev?.data && typeof ev.data === "object") {
@@ -215,14 +224,17 @@ if (!rootEl) {
 
 const codeBlockRegistry = createDefaultCodeBlockRegistry();
 const pluginRegistry = new PluginRegistry(codeBlockRegistry);
+registerGlobalErrorHandlers(window);
 
 createRoot(rootEl).render(
   <StrictMode>
-    <App
-      gateway={wailsSystemGateway}
-      workspaceGateway={wailsWorkspaceGateway}
-      pluginRegistry={pluginRegistry}
-      codeBlockRegistry={codeBlockRegistry}
-    />
+    <ErrorBoundary>
+      <App
+        gateway={wailsSystemGateway}
+        workspaceGateway={wailsWorkspaceGateway}
+        pluginRegistry={pluginRegistry}
+        codeBlockRegistry={codeBlockRegistry}
+      />
+    </ErrorBoundary>
   </StrictMode>,
 );

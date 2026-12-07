@@ -1,7 +1,11 @@
 package session_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -141,5 +145,86 @@ func TestSessionManager_ConcurrentFlushNeverWritesStaleSnapshotOverNewer(t *test
 	w := store.snapshot()
 	if len(w) != 2 || w[0] != "/m/old" || w[1] != "/m/new" {
 		t.Fatalf("flush writes must complete in order [old new], got %v", w)
+	}
+}
+
+type failingGlobalStore struct{}
+
+func (failingGlobalStore) LoadGlobalSession(context.Context) (session.UISession, error) {
+	return session.UISession{}, session.ErrNoSavedSession
+}
+
+func (failingGlobalStore) SaveGlobalSession(context.Context, session.UISession) error {
+	return errors.New("global store write failed")
+}
+
+type syncSessionLogBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncSessionLogBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncSessionLogBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestSessionManagerAndCoordinator_LogErrorsWithSlog(t *testing.T) {
+	mgr, err := session.NewSessionManager(session.ManagerConfig{
+		GlobalStore:      failingGlobalStore{},
+		MindFSFactory:    func(string) (ports.MindFS, error) { return testkit.NewInMemoryMindFS(), nil },
+		Clock:            testkit.NewFixedClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)),
+		DebounceInterval: 10 * time.Millisecond,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var mgrLog syncSessionLogBuf
+	mgr.SetLogger(slog.New(slog.NewJSONHandler(&mgrLog, nil)))
+
+	flushErrCh := make(chan error, 1)
+	mgr.SetFlushErrorHandler(func(err error) { flushErrCh <- err })
+	mgr.ScheduleSave("", session.MindWorkspace{}, session.UISession{ActiveMindPath: "/m/fail"})
+
+	select {
+	case <-flushErrCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected debounced flush error callback")
+	}
+	if !strings.Contains(mgrLog.String(), "global store write failed") {
+		t.Fatalf("expected manager flush error logged, got: %s", mgrLog.String())
+	}
+
+	bus := testkit.NewInMemoryEventBus()
+	coord, err := session.NewWindowCoordinator(session.CoordinatorConfig{
+		SessionManager: mgr,
+		Driver:         &session.FakeNativeWindowDriver{},
+		EventBus:       bus,
+		Clock:          testkit.NewFixedClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var coordLog syncSessionLogBuf
+	coord.SetLogger(slog.New(slog.NewJSONHandler(&coordLog, nil)))
+
+	errEvCh := make(chan any, 1)
+	unsub := bus.Subscribe(session.TopicSessionError, func(p any) { errEvCh <- p })
+	defer unsub()
+
+	mgr.ScheduleSave("", session.MindWorkspace{}, session.UISession{ActiveMindPath: "/m/fail2"})
+	select {
+	case <-errEvCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected TopicSessionError from coordinator")
+	}
+	if !strings.Contains(coordLog.String(), "global store write failed") {
+		t.Fatalf("expected coordinator error logged, got: %s", coordLog.String())
 	}
 }

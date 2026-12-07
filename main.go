@@ -10,10 +10,12 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"os/signal"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/darin/braindump/internal/adapters/localfs"
@@ -383,7 +385,11 @@ func parseSlogLevel(level string) slog.Level {
 }
 
 func main() {
-	ctx := context.Background()
+	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stopSignals()
+
+	var updateWG sync.WaitGroup
+	runDone := make(chan struct{})
 
 	cfg, err := config.LoadDesktopConfig()
 	if err != nil {
@@ -483,6 +489,7 @@ func main() {
 		Services: []application.Service{
 			application.NewService(container.SystemService),
 			application.NewService(container.WorkspaceService),
+			application.NewService(container.SessionService),
 		},
 		Assets: application.AssetOptions{
 			Handler: application.AssetFileServerFS(assets),
@@ -491,14 +498,17 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		OnShutdown: func() {
+			stopSignals()
+			updateWG.Wait()
 			winDriver.snapshotAll()
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 			defer cancel()
 			if err := container.Close(shutdownCtx); err != nil {
 				logger.Error("graceful shutdown error", "error", err)
 			}
 		},
 	})
+	go watchShutdownSignal(ctx, runDone, logger, app.Quit)
 	bus.attach(app)
 	winDriver.attach(app)
 	dialogDriver.attach(app)
@@ -551,20 +561,56 @@ func main() {
 			mainWin.Focus()
 		}
 		if container.UpdaterService != nil {
-			go func() {
-				checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-				defer cancel()
-				if _, err := container.UpdaterService.CheckAndStage(checkCtx); err != nil {
-					logger.Warn("background update check failed", "error", err)
-				}
-			}()
+			startTrackedUpdateCheck(ctx, &updateWG, logger, func(checkCtx context.Context) error {
+				_, err := container.UpdaterService.CheckAndStage(checkCtx)
+				return err
+			})
 		}
 	})
 
 	if err := app.Run(); err != nil {
+		close(runDone)
+		stopSignals()
+		updateWG.Wait()
 		logger.Error("application run failed", "error", err)
 		os.Exit(1)
 	}
+	close(runDone)
+	stopSignals()
+	updateWG.Wait()
+}
+
+func watchShutdownSignal(ctx context.Context, done <-chan struct{}, logger *slog.Logger, quit func()) {
+	select {
+	case <-ctx.Done():
+		if logger != nil {
+			logger.Info("received shutdown signal; quitting application")
+		}
+		if quit != nil {
+			quit()
+		}
+	case <-done:
+	}
+}
+
+func startTrackedUpdateCheck(
+	ctx context.Context,
+	wg *sync.WaitGroup,
+	logger *slog.Logger,
+	checkFn func(context.Context) error,
+) {
+	if checkFn == nil {
+		return
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		if err := checkFn(checkCtx); err != nil && !errors.Is(err, context.Canceled) && logger != nil {
+			logger.Warn("background update check failed", "error", err)
+		}
+	}()
 }
 
 func loadLocalEmbeddingModel(appDataDir string, logger *slog.Logger) semantic.EmbeddingProvider {

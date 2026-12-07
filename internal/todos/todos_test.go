@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/testkit"
 	"github.com/darin/braindump/internal/todos"
@@ -465,5 +466,86 @@ func TestParseDocument_SkipsTodosWhenFrontmatterExcludesTodos(t *testing.T) {
 				t.Fatalf("len(got) = %d, want %d: %+v", len(got), tc.want, got)
 			}
 		})
+	}
+}
+
+type fakeTodoIndexQuerier struct {
+	records    []index.TodoRecord
+	err        error
+	calls      int
+	lastFilter index.TodoFilter
+}
+
+func (f *fakeTodoIndexQuerier) QueryTodos(_ context.Context, filter index.TodoFilter) ([]index.TodoRecord, error) {
+	f.calls++
+	f.lastFilter = filter
+	if f.err != nil {
+		return nil, f.err
+	}
+	return f.records, nil
+}
+
+type forbidScanMindFS struct {
+	ports.MindFS
+}
+
+func (f *forbidScanMindFS) ListFiles(_ context.Context) ([]ports.FileEntry, error) {
+	return nil, errors.New("unexpected ListFiles call when TodoIndexQuerier is injected")
+}
+
+func (f *forbidScanMindFS) ReadFile(_ context.Context, relPath string) ([]byte, error) {
+	return nil, errors.New("unexpected ReadFile call when TodoIndexQuerier is injected: " + relPath)
+}
+
+func TestService_QueryTodos_UsesSQLiteIndexQuerier(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := &forbidScanMindFS{MindFS: testkit.NewInMemoryMindFS()}
+	svc, err := todos.NewService(fs, fixedClock(), testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+
+	querier := &fakeTodoIndexQuerier{
+		records: []index.TodoRecord{
+			{
+				TodoID:          "td_1",
+				SourcePath:      "notes/alpha.md",
+				SourceKind:      index.KindNote,
+				LineNumber:      3,
+				LineFingerprint: "fp1",
+				Completed:       false,
+				Body:            "Ship release",
+				Category:        "Work",
+				DueDate:         "2026-12-01",
+				Properties:      map[string]string{"category": "Work", "due": "2026-12-01", "priority": "high"},
+			},
+			{
+				TodoID:          "td_2",
+				SourcePath:      "events/2026-11-29T10-00.md",
+				SourceKind:      index.KindEvent,
+				LineNumber:      5,
+				LineFingerprint: "fp2",
+				Completed:       true,
+				Body:            "Done task",
+				Category:        "Personal",
+				Properties:      map[string]string{"category": "Personal", "completed": "2026-11-29"},
+			},
+		},
+	}
+	svc.SetIndexQuerier(querier)
+
+	got, err := svc.QueryTodos(ctx, todos.QueryFilter{
+		Completed: todos.FilterOpen,
+		Category:  "work",
+	})
+	if err != nil {
+		t.Fatalf("QueryTodos: %v", err)
+	}
+	if querier.calls != 1 {
+		t.Fatalf("expected index QueryTodos called once, got %d", querier.calls)
+	}
+	if len(got) != 1 || got[0].TodoID != "td_1" || got[0].Priority != "high" {
+		t.Fatalf("unexpected QueryTodos result: %+v", got)
 	}
 }

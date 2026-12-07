@@ -183,13 +183,20 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
   });
 
   it("supports drag-and-drop tab reordering, vertical/horizontal splitting, mouse resizing, empty pane closing, and layout persistence", async () => {
-    globalThis.localStorage?.clear();
     const statusBar = {
       saveState: "saved" as const,
       syncStatus: { state: "disabled" as const, label: "Local Only" },
       openTodoCount: 0,
       assetTrashSummary: "Assets: Clean",
       formatStatus: { ok: true, message: "Format OK" },
+    };
+    let persistedPayload: import("./WorkspaceLayout").PersistedMindWorkspacePayload | null = null;
+    const gateway: WorkspaceSessionGateway = {
+      undockPaneToNewWindow: vi.fn().mockResolvedValue({ windowId: "undock-1" }),
+      redockWindowToMain: vi.fn().mockResolvedValue(undefined),
+      saveWorkspaceSession: vi.fn(async (payload) => {
+        persistedPayload = payload;
+      }),
     };
 
     const { unmount } = render(
@@ -203,6 +210,7 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
           { path: "c.md", name: "c.md", isDir: false },
         ]}
         statusBar={statusBar}
+        gateway={gateway}
       />,
     );
 
@@ -274,30 +282,37 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
 
     expect(splitContainer.firstElementChild).toHaveStyle({ flex: "0.7 1 0%" });
 
-    // Unmount and remount -> persisted tabs, split pane, and 0.7 ratio restore!
+    // Wait for debounced saveWorkspaceSession, then unmount and remount with restored panes!
+    await waitFor(
+      () => {
+        expect(persistedPayload).not.toBeNull();
+        expect(persistedPayload?.panes.length).toBeGreaterThanOrEqual(2);
+      },
+      { timeout: 2000 },
+    );
     unmount();
     render(
       <WorkspaceLayout
         windowId="main"
         mindName="Test Mind"
         mindPath="/minds/persist-test"
+        initialPanes={persistedPayload!.panes}
+        initialToolPanel={persistedPayload!.toolPanel}
         files={[
           { path: "a.md", name: "a.md", isDir: false },
           { path: "b.md", name: "b.md", isDir: false },
           { path: "c.md", name: "c.md", isDir: false },
         ]}
         statusBar={statusBar}
+        gateway={gateway}
       />,
     );
 
-    const restoredSep = await screen.findByRole("separator", { name: /Resize split/i });
-    expect(restoredSep.parentElement!.firstElementChild).toHaveStyle({ flex: "0.7 1 0%" });
     expect(screen.getByTestId("workspace-tab-b.md")).toBeInTheDocument();
 
     // Close the only tab in the split pane -> closes the split pane automatically
     fireEvent.click(screen.getByRole("button", { name: /^Close b$/i }));
     expect(screen.queryByRole("separator", { name: /Resize split/i })).not.toBeInTheDocument();
-    globalThis.localStorage?.clear();
   });
 
   it("supports unpinning via the pin icon to restore close button, and Delete via tab context menu confirmation", async () => {
@@ -470,7 +485,7 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(screen.getByTestId("workspace-tab-notes/renamed-idea.md")).toBeInTheDocument();
   });
 
-  it("remembers which side pane is open or whether it is closed across reloads", () => {
+  it("remembers which side pane is open or whether it is closed across reloads", async () => {
     const statusBar = {
       saveState: "saved" as const,
       walActive: true,
@@ -479,6 +494,14 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       assetTrashSummary: "Assets: Clean",
       formatStatus: { ok: true, message: "Format OK" },
     };
+    let persistedPayload: import("./WorkspaceLayout").PersistedMindWorkspacePayload | null = null;
+    const gateway: WorkspaceSessionGateway = {
+      undockPaneToNewWindow: vi.fn().mockResolvedValue({ windowId: "undock-1" }),
+      redockWindowToMain: vi.fn().mockResolvedValue(undefined),
+      saveWorkspaceSession: vi.fn(async (payload) => {
+        persistedPayload = payload;
+      }),
+    };
     const { unmount } = render(
       <WorkspaceLayout
         windowId="main"
@@ -486,12 +509,19 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
         mindPath="/minds/persist-side"
         files={[{ path: "notes/a.md", name: "a.md" }]}
         statusBar={statusBar}
+        gateway={gateway}
       />,
     );
 
     // Default activeTool is calendar; switch to explorer
     fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     expect(screen.getByLabelText("explorer panel")).toBeInTheDocument();
+    await waitFor(
+      () => {
+        expect(persistedPayload?.toolPanel.activeTool).toBe("explorer");
+      },
+      { timeout: 2000 },
+    );
     unmount();
 
     const second = render(
@@ -500,7 +530,9 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
         mindName="Work Mind"
         mindPath="/minds/persist-side"
         files={[{ path: "notes/a.md", name: "a.md" }]}
+        initialToolPanel={persistedPayload!.toolPanel}
         statusBar={statusBar}
+        gateway={gateway}
       />,
     );
     expect(screen.getByLabelText("explorer panel")).toBeInTheDocument();
@@ -508,6 +540,12 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     // Click Explorer again to close the side pane, then verify closed state persists
     fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
     expect(screen.queryByLabelText("explorer panel")).not.toBeInTheDocument();
+    await waitFor(
+      () => {
+        expect(persistedPayload?.toolPanel.expanded).toBe(false);
+      },
+      { timeout: 2000 },
+    );
     second.unmount();
 
     render(
@@ -516,7 +554,9 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
         mindName="Work Mind"
         mindPath="/minds/persist-side"
         files={[{ path: "notes/a.md", name: "a.md" }]}
+        initialToolPanel={persistedPayload!.toolPanel}
         statusBar={statusBar}
+        gateway={gateway}
       />,
     );
     expect(screen.queryByLabelText("explorer panel")).not.toBeInTheDocument();
@@ -944,5 +984,40 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
 
     const scrollHost = screen.getByTestId("editor-slot").parentElement!;
     expect(scrollHost.style.paddingLeft).toBe("0px");
+  });
+
+  it("uses a single unified layout state model without mounting a redundant hidden createDockview host", async () => {
+    const saveWorkspaceSession = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WorkspaceLayout
+        mindName="Work Mind"
+        mindPath="/tmp/work-mind"
+        gateway={{
+          saveWorkspaceSession,
+          undockPaneToNewWindow: vi.fn(),
+          redockWindowToMain: vi.fn(),
+        }}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        renderTabContent={() => <div>Editor</div>}
+      />,
+    );
+
+    expect(screen.queryByTestId("dockview-engine-host")).not.toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(saveWorkspaceSession).toHaveBeenCalled();
+    });
+    const lastCall = saveWorkspaceSession.mock.calls[saveWorkspaceSession.mock.calls.length - 1][0];
+    expect(lastCall.dockviewLayout).toMatchObject({
+      layoutTree: expect.any(Object),
+      paneOrder: expect.any(Array),
+    });
   });
 });

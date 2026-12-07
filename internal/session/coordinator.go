@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -72,6 +73,7 @@ type CoordinatorConfig struct {
 	Driver         NativeWindowDriver
 	EventBus       ports.WindowEventBus
 	Clock          ports.Clock
+	Logger         *slog.Logger
 }
 
 // WindowCoordinator orchestrates multi-window tear-out, re-docking, session restore, and refactor.moved tab sync.
@@ -80,6 +82,7 @@ type WindowCoordinator struct {
 	driver  NativeWindowDriver
 	bus     ports.WindowEventBus
 	clock   ports.Clock
+	logger  *slog.Logger
 	unsubFn func()
 
 	persistMu sync.Mutex // serializes disk persists; always acquired before mu
@@ -104,12 +107,17 @@ func NewWindowCoordinator(cfg CoordinatorConfig) (*WindowCoordinator, error) {
 		return nil, fmt.Errorf("%w: Clock is required", ErrInvalidConfig)
 	}
 
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	nowStr := cfg.Clock.Now().UTC().Format(time.RFC3339)
 	c := &WindowCoordinator{
 		mgr:    cfg.SessionManager,
 		driver: cfg.Driver,
 		bus:    cfg.EventBus,
 		clock:  cfg.Clock,
+		logger: logger,
 		global: UISession{
 			SchemaVersion: CurrentSchemaVersion,
 			UpdatedAt:     nowStr,
@@ -584,8 +592,29 @@ func (c *WindowCoordinator) restoredSnapshot() RestoredSession {
 	return RestoredSession{Global: g, Workspace: ws}
 }
 
+// SetLogger sets an optional structured logger on the WindowCoordinator.
+func (c *WindowCoordinator) SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.logger = logger
+}
+
+func (c *WindowCoordinator) getLogger() *slog.Logger {
+	c.mu.Lock()
+	l := c.logger
+	c.mu.Unlock()
+	if l == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return l
+}
+
 // emitError reports a failure that has no caller to return to on the session.error topic.
 func (c *WindowCoordinator) emitError(operation string, err error) {
+	c.getLogger().Error("window coordinator error", "operation", operation, "err", err)
 	c.bus.Emit(TopicSessionError, SessionErrorEvent{Operation: operation, Message: err.Error()})
 }
 

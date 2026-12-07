@@ -3,10 +3,16 @@
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as json$0 from "../../../../../encoding/json/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as migrate$0 from "../migrate/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as mind$0 from "../mind/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as session$0 from "../session/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as sync$0 from "../sync/models.js";
@@ -98,6 +104,17 @@ export interface NoteDocument {
 }
 
 /**
+ * SaveWorkspaceSessionRequest carries a window's Dockview layout, pane tabs, and tool panel state.
+ */
+export interface SaveWorkspaceSessionRequest {
+    "windowId": string;
+    "mindPath": string;
+    "dockviewLayout"?: json$0.RawMessage;
+    "panes": session$0.PaneState[] | null;
+    "toolPanel": session$0.LeftToolPanelState;
+}
+
+/**
  * SearchHit represents a note or event match returned by SearchNotes.
  */
 export interface SearchHit {
@@ -183,6 +200,22 @@ export interface SyncStatusDTO {
 export interface SyncTestResultDTO {
     "ok": boolean;
     "message": string;
+}
+
+/**
+ * UndockPaneRequest describes a frontend request to tear a pane's tabs out into a new OS window.
+ */
+export interface UndockPaneRequest {
+    "sourceWindowId": string;
+    "sourcePaneId": string;
+    "tabIds"?: string[] | null;
+}
+
+/**
+ * UndockPaneResult returns the newly spawned OS window ID.
+ */
+export interface UndockPaneResult {
+    "windowId": string;
 }
 
 /**

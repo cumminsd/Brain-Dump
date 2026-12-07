@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"sync"
 	"testing"
 	"time"
 
@@ -217,5 +218,82 @@ func TestBlobSyncAdapter_ManifestCAS(t *testing.T) {
 	}
 	if gotEtag2 != etag2 || gotM2.Version != 2 {
 		t.Fatalf("expected manifest v2 preserved, got v%d etag=%q", gotM2.Version, gotEtag2)
+	}
+}
+
+func TestBlobSyncAdapter_PutManifestCAS_DeletedManifestReturnsConflict(t *testing.T) {
+	ctx := context.Background()
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	adapter, err := NewBlobSyncAdapter(bucket, "mind-cas-del")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	m1 := RemoteManifest{Version: 1, Files: map[string]RemoteFileEntry{}}
+	etag1, err := adapter.PutManifestCAS(ctx, m1, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := bucket.Delete(ctx, "mind-cas-del/manifest.json"); err != nil {
+		t.Fatal(err)
+	}
+
+	m2 := RemoteManifest{Version: 2, Files: map[string]RemoteFileEntry{}}
+	if _, err := adapter.PutManifestCAS(ctx, m2, etag1); !errors.Is(err, ErrManifestConflict) {
+		t.Fatalf("expected ErrManifestConflict when remote manifest was deleted, got %v", err)
+	}
+}
+
+func TestBlobSyncAdapter_PutManifestCAS_ConcurrentAdapters(t *testing.T) {
+	ctx := context.Background()
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	adapterA, err := NewBlobSyncAdapter(bucket, "mind-cas-race")
+	if err != nil {
+		t.Fatal(err)
+	}
+	adapterB, err := NewBlobSyncAdapter(bucket, "mind-cas-race")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	etag0, err := adapterA.PutManifestCAS(ctx, RemoteManifest{Version: 1}, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	var wg sync.WaitGroup
+	results := make(chan error, 2)
+	for i, ad := range []*BlobSyncAdapter{adapterA, adapterB} {
+		wg.Add(1)
+		go func(idx int, a *BlobSyncAdapter) {
+			defer wg.Done()
+			_, putErr := a.PutManifestCAS(ctx, RemoteManifest{Version: idx + 2}, etag0)
+			results <- putErr
+		}(i, ad)
+	}
+	wg.Wait()
+	close(results)
+
+	var successes, conflicts int
+	for r := range results {
+		switch {
+		case r == nil:
+			successes++
+		case errors.Is(r, ErrManifestConflict):
+			conflicts++
+		default:
+			t.Fatalf("unexpected CAS error: %v", r)
+		}
+	}
+	if successes == 0 {
+		t.Fatalf("expected at least one adapter to succeed")
+	}
+	if successes+conflicts != 2 {
+		t.Fatalf("expected 2 outcomes, got successes=%d conflicts=%d", successes, conflicts)
 	}
 }

@@ -1,9 +1,13 @@
 package index_test
 
 import (
+	"bytes"
 	"context"
+	"errors"
+	"log/slog"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -469,5 +473,92 @@ func TestIndexer_SyncEmbeddingsAndSearchSemantic(t *testing.T) {
 	}
 	if len(hits) != 1 || hits[0].Path != "Arch.md" {
 		t.Fatalf("expected only relevant Arch.md semantic hit (unrelated docs filtered), got %+v", hits)
+	}
+}
+
+type fakeFSWatcherForLog struct {
+	events chan index.WatchEvent
+	errs   chan error
+}
+
+func (f *fakeFSWatcherForLog) WatchRoot(string) error          { return nil }
+func (f *fakeFSWatcherForLog) Events() <-chan index.WatchEvent { return f.events }
+func (f *fakeFSWatcherForLog) Errors() <-chan error            { return f.errs }
+func (f *fakeFSWatcherForLog) Close() error                    { return nil }
+
+type syncIndexLogBuf struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncIndexLogBuf) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncIndexLogBuf) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestWatcherService_LogsWatcherAndIndexErrors(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	fs := testkit.NewInMemoryMindFS()
+	store, err := index.OpenStore(ctx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	bus := testkit.NewInMemoryEventBus()
+	idx, err := index.NewIndexer(index.IndexerDeps{
+		Store:    store,
+		MindFS:   fs,
+		Clock:    testkit.NewFixedClock(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)),
+		EventBus: bus,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	w := &fakeFSWatcherForLog{
+		events: make(chan index.WatchEvent, 4),
+		errs:   make(chan error, 4),
+	}
+	var logOut syncIndexLogBuf
+	ws, err := index.NewWatcherService(index.WatcherDeps{
+		MindRootDir: "/mind/test",
+		Indexer:     idx,
+		Watcher:     w,
+		EventBus:    bus,
+		Logger:      slog.New(slog.NewJSONHandler(&logOut, nil)),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	errCh := make(chan any, 2)
+	unsub := bus.Subscribe(index.TopicWatcherError, func(p any) { errCh <- p })
+	defer unsub()
+
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	w.errs <- errors.New("watch overflow")
+	select {
+	case <-errCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected TopicWatcherError")
+	}
+
+	logged := logOut.String()
+	if !strings.Contains(logged, "watch overflow") || !strings.Contains(logged, "/mind/test") {
+		t.Fatalf("expected structured log with mindId and err, got: %s", logged)
 	}
 }

@@ -1,0 +1,45 @@
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
+import { CalendarPanel } from "./CalendarPanel";
+
+describe("CalendarPanel", () => {
+  it("renders month grid, event dots, selected-day events, and opens daily note", () => {
+    const onOpenUri = vi.fn();
+    const onContextMenu = vi.fn();
+
+    render(
+      <CalendarPanel
+        todayDate="2026-12-07"
+        timeFormat="24h"
+        files={[
+          {
+            path: "events/2026-12-07T09-30-00.md",
+            name: "2026-12-07T09-30-00.md",
+            title: "Standup",
+          },
+          {
+            path: "events/2026-12-07T14-00-00.md",
+            name: "2026-12-07T14-00-00.md",
+            title: "Design Sync",
+          },
+        ]}
+        onOpenUri={onOpenUri}
+        onOpenItemContextMenu={onContextMenu}
+      />,
+    );
+
+    expect(screen.getByTestId("calendar-dot-2026-12-07")).toBeInTheDocument();
+    expect(screen.getByText("Events · 2026-12-07")).toBeInTheDocument();
+    expect(screen.getByText("Standup")).toBeInTheDocument();
+    expect(screen.getByText("Design Sync")).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Open Daily Note (2026-12-07)" }));
+    expect(onOpenUri).toHaveBeenCalledWith("daily://2026-12-07", "2026-12-07");
+
+    fireEvent.click(screen.getByText("Standup"));
+    expect(onOpenUri).toHaveBeenCalledWith(
+      "events/2026-12-07T09-30-00.md",
+      "2026-12-07T09-30-00.md",
+    );
+  });
+});

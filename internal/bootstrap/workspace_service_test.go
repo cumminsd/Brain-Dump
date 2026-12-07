@@ -50,6 +50,11 @@ func newTestWorkspaceContainer(t *testing.T) *bootstrap.Container {
 			if existing, ok := fsMap[rootDir]; ok {
 				return existing, nil
 			}
+			if rootDir != "" {
+				if err := os.MkdirAll(filepath.Join(rootDir, ".braindump"), 0o750); err != nil {
+					return nil, err
+				}
+			}
 			fs := testkit.NewInMemoryMindFS()
 			fsMap[rootDir] = fs
 			return fs, nil
@@ -1937,5 +1942,132 @@ func TestWorkspaceService_CreateMoveDeleteFolder(t *testing.T) {
 		if err := ws.DeleteFolder(ctx, bad); err == nil {
 			t.Fatalf("expected DeleteFolder(%q) to fail", bad)
 		}
+	}
+}
+
+type orderTrackingCaptureSession struct {
+	onStop func()
+}
+
+func (s orderTrackingCaptureSession) Stop() ([]int16, []int16, error) {
+	if s.onStop != nil {
+		s.onStop()
+	}
+	return []int16{1, -1}, []int16{2, -2}, nil
+}
+
+type orderTrackingCaptureDriver struct {
+	onStop func()
+}
+
+func (d orderTrackingCaptureDriver) StartCapture(_ context.Context, _ int) (recorder.CaptureSession, error) {
+	return orderTrackingCaptureSession{onStop: d.onStop}, nil
+}
+
+func TestWorkspaceService_Close_StopsRecordingBeforeSlowSync(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	var events []string
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	ws.SetCaptureDriver(orderTrackingCaptureDriver{
+		onStop: func() {
+			events = append(events, "stop_recording")
+		},
+	})
+	ws.SetRemoteStoreFactory(func(syncCtx context.Context, _ string, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		events = append(events, "sync_start")
+		// Simulate a slow/stalled network sync that waits until context cancellation.
+		<-syncCtx.Done()
+		return nil, nil, syncCtx.Err()
+	})
+
+	if _, err := ws.CreateMind(ctx, "SlowSyncMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "bucket",
+		RegionOrBranch: "us-west-2",
+		Prefix:         "BrainDump/SlowSyncMind",
+	}, bootstrap.SyncCredentialsDTO{AccessKeyOrToken: "AKIA", SecretKey: "SEC"}); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := ws.QuickCapture(ctx, "Standup", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.StartRecording(ctx, ev.RelPath); err != nil {
+		t.Fatal(err)
+	}
+
+	shutdownCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+
+	if err := ws.Close(shutdownCtx); err != nil {
+		t.Fatalf("ws.Close() should not fail local teardown on slow sync, got: %v", err)
+	}
+	if ws.GetRecordingStatus(ctx).Active {
+		t.Fatal("expected active recording to be stopped before slow sync timed out")
+	}
+	if len(events) < 2 || events[0] != "stop_recording" || events[1] != "sync_start" {
+		t.Fatalf("expected stop_recording before sync_start, got order: %v", events)
+	}
+}
+
+func TestWorkspaceService_SelectSemanticModel_PropagatesWriteErrors(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	// Point modelsDir under a regular file so os.MkdirAll / os.WriteFile fail deterministically.
+	blockerFile := filepath.Join(t.TempDir(), "not-a-dir")
+	if err := os.WriteFile(blockerFile, []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	ws.ConfigureSemanticModels(filepath.Join(blockerFile, "models"), nil, nil)
+
+	if _, err := ws.SelectSemanticModel(ctx, ""); err == nil {
+		t.Fatal("expected SelectSemanticModel to propagate active.txt/MkdirAll write error")
+	}
+}
+
+func TestWorkspaceService_DirtyBuffers_TracksAndClearsDirtyNotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	if _, err := ws.CreateMind(ctx, "DirtyMind"); err != nil {
+		t.Fatal(err)
+	}
+
+	initial, err := ws.DirtyBuffers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initial) != 0 {
+		t.Fatalf("expected 0 initial dirty buffers, got %+v", initial)
+	}
+
+	if err := ws.SetDirtyBuffer(ctx, "notes/draft.md", "unsaved ![[assets/images/pic.png]]", true); err != nil {
+		t.Fatalf("SetDirtyBuffer(dirty=true) error: %v", err)
+	}
+	dirty, err := ws.DirtyBuffers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(dirty) != 1 || dirty[0].RelPath != "notes/draft.md" || dirty[0].Content != "unsaved ![[assets/images/pic.png]]" {
+		t.Fatalf("unexpected dirty buffers: %+v", dirty)
+	}
+
+	if err := ws.SetDirtyBuffer(ctx, "notes/draft.md", "", false); err != nil {
+		t.Fatalf("SetDirtyBuffer(dirty=false) error: %v", err)
+	}
+	cleared, err := ws.DirtyBuffers(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cleared) != 0 {
+		t.Fatalf("expected 0 dirty buffers after clear, got %+v", cleared)
 	}
 }

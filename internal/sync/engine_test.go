@@ -2,10 +2,13 @@ package sync_test
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	stdsync "sync"
 	"testing"
 	"time"
 
@@ -508,5 +511,92 @@ func TestEngine_ParallelUploadsAndDownloads(t *testing.T) {
 		if readErr != nil || string(got) != want {
 			t.Fatalf("Device B %s: got=%q err=%v", rel, string(got), readErr)
 		}
+	}
+}
+
+func TestEngine_ConcurrentSyncOnce_Serialized(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, fs, _, _, store := newTestSyncEnv(t)
+
+	for i := 0; i < 5; i++ {
+		if err := fs.WriteFileAtomic(ctx, fmt.Sprintf("notes/c-%d.md", i), []byte(fmt.Sprintf("body %d\n", i)), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	const goroutines = 6
+	var wg stdsync.WaitGroup
+	errs := make(chan error, goroutines)
+	for g := 0; g < goroutines; g++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			res, err := eng.SyncOnce(ctx, "mind-1", false, store, nil)
+			if err != nil {
+				errs <- err
+				return
+			}
+			if res.State != sync.StateSynced {
+				errs <- fmt.Errorf("expected StateSynced, got %s", res.State)
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Fatalf("concurrent SyncOnce failed: %v", err)
+	}
+}
+
+func TestEngine_PrunesObsoleteBaseSnapshots(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, fs, _, _, store := newTestSyncEnv(t)
+
+	sumHex := func(s string) string {
+		sum := sha256.Sum256([]byte(s))
+		return hex.EncodeToString(sum[:])
+	}
+
+	v1 := "# Note\nversion 1\n"
+	v2 := "# Note\nversion 2\n"
+	sha1 := sumHex(v1)
+	sha2 := sumHex(v2)
+
+	// 1. Sync v1 -> base snapshot sha1 exists.
+	if err := fs.WriteFileAtomic(ctx, "notes/prune.md", []byte(v1), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SyncOnce(ctx, "mind-1", false, store, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.ReadFile(ctx, ".braindump/sync-base/"+sha1); err != nil {
+		t.Fatalf("expected base snapshot %s to exist after v1 sync: %v", sha1, err)
+	}
+
+	// 2. Update to v2 and sync -> sha2 exists and obsolete sha1 is pruned.
+	if err := fs.WriteFileAtomic(ctx, "notes/prune.md", []byte(v2), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SyncOnce(ctx, "mind-1", false, store, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.ReadFile(ctx, ".braindump/sync-base/"+sha2); err != nil {
+		t.Fatalf("expected base snapshot %s to exist after v2 sync: %v", sha2, err)
+	}
+	if _, err := fs.ReadFile(ctx, ".braindump/sync-base/"+sha1); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected obsolete base snapshot %s to be pruned, got err=%v", sha1, err)
+	}
+
+	// 3. Delete file and sync -> sha2 is pruned.
+	if err := fs.Remove(ctx, "notes/prune.md", ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := eng.SyncOnce(ctx, "mind-1", false, store, []string{"notes/prune.md"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.ReadFile(ctx, ".braindump/sync-base/"+sha2); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected obsolete base snapshot %s to be pruned after delete, got err=%v", sha2, err)
 	}
 }

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"path"
 	"sort"
 	"strings"
@@ -64,6 +65,11 @@ type ActiveRecordingProvider interface {
 	ActiveRecordingPaths(ctx context.Context) ([]string, error)
 }
 
+// AssetIndexQuerier queries the SQLite index for unreferenced assets.
+type AssetIndexQuerier interface {
+	FindUnreferencedAssets(ctx context.Context) ([]index.FileRecord, error)
+}
+
 // Ticker abstracts time.Ticker for deterministic scheduler testing.
 type Ticker interface {
 	C() <-chan time.Time
@@ -103,12 +109,14 @@ type PrunedEvent struct {
 
 // PrunerDeps configures an AssetPruner via explicit dependency injection.
 type PrunerDeps struct {
-	FS        ports.MindFS
-	Clock     ports.Clock
-	Buffers   ActiveBufferProvider
-	Recorder  ActiveRecordingProvider
-	EventBus  ports.WindowEventBus
-	NewTicker func(time.Duration) Ticker
+	FS           ports.MindFS
+	Clock        ports.Clock
+	Buffers      ActiveBufferProvider
+	Recorder     ActiveRecordingProvider
+	EventBus     ports.WindowEventBus
+	NewTicker    func(time.Duration) Ticker
+	IndexQuerier AssetIndexQuerier
+	Logger       *slog.Logger
 }
 
 type prunerMetadata struct {
@@ -123,10 +131,39 @@ type Pruner struct {
 	buffers        ActiveBufferProvider
 	recorder       ActiveRecordingProvider
 	bus            ports.WindowEventBus
+	indexQuerier   AssetIndexQuerier
+	logger         *slog.Logger
 	newTicker      func(time.Duration) Ticker
 	graceWindow    time.Duration
 	trashRetention time.Duration
 	mu             sync.Mutex
+}
+
+// SetIndexQuerier injects an optional SQLite index querier so PruneOnce avoids full-Mind markdown scans.
+func (p *Pruner) SetIndexQuerier(q AssetIndexQuerier) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.indexQuerier = q
+}
+
+// SetLogger sets an optional structured logger on the Pruner.
+func (p *Pruner) SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.logger = logger
+}
+
+func (p *Pruner) getLogger() *slog.Logger {
+	p.mu.Lock()
+	l := p.logger
+	p.mu.Unlock()
+	if l == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return l
 }
 
 // NewPruner constructs a Pruner after validating all required dependencies.
@@ -152,12 +189,18 @@ func NewPruner(deps PrunerDeps) (*Pruner, error) {
 			return realTicker{Ticker: time.NewTicker(d)}
 		}
 	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &Pruner{
 		fs:             deps.FS,
 		clock:          deps.Clock,
 		buffers:        deps.Buffers,
 		recorder:       deps.Recorder,
 		bus:            deps.EventBus,
+		indexQuerier:   deps.IndexQuerier,
+		logger:         logger,
 		newTicker:      tickerFactory,
 		graceWindow:    DefaultGraceWindow,
 		trashRetention: DefaultTrashRetention,
@@ -173,14 +216,42 @@ func (p *Pruner) PruneOnce(ctx context.Context) (PruneResult, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	entries, err := p.fs.ListFiles(ctx)
-	if err != nil {
-		return PruneResult{}, fmt.Errorf("assets pruner: list files: %w", err)
-	}
+	var entries []ports.FileEntry
+	var candidates []ports.FileEntry
+	var referenced map[string]struct{}
+	var err error
 
-	referenced, err := p.collectReferencedAssets(ctx, entries)
-	if err != nil {
-		return PruneResult{}, err
+	if p.indexQuerier != nil {
+		unreferenced, qErr := p.indexQuerier.FindUnreferencedAssets(ctx)
+		if qErr != nil {
+			return PruneResult{}, fmt.Errorf("assets pruner: query unreferenced assets: %w", qErr)
+		}
+		candidates = make([]ports.FileEntry, 0, len(unreferenced))
+		for _, rec := range unreferenced {
+			var modTime time.Time
+			if rec.MtimeUnixNs > 0 {
+				modTime = time.Unix(0, rec.MtimeUnixNs).UTC()
+			}
+			candidates = append(candidates, ports.FileEntry{
+				RelPath:   rec.Path,
+				SizeBytes: rec.SizeBytes,
+				ModTime:   modTime,
+			})
+		}
+		referenced, err = p.collectTransientReferencedAssets(ctx)
+		if err != nil {
+			return PruneResult{}, err
+		}
+	} else {
+		entries, err = p.fs.ListFiles(ctx)
+		if err != nil {
+			return PruneResult{}, fmt.Errorf("assets pruner: list files: %w", err)
+		}
+		candidates = entries
+		referenced, err = p.collectReferencedAssets(ctx, entries)
+		if err != nil {
+			return PruneResult{}, err
+		}
 	}
 
 	meta, err := p.loadMetadata(ctx)
@@ -193,12 +264,18 @@ func (p *Pruner) PruneOnce(ctx context.Context) (PruneResult, error) {
 	metaChanged := false
 	defer func() {
 		if metaChanged {
-			_ = p.saveMetadata(ctx, meta)
+			if saveErr := p.saveMetadata(ctx, meta); saveErr != nil {
+				l := p.logger
+				if l == nil {
+					l = slog.New(slog.DiscardHandler)
+				}
+				l.Error("assets pruner failed to save metadata", "path", prunerMetaPath, "err", saveErr)
+			}
 		}
 	}()
 
 	// Stage 1: Move unreferenced assets past the 30-minute grace window to .braindump/trash/assets/.
-	for _, entry := range entries {
+	for _, entry := range candidates {
 		if err := ctx.Err(); err != nil {
 			return res, err
 		}
@@ -280,6 +357,7 @@ func (p *Pruner) StartScheduler(ctx context.Context, interval time.Duration) err
 				if ctx.Err() != nil {
 					return nil
 				}
+				p.getLogger().Error("assets pruner scheduled run failed", "err", err)
 				p.bus.Emit(TopicAssetsPrunerError, map[string]string{"error": err.Error()})
 			}
 		}
@@ -287,7 +365,10 @@ func (p *Pruner) StartScheduler(ctx context.Context, interval time.Duration) err
 }
 
 func (p *Pruner) collectReferencedAssets(ctx context.Context, entries []ports.FileEntry) (map[string]struct{}, error) {
-	referenced := make(map[string]struct{})
+	referenced, err := p.collectTransientReferencedAssets(ctx)
+	if err != nil {
+		return nil, err
+	}
 
 	for _, entry := range entries {
 		if strings.HasPrefix(entry.RelPath, ".braindump/") {
@@ -307,6 +388,12 @@ func (p *Pruner) collectReferencedAssets(ctx context.Context, entries []ports.Fi
 			return nil, err
 		}
 	}
+
+	return referenced, nil
+}
+
+func (p *Pruner) collectTransientReferencedAssets(ctx context.Context) (map[string]struct{}, error) {
+	referenced := make(map[string]struct{})
 
 	dirty, err := p.buffers.DirtyBuffers(ctx)
 	if err != nil {

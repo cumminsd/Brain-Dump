@@ -13,9 +13,11 @@ export {
 export { NoteEventsFooter } from "./NoteEventsFooter";
 export { QuickCaptureModal } from "./QuickCaptureModal";
 export { MigrationWizardModal } from "./MigrationWizardModal";
+export { MindManagerModal, type MindManagerModalProps, type MindSummaryItem } from "./MindManagerModal";
 export { ConflictResolutionModal } from "./ConflictResolutionModal";
 export { SyncSettingsModal, SyncSettingsPanel } from "./SyncSettingsModal";
 export { useAutoSync } from "./useAutoSync";
+export { useNoteBuffers, type UseNoteBuffersOptions } from "./useNoteBuffers";
 export {
   DEFAULT_PREFERENCES,
   LINK_COLOR_PRESETS,

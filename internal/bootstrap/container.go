@@ -224,6 +224,7 @@ type Container struct {
 	TemplateService   *templates.Service
 	SessionManager    *session.SessionManager
 	WindowCoordinator *session.WindowCoordinator
+	SessionService    *SessionAppService
 	UpdaterService    *updater.Service
 }
 
@@ -294,6 +295,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		GlobalStore:   deps.GlobalSessionStore,
 		MindFSFactory: deps.MindFSFactory,
 		Clock:         deps.Clock,
+		Logger:        logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("wire SessionManager: %w", err)
@@ -304,9 +306,15 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		Driver:         deps.WindowDriver,
 		EventBus:       deps.EventBus,
 		Clock:          deps.Clock,
+		Logger:         logger,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("wire WindowCoordinator: %w", err)
+	}
+
+	sessionSvc, err := NewSessionAppService(winCoord)
+	if err != nil {
+		return nil, fmt.Errorf("wire SessionAppService: %w", err)
 	}
 
 	templateSvc, err := templates.NewService(deps.Clock)
@@ -392,6 +400,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		TemplateService:   templateSvc,
 		SessionManager:    sessionMgr,
 		WindowCoordinator: winCoord,
+		SessionService:    sessionSvc,
 		UpdaterService:    updaterSvc,
 	}, nil
 }

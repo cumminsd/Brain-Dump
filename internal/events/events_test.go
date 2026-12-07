@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/testkit"
 )
@@ -682,5 +683,101 @@ func TestDeleteEvent_RemovesFileAndUpdatesNoteFootersAndLinks(t *testing.T) {
 	}
 	if strings.Contains(string(otherRaw), "[[") {
 		t.Fatalf("expected wikilink removed from notes/other.md, got:\n%s", string(otherRaw))
+	}
+}
+
+type fakeEventIndexQuerier struct {
+	eventsByDate  map[string][]index.EventRecord
+	incomingLinks map[string][]index.LinkRecord
+	listCalls     int
+	linkCalls     int
+}
+
+func (f *fakeEventIndexQuerier) ListEventsByDate(_ context.Context, dateISO string) ([]index.EventRecord, error) {
+	f.listCalls++
+	return f.eventsByDate[dateISO], nil
+}
+
+func (f *fakeEventIndexQuerier) GetIncomingLinks(_ context.Context, targetPath string) ([]index.LinkRecord, error) {
+	f.linkCalls++
+	return f.incomingLinks[targetPath], nil
+}
+
+type trackingMindFS struct {
+	ports.MindFS
+	readPaths []string
+	listCalls int
+}
+
+func (t *trackingMindFS) ReadFile(ctx context.Context, relPath string) ([]byte, error) {
+	t.readPaths = append(t.readPaths, relPath)
+	return t.MindFS.ReadFile(ctx, relPath)
+}
+
+func (t *trackingMindFS) ListFiles(ctx context.Context) ([]ports.FileEntry, error) {
+	t.listCalls++
+	return t.MindFS.ListFiles(ctx)
+}
+
+func TestService_UsesSQLiteIndexQuerierForDailyNoteAndDelete(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, _, baseFS := newTestService(t)
+
+	ev1 := "events/2026-12-01T09-00.md"
+	ev2 := "events/2026-12-02T09-00.md"
+	if err := baseFS.WriteFileAtomic(ctx, ev1, []byte("---\ntype: event\nid: evt_1\ncreated_at: 2026-12-01T09:00:00Z\n---\n# Day 1\nBody 1\n"), ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseFS.WriteFileAtomic(ctx, ev2, []byte("---\ntype: event\nid: evt_2\ncreated_at: 2026-12-02T09:00:00Z\n---\n# Day 2\nBody 2\n"), ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseFS.WriteFileAtomic(ctx, "notes/unrelated.md", []byte("# Unrelated\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := baseFS.WriteFileAtomic(ctx, "notes/linked.md", []byte("See [[events/2026-12-01T09-00|Day 1]].\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	tfs := &trackingMindFS{MindFS: baseFS}
+	querier := &fakeEventIndexQuerier{
+		eventsByDate: map[string][]index.EventRecord{
+			"2026-12-01": {{Path: ev1, EventID: "evt_1", Title: "Day 1", EventDate: "2026-12-01"}},
+		},
+		incomingLinks: map[string][]index.LinkRecord{
+			ev1: {{SourcePath: "notes/linked.md", TargetPath: ev1}},
+		},
+	}
+	svc.SetIndexQuerier(querier)
+
+	dn, err := svc.CompileDailyNote(ctx, tfs, "2026-12-01")
+	if err != nil {
+		t.Fatalf("CompileDailyNote: %v", err)
+	}
+	if querier.listCalls != 1 {
+		t.Fatalf("expected ListEventsByDate called once, got %d", querier.listCalls)
+	}
+	if tfs.listCalls != 0 {
+		t.Fatalf("expected 0 ListFiles calls in CompileDailyNote, got %d", tfs.listCalls)
+	}
+	if len(dn.Cards) != 1 || dn.Cards[0].EventPath != ev1 {
+		t.Fatalf("unexpected DailyNote cards: %+v", dn.Cards)
+	}
+
+	tfs.readPaths = nil
+	modified, err := svc.DeleteEvent(ctx, tfs, ev1)
+	if err != nil {
+		t.Fatalf("DeleteEvent: %v", err)
+	}
+	if querier.linkCalls != 1 {
+		t.Fatalf("expected GetIncomingLinks called once, got %d", querier.linkCalls)
+	}
+	if len(modified) != 1 || modified[0] != "notes/linked.md" {
+		t.Fatalf("unexpected modified files: %v", modified)
+	}
+	for _, p := range tfs.readPaths {
+		if p == "notes/unrelated.md" {
+			t.Fatalf("DeleteEvent should not have read unrelated note %s", p)
+		}
 	}
 }

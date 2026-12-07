@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"sort"
 	"strings"
 	"sync"
@@ -20,6 +21,7 @@ type ManagerConfig struct {
 	GlobalStore      GlobalSessionStore
 	MindFSFactory    ports.MindFSFactory
 	Clock            ports.Clock
+	Logger           *slog.Logger
 	DebounceInterval time.Duration
 }
 
@@ -34,6 +36,7 @@ type SessionManager struct {
 	globalStore      GlobalSessionStore
 	mindFSFactory    ports.MindFSFactory
 	clock            ports.Clock
+	logger           *slog.Logger
 	debounceInterval time.Duration
 
 	// flushMu serializes Flush end-to-end (take snapshot + write) so a slower, older flush can
@@ -61,12 +64,37 @@ func NewSessionManager(cfg ManagerConfig) (*SessionManager, error) {
 	if interval <= 0 {
 		interval = defaultDebounceInterval
 	}
+	logger := cfg.Logger
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
 	return &SessionManager{
 		globalStore:      cfg.GlobalStore,
 		mindFSFactory:    cfg.MindFSFactory,
 		clock:            cfg.Clock,
+		logger:           logger,
 		debounceInterval: interval,
 	}, nil
+}
+
+// SetLogger sets an optional structured logger on the SessionManager.
+func (m *SessionManager) SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		logger = slog.New(slog.DiscardHandler)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.logger = logger
+}
+
+func (m *SessionManager) getLogger() *slog.Logger {
+	m.mu.Lock()
+	l := m.logger
+	m.mu.Unlock()
+	if l == nil {
+		return slog.New(slog.DiscardHandler)
+	}
+	return l
 }
 
 func (m *SessionManager) SaveGlobalSession(ctx context.Context, s UISession) error {
@@ -267,6 +295,7 @@ func (m *SessionManager) ScheduleSave(mindPath string, ws MindWorkspace, global 
 	}
 	m.timer = time.AfterFunc(m.debounceInterval, func() {
 		if err := m.Flush(context.Background()); err != nil {
+			m.getLogger().Error("session manager debounced flush failed", "mindId", snap.mindPath, "err", err)
 			m.mu.Lock()
 			handler := m.onFlushError
 			m.mu.Unlock()

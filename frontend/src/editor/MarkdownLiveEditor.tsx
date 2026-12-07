@@ -176,14 +176,23 @@ const editorLightSourceTheme = buildEditorTheme(false, true);
 
 const externalValue = Annotation.define<boolean>();
 
+const protectedEventsFooterSpanField = StateField.define<ReturnType<typeof findProtectedEventsFooterSpan>>({
+  create(state) {
+    return findProtectedEventsFooterSpan(state.doc);
+  },
+  update(span, tr) {
+    return tr.docChanged ? findProtectedEventsFooterSpan(tr.state.doc) : span;
+  },
+});
+
 const hiddenEventsFooterField = StateField.define<DecorationSet>({
   create(state) {
-    const span = findProtectedEventsFooterSpan(state.doc);
+    const span = state.field(protectedEventsFooterSpanField);
     return span ? Decoration.set([Decoration.replace({ block: true }).range(span.from, span.to)]) : Decoration.none;
   },
   update(deco, tr) {
     if (!tr.docChanged) return deco;
-    const span = findProtectedEventsFooterSpan(tr.state.doc);
+    const span = tr.state.field(protectedEventsFooterSpanField);
     return span ? Decoration.set([Decoration.replace({ block: true }).range(span.from, span.to)]) : Decoration.none;
   },
   provide: (f) => EditorView.decorations.from(f),
@@ -284,6 +293,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       footerEvents,
       onBeforeSearchScroll: cancelScrollRestore,
     });
+    const findOpenRef = useRef(false);
+    findOpenRef.current = search.findOpen;
 
     useImperativeHandle(ref, () => ({ getView: () => viewRef.current }), []);
 
@@ -391,6 +402,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                     onTodoPropertyClick: (e) => latest().onTodoPropertyClick?.(e),
                   }),
             ),
+            protectedEventsFooterSpanField,
             noteEventsCompartmentRef.current.of(
               !initial.sourceMode && !initial.isEvent ? hiddenEventsFooterField : [],
             ),
@@ -399,7 +411,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               if (latest().isEvent || tr.annotation(externalValue)) {
                 return true;
               }
-              const span = findProtectedEventsFooterSpan(tr.startState.doc);
+              const span = tr.startState.field(protectedEventsFooterSpanField);
               if (!span) {
                 return true;
               }
@@ -492,13 +504,16 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 : undefined,
             }),
             EditorView.updateListener.of((update) => {
-              if (update.docChanged) {
+              if (update.docChanged && findOpenRef.current) {
                 setDocVersion((v) => v + 1);
               }
               if (update.docChanged && !update.transactions.some((t) => t.annotation(externalValue))) {
-                const text = update.state.doc.toString();
-                lastEmittedRef.current = text;
-                latest().onChange?.(text);
+                const onChange = latest().onChange;
+                if (onChange) {
+                  const text = update.state.doc.toString();
+                  lastEmittedRef.current = text;
+                  onChange(text);
+                }
               }
               if (update.docChanged || update.selectionSet) {
                 const next = readSelection(update.state);

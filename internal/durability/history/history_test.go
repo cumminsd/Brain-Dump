@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -265,17 +266,31 @@ func TestService_ReadSnapshotRejectsOversizedDeclaredSize(t *testing.T) {
 		t.Fatalf("CaptureSnapshot: %v", err)
 	}
 
-	// Tamper with the index so SizeBytes claims an absurd size.
-	raw, err := fs.ReadFile(ctx, ".braindump/history/index.json")
+	// Tamper with the per-path shard so SizeBytes claims an absurd size.
+	entries, err := fs.ListFiles(ctx)
 	if err != nil {
-		t.Fatalf("read index: %v", err)
+		t.Fatalf("ListFiles: %v", err)
+	}
+	var shardPath string
+	for _, e := range entries {
+		if strings.HasPrefix(e.RelPath, ".braindump/history/paths/") && strings.HasSuffix(e.RelPath, ".json") {
+			shardPath = e.RelPath
+			break
+		}
+	}
+	if shardPath == "" {
+		t.Fatalf("expected path shard file under .braindump/history/paths/")
+	}
+	raw, err := fs.ReadFile(ctx, shardPath)
+	if err != nil {
+		t.Fatalf("read shard: %v", err)
 	}
 	tampered := bytes.Replace(raw, []byte(`"sizeBytes":5`), []byte(`"sizeBytes":9000000000000`), 1)
 	if bytes.Equal(raw, tampered) {
-		t.Fatalf("failed to tamper index: %s", raw)
+		t.Fatalf("failed to tamper shard: %s", raw)
 	}
-	if err := fs.WriteFileAtomic(ctx, ".braindump/history/index.json", tampered, ports.WriteScopeSystem); err != nil {
-		t.Fatalf("write index: %v", err)
+	if err := fs.WriteFileAtomic(ctx, shardPath, tampered, ports.WriteScopeSystem); err != nil {
+		t.Fatalf("write shard: %v", err)
 	}
 	svc2, err := history.NewService(fs, testkit.NewFixedClock(time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)))
 	if err != nil {
@@ -285,5 +300,133 @@ func TestService_ReadSnapshotRejectsOversizedDeclaredSize(t *testing.T) {
 
 	if _, _, err := svc2.ReadSnapshot(ctx, snap.ID); !errors.Is(err, history.ErrCorruptSnapshot) {
 		t.Fatalf("expected ErrCorruptSnapshot for oversized SizeBytes, got %v", err)
+	}
+}
+
+func TestService_ShardedIndex_NoMonolithicIndexAndColdStartLookup(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC))
+
+	svc, err := history.NewService(fs, clock)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	s1, ok, err := svc.CaptureSnapshot(ctx, "Notes/One.md", []byte("one-v1"))
+	if err != nil || !ok {
+		t.Fatalf("CaptureSnapshot One: ok=%v err=%v", ok, err)
+	}
+	clock.Advance(time.Minute)
+	s2, ok, err := svc.CaptureSnapshot(ctx, "Notes/Two.md", []byte("two-v1"))
+	if err != nil || !ok {
+		t.Fatalf("CaptureSnapshot Two: ok=%v err=%v", ok, err)
+	}
+
+	if _, err := fs.ReadFile(ctx, ".braindump/history/index.json"); !errors.Is(err, ports.ErrFileNotFound) {
+		t.Fatalf("expected monolithic .braindump/history/index.json not to be created, got err=%v", err)
+	}
+
+	// Cold start new service on same FS.
+	svc2, err := history.NewService(fs, clock)
+	if err != nil {
+		t.Fatalf("NewService cold start: %v", err)
+	}
+	defer svc2.Close()
+
+	list, err := svc2.ListSnapshots(ctx, "Notes/One.md")
+	if err != nil || len(list) != 1 || list[0].ID != s1.ID {
+		t.Fatalf("cold-start ListSnapshots: list=%+v err=%v", list, err)
+	}
+
+	gotBytes, gotSnap, err := svc2.ReadSnapshot(ctx, s2.ID)
+	if err != nil || string(gotBytes) != "two-v1" || gotSnap.ID != s2.ID {
+		t.Fatalf("cold-start ReadSnapshot: bytes=%q snap=%+v err=%v", string(gotBytes), gotSnap, err)
+	}
+
+	// Deduplication on cold-start service must still work.
+	_, dupCaptured, err := svc2.CaptureSnapshot(ctx, "Notes/One.md", []byte("one-v1"))
+	if err != nil || dupCaptured {
+		t.Fatalf("cold-start dedup failed: captured=%v err=%v", dupCaptured, err)
+	}
+}
+
+func TestService_ShardedIndex_ScalesTo20kSnapshots(t *testing.T) {
+	if testing.Short() {
+		t.Skip("skipping 20k snapshot scale test in -short mode")
+	}
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC))
+
+	svc, err := history.NewService(fs, clock)
+	if err != nil {
+		t.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	const numPaths = 1000
+	const snapsPerPath = 20 // 20,000 total snapshots
+	var targetSnap history.Snapshot
+	for p := range numPaths {
+		path := fmt.Sprintf("Notes/Doc_%04d.md", p)
+		for v := range snapsPerPath {
+			clock.Advance(time.Second)
+			snap, ok, err := svc.CaptureSnapshot(ctx, path, []byte(fmt.Sprintf("doc-%d-v%d", p, v)))
+			if err != nil || !ok {
+				t.Fatalf("CaptureSnapshot(%s, %d): ok=%v err=%v", path, v, ok, err)
+			}
+			if p == 500 && v == 10 {
+				targetSnap = snap
+			}
+		}
+	}
+
+	// Cold-start lookup at 20,000 snapshots must be fast and accurate.
+	svc2, err := history.NewService(fs, clock)
+	if err != nil {
+		t.Fatalf("NewService cold start: %v", err)
+	}
+	defer svc2.Close()
+
+	list, err := svc2.ListSnapshots(ctx, "Notes/Doc_0500.md")
+	if err != nil || len(list) != snapsPerPath {
+		t.Fatalf("ListSnapshots got %d, want %d, err=%v", len(list), snapsPerPath, err)
+	}
+
+	raw, got, err := svc2.ReadSnapshot(ctx, targetSnap.ID)
+	if err != nil || string(raw) != "doc-500-v10" || got.ID != targetSnap.ID {
+		t.Fatalf("ReadSnapshot: raw=%q got=%+v err=%v", string(raw), got, err)
+	}
+}
+
+func BenchmarkCaptureSnapshot_Sharded(b *testing.B) {
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 28, 10, 0, 0, 0, time.UTC))
+	svc, err := history.NewService(fs, clock)
+	if err != nil {
+		b.Fatalf("NewService: %v", err)
+	}
+	defer svc.Close()
+
+	// Pre-populate 5,000 snapshots across 500 files.
+	for i := range 5000 {
+		clock.Advance(time.Second)
+		path := fmt.Sprintf("Notes/File_%04d.md", i%500)
+		if _, _, err := svc.CaptureSnapshot(ctx, path, []byte(fmt.Sprintf("seed-%d", i))); err != nil {
+			b.Fatalf("seed: %v", err)
+		}
+	}
+
+	b.ResetTimer()
+	for i := range b.N {
+		clock.Advance(time.Second)
+		path := fmt.Sprintf("Notes/File_%04d.md", i%500)
+		if _, _, err := svc.CaptureSnapshot(ctx, path, []byte(fmt.Sprintf("bench-%d", i))); err != nil {
+			b.Fatalf("CaptureSnapshot: %v", err)
+		}
 	}
 }

@@ -11,6 +11,12 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/Azure/azure-sdk-for-go/sdk/azcore"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob"
+	azblobblob "github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/blob"
+	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/transfermanager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"gocloud.dev/blob"
 	"gocloud.dev/gcerrors"
 )
@@ -63,10 +69,14 @@ func (a *BlobSyncAdapter) PutObject(ctx context.Context, key string, data []byte
 	if err != nil {
 		return err
 	}
-	if exists, exErr := a.bucket.Exists(ctx, objKey); exErr == nil && exists {
-		return nil
+	err = a.bucket.WriteAll(ctx, objKey, data, &blob.WriterOptions{IfNotExist: true})
+	if err != nil {
+		if gcerrors.Code(err) == gcerrors.FailedPrecondition || gcerrors.Code(err) == gcerrors.AlreadyExists {
+			return nil
+		}
+		return err
 	}
-	return a.bucket.WriteAll(ctx, objKey, data, nil)
+	return nil
 }
 
 // GetObject downloads a content blob from the remote bucket.
@@ -161,40 +171,48 @@ func (a *BlobSyncAdapter) PutManifestCAS(ctx context.Context, manifest RemoteMan
 	data = append(data, '\n')
 
 	mKey := a.manifestKey()
+	var writeOpts *blob.WriterOptions
 	if expectedETag == "" {
-		err = a.bucket.WriteAll(ctx, mKey, data, &blob.WriterOptions{IfNotExist: true})
-		if err != nil {
-			if gcerrors.Code(err) == gcerrors.FailedPrecondition || gcerrors.Code(err) == gcerrors.AlreadyExists {
-				return "", ErrManifestConflict
-			}
-			return "", err
-		}
+		writeOpts = &blob.WriterOptions{IfNotExist: true}
 	} else {
-		attrs, attrErr := a.bucket.Attributes(ctx, mKey)
-		if attrErr != nil {
-			if gcerrors.Code(attrErr) == gcerrors.NotFound {
+		if !a.supportsNativeIfMatch() {
+			currentETag, etagErr := a.currentManifestETag(ctx, mKey)
+			if etagErr != nil {
+				return "", etagErr
+			}
+			if currentETag != expectedETag {
 				return "", ErrManifestConflict
 			}
-			return "", attrErr
 		}
-		currentETag := attrs.ETag
-		if currentETag == "" {
-			curData, readErr := a.bucket.ReadAll(ctx, mKey)
-			if readErr != nil {
-				return "", readErr
-			}
-			sum := sha256.Sum256(curData)
-			currentETag = hex.EncodeToString(sum[:])
+		writeOpts = &blob.WriterOptions{
+			BeforeWrite: func(asFunc func(any) bool) error {
+				var tmInput *transfermanager.UploadObjectInput
+				if asFunc(&tmInput) && tmInput != nil {
+					tmInput.IfMatch = &expectedETag
+					return nil
+				}
+				var azOpts *azblob.UploadStreamOptions
+				if asFunc(&azOpts) && azOpts != nil {
+					etag := azcore.ETag(expectedETag)
+					azOpts.AccessConditions = &azblob.AccessConditions{
+						ModifiedAccessConditions: &azblobblob.ModifiedAccessConditions{
+							IfMatch: &etag,
+						},
+					}
+					return nil
+				}
+				return nil
+			},
 		}
-		if currentETag != expectedETag {
+	}
+
+	if err := a.bucket.WriteAll(ctx, mKey, data, writeOpts); err != nil {
+		if errors.Is(err, ErrManifestConflict) ||
+			gcerrors.Code(err) == gcerrors.FailedPrecondition ||
+			gcerrors.Code(err) == gcerrors.AlreadyExists {
 			return "", ErrManifestConflict
 		}
-		if err := a.bucket.WriteAll(ctx, mKey, data, nil); err != nil {
-			if gcerrors.Code(err) == gcerrors.FailedPrecondition {
-				return "", ErrManifestConflict
-			}
-			return "", err
-		}
+		return "", err
 	}
 
 	attrs, err := a.bucket.Attributes(ctx, mKey)
@@ -202,5 +220,36 @@ func (a *BlobSyncAdapter) PutManifestCAS(ctx context.Context, manifest RemoteMan
 		return attrs.ETag, nil
 	}
 	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
+}
+
+func (a *BlobSyncAdapter) supportsNativeIfMatch() bool {
+	var s3Client *s3.Client
+	if a.bucket.As(&s3Client) {
+		return true
+	}
+	var azContainer *container.Client
+	return a.bucket.As(&azContainer)
+}
+
+func (a *BlobSyncAdapter) currentManifestETag(ctx context.Context, mKey string) (string, error) {
+	attrs, attrErr := a.bucket.Attributes(ctx, mKey)
+	if attrErr != nil {
+		if gcerrors.Code(attrErr) == gcerrors.NotFound {
+			return "", ErrManifestConflict
+		}
+		return "", attrErr
+	}
+	if attrs.ETag != "" {
+		return attrs.ETag, nil
+	}
+	curData, readErr := a.bucket.ReadAll(ctx, mKey)
+	if readErr != nil {
+		if gcerrors.Code(readErr) == gcerrors.NotFound {
+			return "", ErrManifestConflict
+		}
+		return "", readErr
+	}
+	sum := sha256.Sum256(curData)
 	return hex.EncodeToString(sum[:]), nil
 }

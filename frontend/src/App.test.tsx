@@ -2183,4 +2183,105 @@ describe("Brain Dump Workspace Shell", () => {
     });
     expect(await screen.findByText(/Loaded note body\./i)).toBeInTheDocument();
   });
+
+  it("logs contextual errors instead of swallowing rejections from startup status queries", async () => {
+    const consoleSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.2.0-dev",
+        ready: true,
+        checkedAt: "2026-12-04T16:40:00Z",
+      }),
+      getUpdateStatus: vi.fn().mockRejectedValue(new Error("update check failed")),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-04", date: "2026-12-04", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      getSemanticSearchStatus: vi.fn().mockRejectedValue(new Error("semantic unavailable")),
+      getRecordingStatus: vi.fn().mockRejectedValue(new Error("recorder unavailable")),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    await waitFor(() => {
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining("semantic search status"),
+        expect.any(Error),
+      );
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining("recording status"),
+        expect.any(Error),
+      );
+      expect(consoleSpy).toHaveBeenCalledWith(
+        expect.stringContaining("update status"),
+        expect.any(Error),
+      );
+    });
+    consoleSpy.mockRestore();
+  });
+
+  it("wires saveWorkspaceSession through WorkspaceGateway instead of no-op stubs", async () => {
+    const saveWorkspaceSession = vi.fn().mockResolvedValue(undefined);
+    const undockPaneToNewWindow = vi.fn().mockResolvedValue({ windowId: "undock-1" });
+    const redockWindowToMain = vi.fn().mockResolvedValue(undefined);
+
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0-test",
+        ready: true,
+        checkedAt: "2026-12-07T00:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-04", date: "2026-12-04", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      saveWorkspaceSession,
+      undockPaneToNewWindow,
+      redockWindowToMain,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    await waitFor(
+      () => {
+        expect(saveWorkspaceSession).toHaveBeenCalledWith(
+          expect.objectContaining({
+            windowId: "main",
+            mindPath: "/tmp/Personal",
+          }),
+        );
+      },
+      { timeout: 2000 },
+    );
+  });
 });

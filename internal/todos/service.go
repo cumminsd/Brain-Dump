@@ -8,16 +8,41 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/ports"
 )
 
+// TodoIndexQuerier queries the SQLite index for todos.
+type TodoIndexQuerier interface {
+	QueryTodos(ctx context.Context, filter index.TodoFilter) ([]index.TodoRecord, error)
+}
+
 // Service provides atomic bi-directional todo mutations and Mind-wide queries.
 type Service struct {
-	mindFS    ports.MindFS
-	clock     ports.Clock
-	bus       ports.WindowEventBus
-	fileMu    sync.Mutex
-	fileLocks map[string]*sync.Mutex
+	mindFS       ports.MindFS
+	clock        ports.Clock
+	bus          ports.WindowEventBus
+	indexMu      sync.RWMutex
+	indexQuerier TodoIndexQuerier
+	fileMu       sync.Mutex
+	fileLocks    map[string]*sync.Mutex
+}
+
+// SetIndexQuerier injects an optional SQLite index querier so QueryTodos avoids full-Mind markdown scans.
+func (s *Service) SetIndexQuerier(q TodoIndexQuerier) {
+	s.indexMu.Lock()
+	defer s.indexMu.Unlock()
+	s.indexQuerier = q
+}
+
+// NewServiceWithIndex constructs a Todo Service with an optional SQLite index querier.
+func NewServiceWithIndex(mindFS ports.MindFS, clock ports.Clock, bus ports.WindowEventBus, querier TodoIndexQuerier) (*Service, error) {
+	svc, err := NewService(mindFS, clock, bus)
+	if err != nil {
+		return nil, err
+	}
+	svc.indexQuerier = querier
+	return svc, nil
 }
 
 // NewService constructs a Todo Service with required dependencies.
@@ -211,9 +236,77 @@ func (s *Service) mutateLine(
 	return updatedTodo, nil
 }
 
-// QueryTodos scans all eligible Markdown files in the Mind and returns matching todos.
+// QueryTodos queries the SQLite index when an index querier is injected, or falls back to
+// scanning all eligible Markdown files in the Mind.
 func (s *Service) QueryTodos(ctx context.Context, filter QueryFilter) ([]Todo, error) {
+	s.indexMu.RLock()
+	querier := s.indexQuerier
+	s.indexMu.RUnlock()
+
+	if querier != nil {
+		return s.queryTodosFromIndex(ctx, querier, filter)
+	}
 	return QueryTodos(ctx, s.mindFS, filter)
+}
+
+func (s *Service) queryTodosFromIndex(ctx context.Context, querier TodoIndexQuerier, filter QueryFilter) ([]Todo, error) {
+	var idxFilter index.TodoFilter
+	switch filter.Completed {
+	case FilterOpen:
+		b := false
+		idxFilter.Completed = &b
+	case FilterDone:
+		b := true
+		idxFilter.Completed = &b
+	}
+	if kind := strings.TrimSpace(filter.SourceKind); kind != "" {
+		idxFilter.SourceKind = index.FileKind(kind)
+	}
+	if dueBefore := strings.TrimSpace(filter.DueBefore); dueBefore != "" {
+		idxFilter.DueOnOrBefore = dueBefore
+	}
+
+	records, err := querier.QueryTodos(ctx, idxFilter)
+	if err != nil {
+		return nil, err
+	}
+
+	searchLower := strings.ToLower(strings.TrimSpace(filter.SearchText))
+	catFilter := strings.TrimSpace(filter.Category)
+	dueBefore := strings.TrimSpace(filter.DueBefore)
+
+	var results []Todo
+	for _, rec := range records {
+		if !isQueryEligibleMarkdown(rec.SourcePath) {
+			continue
+		}
+		td := Todo{
+			TodoID:          rec.TodoID,
+			SourcePath:      rec.SourcePath,
+			SourceKind:      string(rec.SourceKind),
+			LineNumber:      rec.LineNumber,
+			LineFingerprint: rec.LineFingerprint,
+			Completed:       rec.Completed,
+			Body:            rec.Body,
+			Category:        rec.Category,
+			DueDate:         rec.DueDate,
+			Priority:        rec.Properties["priority"],
+			CompletedDate:   rec.Properties["completed"],
+			Properties:      rec.Properties,
+		}
+		if !matchesFilter(td, filter.Completed, catFilter, dueBefore, searchLower) {
+			continue
+		}
+		results = append(results, td)
+	}
+
+	sort.Slice(results, func(i, j int) bool {
+		if results[i].SourcePath != results[j].SourcePath {
+			return results[i].SourcePath < results[j].SourcePath
+		}
+		return results[i].LineNumber < results[j].LineNumber
+	})
+	return results, nil
 }
 
 // QueryTodos scans all eligible Markdown files in mindFS and returns todos matching filter.
