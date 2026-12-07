@@ -51,6 +51,9 @@ export interface HealthReport {
     "ready": boolean;
     "checkedAt": string;
     "detail"?: string;
+    "activeMindId"?: string;
+    "sqliteOk"?: boolean | null;
+    "syncState"?: string;
 }
 
 /**

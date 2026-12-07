@@ -637,7 +637,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
                 );
               }
             } catch (err: unknown) {
-              console.error(`Failed to reload note ${p} after sync:`, err);
+              console.warn(`[App] Failed to reload note ${p} after sync:`, err);
             }
           }),
         );

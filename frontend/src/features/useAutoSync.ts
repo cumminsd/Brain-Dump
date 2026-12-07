@@ -6,6 +6,7 @@ export interface UseAutoSyncOptions {
   debounceMs?: number;
   intervalMs?: number;
   onSync: () => Promise<void>;
+  onError?: (error: unknown) => void;
 }
 
 const DEFAULT_AUTO_SYNC_DEBOUNCE_MS = 5000;
@@ -21,9 +22,13 @@ export function useAutoSync({
   debounceMs = DEFAULT_AUTO_SYNC_DEBOUNCE_MS,
   intervalMs = DEFAULT_AUTO_SYNC_INTERVAL_MS,
   onSync,
+  onError,
 }: UseAutoSyncOptions): { scheduleAutoSync: () => void } {
   const onSyncRef = useRef(onSync);
   onSyncRef.current = onSync;
+
+  const onErrorRef = useRef(onError);
+  onErrorRef.current = onError;
 
   const enabledRef = useRef(enabled);
   enabledRef.current = enabled;
@@ -38,8 +43,9 @@ export function useAutoSync({
     inFlightRef.current = true;
     try {
       await onSyncRef.current();
-    } catch {
-      // Sync errors are surfaced via sync:status / caller error handlers.
+    } catch (err) {
+      console.warn("[useAutoSync] Background sync failed:", err);
+      onErrorRef.current?.(err);
     } finally {
       inFlightRef.current = false;
     }

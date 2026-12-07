@@ -8,9 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	stdsync "sync"
 	"time"
+	"unicode"
 
 	"cloud.google.com/go/storage"
 	"github.com/Azure/azure-sdk-for-go/sdk/storage/azblob/container"
@@ -31,6 +33,12 @@ import (
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/sync"
 	"github.com/darin/braindump/internal/sync/remote"
+	"github.com/darin/braindump/internal/weblinks"
+)
+
+var (
+	azureAccountPattern   = regexp.MustCompile(`^[a-z0-9]{3,24}$`)
+	azureContainerPattern = regexp.MustCompile(`^[a-z0-9](?:[a-z0-9-]{1,61}[a-z0-9])?$`)
 )
 
 const defaultSyncTimeout = 15 * time.Minute
@@ -285,12 +293,15 @@ func openAzureBucketWithSecrets(ctx context.Context, mindID, bucketURL string, p
 		return blob.OpenBucket(ctx, bucketURL)
 	}
 	account := strings.TrimSpace(parsed.RegionOrBranch)
-	if account == "" {
-		return nil, errors.New("Azure storage account is required")
+	if !azureAccountPattern.MatchString(account) {
+		return nil, errors.New("invalid Azure storage account name: must be 3-24 lowercase alphanumeric characters")
 	}
 	u, err := url.Parse(bucketURL)
-	if err != nil || u.Host == "" {
-		return nil, errors.New("invalid Azure container URL")
+	if err != nil || !azureContainerPattern.MatchString(u.Host) {
+		return nil, errors.New("invalid Azure container name")
+	}
+	if strings.Contains(token, "sv=") && (strings.ContainsRune(token, '#') || strings.IndexFunc(token, unicode.IsSpace) >= 0) {
+		return nil, errors.New("invalid Azure SAS token: must not contain '#' or whitespace")
 	}
 	containerURL := fmt.Sprintf("https://%s.blob.core.windows.net/%s", account, u.Host)
 	var client *container.Client
@@ -399,6 +410,9 @@ func (s *WorkspaceService) DetectS3BucketRegion(ctx context.Context, bucketName 
 		endpoint = "https://s3.us-east-1.amazonaws.com"
 	}
 	client := s.s3RegionClient
+	if client == nil {
+		client = newSafeS3RegionClient()
+	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 	defer cancel()
@@ -443,9 +457,13 @@ func (s *WorkspaceService) GetSyncSettings(ctx context.Context) (SyncSettingsDTO
 	var maskedAccess, maskedSecret string
 	if rawAccess, err := s.secrets.GetSecret(ctx, syncTokenSecretKey(active.Manifest.MindID)); err == nil {
 		maskedAccess = maskSecretPreview(rawAccess)
+	} else if !errors.Is(err, ports.ErrSecretNotFound) {
+		s.logger.Warn("failed to read sync access key from secret store", "mindId", active.Manifest.MindID, "err", err)
 	}
 	if rawSecret, err := s.secrets.GetSecret(ctx, syncSecretKey(active.Manifest.MindID)); err == nil {
 		maskedSecret = maskSecretPreview(rawSecret)
+	} else if !errors.Is(err, ports.ErrSecretNotFound) {
+		s.logger.Warn("failed to read sync secret key from secret store", "mindId", active.Manifest.MindID, "err", err)
 	}
 	return SyncSettingsDTO{
 		Provider:           string(sc.Provider),
@@ -464,10 +482,26 @@ func maskSecretPreview(raw string) string {
 	if trimmed == "" {
 		return ""
 	}
-	if len(trimmed) <= 8 {
-		return strings.Repeat("*", len(trimmed))
+	if len(trimmed) < 12 {
+		return "****"
 	}
-	return trimmed[:4] + "********" + trimmed[len(trimmed)-4:]
+	return "********" + trimmed[len(trimmed)-4:]
+}
+
+func newSafeS3RegionClient() *http.Client {
+	c := weblinks.NewSafeHTTPClient()
+	c.Timeout = 5 * time.Second
+	baseCheckRedirect := c.CheckRedirect
+	c.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if req.URL.Scheme != "https" {
+			return errors.New("S3 region detection redirect must use HTTPS")
+		}
+		if baseCheckRedirect != nil {
+			return baseCheckRedirect(req, via)
+		}
+		return nil
+	}
+	return c
 }
 
 // SaveSyncSettings validates and persists per-Mind sync config and credentials/E2EE keys.
@@ -669,12 +703,18 @@ func (s *WorkspaceService) TestSyncConnection(ctx context.Context, cfg SyncSetti
 		Target:   string(targetJSON),
 	}, testSecrets)
 	if err != nil {
+		s.logger.Warn("sync connection test remote init failed", "mindId", active.Manifest.MindID, "provider", provider, "err", err)
 		return SyncTestResultDTO{OK: false, Message: err.Error()}, nil
 	}
 	if closer != nil {
-		defer func() { _ = closer() }()
+		defer func() {
+			if closeErr := closer(); closeErr != nil {
+				s.logger.Warn("sync remote store close failed", "mindId", active.Manifest.MindID, "err", closeErr)
+			}
+		}()
 	}
 	if _, _, err := store.GetManifest(syncCtx); err != nil {
+		s.logger.Warn("sync connection test failed", "mindId", active.Manifest.MindID, "provider", provider, "err", err)
 		return SyncTestResultDTO{OK: false, Message: err.Error()}, nil
 	}
 	return SyncTestResultDTO{OK: true, Message: "Connection verified successfully."}, nil
@@ -763,7 +803,11 @@ func (s *WorkspaceService) runSync(
 		}, err
 	}
 	if closer != nil {
-		defer func() { _ = closer() }()
+		defer func() {
+			if closeErr := closer(); closeErr != nil {
+				s.logger.Warn("sync remote store close failed", "mindId", active.Manifest.MindID, "err", closeErr)
+			}
+		}()
 	}
 
 	var res sync.SyncResult

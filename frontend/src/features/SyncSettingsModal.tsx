@@ -202,6 +202,7 @@ export function SyncSettingsPanel({
   const [copiedPolicy, setCopiedPolicy] = useState(false);
   const [setupGuideOpen, setSetupGuideOpen] = useState(false);
   const [isDetectingRegion, setIsDetectingRegion] = useState(false);
+  const [regionDetectError, setRegionDetectError] = useState<string | null>(null);
 
   const [accessKeyOrToken, setAccessKeyOrToken] = useState("");
   const [secretKey, setSecretKey] = useState("");
@@ -231,6 +232,7 @@ export function SyncSettingsPanel({
     setE2eePassphrase("");
     setError(null);
     setTestSuccessMessage(null);
+    setRegionDetectError(null);
     setIsBusy(false);
   }, [initialConfig, defaultMindName]);
 
@@ -267,13 +269,17 @@ export function SyncSettingsPanel({
       return regionOrBranch.trim();
     }
     setIsDetectingRegion(true);
+    setRegionDetectError(null);
     try {
       const detected = (await onDetectS3Region(bucket)).trim();
       if (detected) {
         setRegionOrBranch(detected);
       }
       return detected;
-    } catch {
+    } catch (err) {
+      console.warn(`[SyncSettingsModal] Failed to detect S3 region for bucket "${bucket}":`, err);
+      const message = err instanceof Error && err.message ? err.message : "Could not detect region";
+      setRegionDetectError(message);
       return "";
     } finally {
       setIsDetectingRegion(false);
@@ -354,13 +360,16 @@ export function SyncSettingsPanel({
       return;
     }
     setIsDetectingRegion(true);
+    setRegionDetectError(null);
     try {
       const detected = (await onDetectS3Region(bucket)).trim();
       if (detected) {
         setRegionOrBranch(detected);
       }
-    } catch {
-      // Non-fatal: user sees "Not detected" under Bucket Name.
+    } catch (err) {
+      console.warn(`[SyncSettingsModal] Failed to detect S3 region for bucket "${bucket}":`, err);
+      const message = err instanceof Error && err.message ? err.message : "Could not detect region";
+      setRegionDetectError(message);
     } finally {
       setIsDetectingRegion(false);
     }
@@ -383,6 +392,7 @@ export function SyncSettingsPanel({
                 setProvider(e.target.value as SyncProvider);
                 setError(null);
                 setTestSuccessMessage(null);
+                setRegionDetectError(null);
               }}
             >
               <option value="">Local Only</option>
@@ -409,6 +419,7 @@ export function SyncSettingsPanel({
                     setBucketOrRepo(e.target.value);
                     if (provider === "s3") {
                       setRegionOrBranch("");
+                      setRegionDetectError(null);
                     }
                   }}
                   onBlur={() => void handleBucketBlur()}
@@ -421,6 +432,14 @@ export function SyncSettingsPanel({
                         ? "Detecting…"
                         : regionOrBranch.trim() || "Auto-detected from bucket name"
                     }`}
+                    {regionDetectError && !isDetectingRegion && !regionOrBranch.trim() ? (
+                      <div
+                        data-testid="s3-region-detect-error"
+                        style={{ color: "var(--bd-danger-text, #e06c75)", marginTop: "2px" }}
+                      >
+                        {`Region auto-detection failed: ${regionDetectError}`}
+                      </div>
+                    ) : null}
                   </div>
                 ) : null}
               </div>

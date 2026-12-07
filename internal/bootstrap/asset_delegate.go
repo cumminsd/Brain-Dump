@@ -19,7 +19,10 @@ import (
 	"github.com/darin/braindump/internal/ports"
 )
 
-const defaultAssetPruneInterval = 5 * time.Minute
+const (
+	defaultAssetPruneInterval       = 5 * time.Minute
+	maxLocalImportFileBytes   int64 = 100 << 20 // 100 MiB
+)
 
 // assetDelegate owns attachment routing, dirty-buffer tracking, and orphan asset pruning.
 type assetDelegate struct {
@@ -36,6 +39,7 @@ type assetDelegate struct {
 	pruner       *assets.Pruner
 	prunerMindID string
 	prunerCancel context.CancelFunc
+	prunerWg     stdsync.WaitGroup
 }
 
 func newAssetDelegate(
@@ -69,6 +73,7 @@ func (d *assetDelegate) importAsset(ctx context.Context, active *mind.Mind, file
 	}
 	res, err := router.Route(ctx, filename, raw)
 	if err != nil {
+		d.logger.Error("import asset failed", "mindId", active.Manifest.MindID, "filename", filename, "error", err)
 		return ImportedAssetDTO{}, err
 	}
 	return ImportedAssetDTO{
@@ -87,12 +92,29 @@ func (d *assetDelegate) importLocalFiles(ctx context.Context, active *mind.Mind,
 	}
 	results := make([]ImportedAssetDTO, 0, len(paths))
 	for _, localPath := range paths {
+		info, statErr := os.Lstat(localPath)
+		if statErr != nil {
+			d.logger.Error("import local file stat failed", "mindId", active.Manifest.MindID, "path", filepath.Base(localPath), "error", statErr)
+			return nil, fmt.Errorf("stat dropped file %s: %w", filepath.Base(localPath), statErr)
+		}
+		if !info.Mode().IsRegular() {
+			err := fmt.Errorf("dropped path %s is not a regular file", filepath.Base(localPath))
+			d.logger.Error("import local file rejected non-regular file", "mindId", active.Manifest.MindID, "path", filepath.Base(localPath), "error", err)
+			return nil, err
+		}
+		if info.Size() > maxLocalImportFileBytes {
+			err := fmt.Errorf("dropped file %s exceeds max size of %d bytes", filepath.Base(localPath), maxLocalImportFileBytes)
+			d.logger.Error("import local file rejected oversized file", "mindId", active.Manifest.MindID, "path", filepath.Base(localPath), "sizeBytes", info.Size(), "error", err)
+			return nil, err
+		}
 		raw, err := os.ReadFile(localPath)
 		if err != nil {
+			d.logger.Error("import local file read failed", "mindId", active.Manifest.MindID, "path", filepath.Base(localPath), "error", err)
 			return nil, fmt.Errorf("read dropped file %s: %w", filepath.Base(localPath), err)
 		}
 		res, err := router.Route(ctx, filepath.Base(localPath), raw)
 		if err != nil {
+			d.logger.Error("import local file route failed", "mindId", active.Manifest.MindID, "path", filepath.Base(localPath), "error", err)
 			return nil, err
 		}
 		results = append(results, ImportedAssetDTO{
@@ -224,9 +246,12 @@ func (d *assetDelegate) syncPruner(active *mind.Mind, buffers assets.ActiveBuffe
 
 	if prevCancel != nil {
 		prevCancel()
+		d.prunerWg.Wait()
 	}
 
+	d.prunerWg.Add(1)
 	go func() {
+		defer d.prunerWg.Done()
 		if runErr := pruner.StartScheduler(prunerCtx, defaultAssetPruneInterval); runErr != nil {
 			d.logger.Warn("asset pruner scheduler exited with error", "error", runErr)
 		}
@@ -243,6 +268,7 @@ func (d *assetDelegate) stopPruner() {
 	if cancel != nil {
 		cancel()
 	}
+	d.prunerWg.Wait()
 }
 
 func (d *assetDelegate) pruneNow(ctx context.Context, active *mind.Mind, buffers assets.ActiveBufferProvider) (assets.PruneResult, error) {

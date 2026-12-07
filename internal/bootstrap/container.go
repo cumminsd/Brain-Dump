@@ -102,11 +102,14 @@ func (d Dependencies) validate() error {
 
 // HealthReport describes the runtime status exposed to Wails frontend windows.
 type HealthReport struct {
-	AppName   string `json:"appName"`
-	Version   string `json:"version"`
-	Ready     bool   `json:"ready"`
-	CheckedAt string `json:"checkedAt"`
-	Detail    string `json:"detail,omitempty"`
+	AppName      string `json:"appName"`
+	Version      string `json:"version"`
+	Ready        bool   `json:"ready"`
+	CheckedAt    string `json:"checkedAt"`
+	Detail       string `json:"detail,omitempty"`
+	ActiveMindID string `json:"activeMindId,omitempty"`
+	SQLiteOK     *bool  `json:"sqliteOk,omitempty"`
+	SyncState    string `json:"syncState,omitempty"`
 }
 
 // SystemService exposes application lifecycle and health endpoints to Wails v3 bindings.
@@ -118,6 +121,7 @@ type SystemService struct {
 	dialog     DialogDriver
 	restartApp func() error
 	logger     *slog.Logger
+	workspace  *WorkspaceService
 }
 
 func NewSystemService(clock ports.Clock, registry mind.RegistryStore, sessions session.GlobalSessionStore) *SystemService {
@@ -202,6 +206,25 @@ func (s *SystemService) HealthStatus() HealthReport {
 		report.Ready = false
 		report.Detail = "mind registry unreadable"
 		return report
+	}
+	if s.workspace != nil && s.workspace.mindSvc != nil {
+		if active := s.workspace.mindSvc.ActiveMind(); active != nil {
+			report.ActiveMindID = active.Manifest.MindID
+			sqliteOK := true
+			if s.workspace.search != nil {
+				if _, err := s.workspace.search.ensureIndexer(context.Background(), active); err != nil {
+					sqliteOK = false
+					report.Ready = false
+					report.Detail = "sqlite index unavailable"
+				}
+			}
+			report.SQLiteOK = &sqliteOK
+			if active.Manifest.Sync != nil && active.Manifest.Sync.Enabled {
+				report.SyncState = "enabled"
+			} else {
+				report.SyncState = "disabled"
+			}
+		}
 	}
 	return report
 }
@@ -346,14 +369,14 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		MediaDeps{
 			CaptureDriver: recorder.NewOSCaptureDriver(),
 			CommandRunner: transcriber.ExecCommandRunner{},
-			HTTPClient:    &http.Client{Timeout: defaultMediaHTTPTimeout},
+			HTTPClient:    newSafeHTTPClient(defaultMediaHTTPTimeout),
 			WebFetcher:    deps.WebPageFetcher,
 		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("wire WorkspaceService: %w", err)
 	}
-	workspaceSvc.ConfigureSemanticModels(filepath.Join(cfg.AppDataDir, "models"), &http.Client{Timeout: 5 * time.Minute}, nil)
+	workspaceSvc.ConfigureSemanticModels(filepath.Join(cfg.AppDataDir, "models"), newSafeHTTPClient(5*time.Minute), nil)
 
 	var updaterSvc *updater.Service
 	if deps.Updater != nil {
@@ -382,6 +405,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 	sysSvc.dialog = deps.Dialog
 	sysSvc.restartApp = deps.RestartApp
 	sysSvc.logger = logger
+	sysSvc.workspace = workspaceSvc
 
 	return &Container{
 		Config:            cfg,
@@ -403,4 +427,10 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		SessionService:    sessionSvc,
 		UpdaterService:    updaterSvc,
 	}, nil
+}
+
+func newSafeHTTPClient(timeout time.Duration) *http.Client {
+	c := weblinks.NewSafeHTTPClient()
+	c.Timeout = timeout
+	return c
 }

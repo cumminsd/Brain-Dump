@@ -29,8 +29,17 @@ export function useEventFooterPrefetch({
   lastScrollAtRef,
 }: UseEventFooterPrefetchOptions): EventFooterPrefetchResult {
   const prefetchedCardsRef = useRef<Record<string, DailyEventEntry>>({});
+  const prevLoadEventCardRef = useRef(loadEventCard);
   const [cacheVersion, setCacheVersion] = useState(0);
   const [eventsLoading, setEventsLoading] = useState(false);
+
+  useEffect(() => {
+    if (prevLoadEventCardRef.current !== loadEventCard) {
+      prevLoadEventCardRef.current = loadEventCard;
+      prefetchedCardsRef.current = {};
+      setCacheVersion((v) => v + 1);
+    }
+  }, [loadEventCard]);
 
   const footerRaw = useMemo(() => {
     if (isEvent) return "";
@@ -109,7 +118,8 @@ export function useEventFooterPrefetch({
               try {
                 const card = await loadEventCard(ev.path);
                 return { path: ev.path, card };
-              } catch {
+              } catch (err) {
+                console.warn(`[useEventFooterPrefetch] Failed to prefetch event card "${ev.path}":`, err);
                 return { path: ev.path, card: null };
               }
             }),

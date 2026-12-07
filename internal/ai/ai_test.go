@@ -631,6 +631,44 @@ func TestHTTPProvider_EnforcesHTTPSForCloudProviders(t *testing.T) {
 	}
 }
 
+func TestHTTPProvider_BlocksPrivateAndLoopbackEndpointsForCloudProviders(t *testing.T) {
+	secrets := testkit.NewFakeSecretStore(map[string]string{
+		"ai.openai.api_key":    "sk-test",
+		"ai.anthropic.api_key": "sk-ant",
+		"ai.gemini.api_key":    "sk-gem",
+	})
+
+	ssrfEndpoints := []string{
+		"https://127.0.0.1:8443/v1",
+		"https://localhost/v1",
+		"https://169.254.169.254/latest",
+		"https://10.0.0.1/v1",
+		"https://192.168.1.10/v1",
+	}
+	for _, kind := range []string{ai.ProviderOpenAI, ai.ProviderAnthropic, ai.ProviderGemini} {
+		for _, ep := range ssrfEndpoints {
+			_, err := ai.NewHTTPProvider(context.Background(), ai.ProviderConfig{
+				Kind:      kind,
+				Endpoint:  ep,
+				Model:     "test-model",
+				SecretKey: "ai." + kind + ".api_key",
+			}, &fakeHTTPDoer{}, secrets)
+			if !errors.Is(err, ports.ErrDisallowedURLHost) {
+				t.Fatalf("kind=%s endpoint=%s: expected ErrDisallowedURLHost, got %v", kind, ep, err)
+			}
+		}
+	}
+
+	// Ollama is local-first and must continue to allow loopback endpoints.
+	if _, err := ai.NewHTTPProvider(context.Background(), ai.ProviderConfig{
+		Kind:     ai.ProviderOllama,
+		Endpoint: "http://127.0.0.1:11434/v1",
+		Model:    "llama3",
+	}, &fakeHTTPDoer{}, secrets); err != nil {
+		t.Fatalf("expected Ollama loopback endpoint to be allowed, got %v", err)
+	}
+}
+
 func TestService_Research_AppendsSourcesAndBlocksSSRF(t *testing.T) {
 	ctx := context.Background()
 	clock := testkit.NewFixedClock(time.Date(2026, 11, 29, 12, 0, 0, 0, time.UTC))

@@ -825,7 +825,7 @@ func TestWorkspaceService_SyncSettingsAndE2EESync(t *testing.T) {
 	if err != nil || !gotCfg.HasSavedPassphrase || !gotCfg.E2EEEnabled || gotCfg.Provider != "s3" {
 		t.Fatalf("unexpected GetSyncSettings: %+v err=%v", gotCfg, err)
 	}
-	if gotCfg.MaskedAccessKey != "AKIA********MPLE" || gotCfg.MaskedSecretKey != "secr********4321" {
+	if gotCfg.MaskedAccessKey != "********MPLE" || gotCfg.MaskedSecretKey != "********4321" {
 		t.Fatalf("unexpected masked keys: access=%q secret=%q", gotCfg.MaskedAccessKey, gotCfg.MaskedSecretKey)
 	}
 

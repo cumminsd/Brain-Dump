@@ -1,0 +1,132 @@
+package bootstrap
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/session"
+	"github.com/darin/braindump/internal/testkit"
+)
+
+func TestBuildContainer_WiresSafeHTTPClients(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	appDir := t.TempDir()
+	cfg := config.AppConfig{
+		AppDataDir:      appDir,
+		DefaultMindsDir: filepath.Join(appDir, "Minds"),
+		LogLevel:        "info",
+	}
+	fsMap := make(map[string]ports.MindFS)
+	c, err := BuildContainer(ctx, cfg, Dependencies{
+		Clock:         testkit.NewFixedClock(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC)),
+		SecretStore:   testkit.NewFakeSecretStore(nil),
+		EventBus:      testkit.NewInMemoryEventBus(),
+		BrowserOpener: testkit.NewFakeBrowserOpener(),
+		MindFSFactory: func(rootDir string) (ports.MindFS, error) {
+			if existing, ok := fsMap[rootDir]; ok {
+				return existing, nil
+			}
+			if rootDir != "" {
+				if err := os.MkdirAll(filepath.Join(rootDir, ".braindump"), 0o750); err != nil {
+					return nil, err
+				}
+			}
+			fs := testkit.NewInMemoryMindFS()
+			fsMap[rootDir] = fs
+			return fs, nil
+		},
+		MindScaffolder:     &inMemScaffolder{},
+		MindRegistry:       &inMemRegistry{},
+		GlobalSessionStore: session.NewInMemoryGlobalSessionStore(),
+		WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
+			{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
+		}),
+		WebPageFetcher: &stubPageFetcher{},
+	})
+	if err != nil {
+		t.Fatalf("BuildContainer: %v", err)
+	}
+	t.Cleanup(func() { _ = c.WorkspaceService.Close(context.Background()) })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer srv.Close()
+
+	mediaClient, ok := c.WorkspaceService.httpClient.(*http.Client)
+	if !ok || mediaClient == nil {
+		t.Fatalf("expected *http.Client on WorkspaceService.httpClient, got %T", c.WorkspaceService.httpClient)
+	}
+	if mediaClient.Timeout != defaultMediaHTTPTimeout {
+		t.Fatalf("mediaClient.Timeout = %v, want %v", mediaClient.Timeout, defaultMediaHTTPTimeout)
+	}
+	if mediaClient.CheckRedirect == nil {
+		t.Fatal("expected safe mediaClient to have CheckRedirect configured")
+	}
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if _, err := mediaClient.Do(req); err == nil {
+		t.Fatal("expected safe mediaClient to block loopback httptest server")
+	}
+
+	if c.WorkspaceService.search.modelHTTPClient == nil {
+		t.Fatal("expected modelHTTPClient to be wired")
+	}
+	if c.WorkspaceService.search.modelHTTPClient.Timeout != 5*time.Minute {
+		t.Fatalf("modelHTTPClient.Timeout = %v, want 5m", c.WorkspaceService.search.modelHTTPClient.Timeout)
+	}
+	if c.WorkspaceService.search.modelHTTPClient.CheckRedirect == nil {
+		t.Fatal("expected safe modelHTTPClient to have CheckRedirect configured")
+	}
+	req2, _ := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL, nil)
+	if _, err := c.WorkspaceService.search.modelHTTPClient.Do(req2); err == nil {
+		t.Fatal("expected safe modelHTTPClient to block loopback httptest server")
+	}
+}
+
+func TestSaveAISettings_RejectsNonPublicEndpointsForCloudProviders(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws, _ := newSyncLoggingTestWorkspace(t, &stubSecretStore{}, nil)
+
+	for _, endpoint := range []string{
+		"https://127.0.0.1:8080/v1",
+		"https://localhost/v1",
+		"https://10.0.0.1/v1",
+		"https://169.254.169.254/latest",
+	} {
+		if err := ws.SaveAISettings(ctx, AISettingsDTO{
+			Provider: "openai",
+			Endpoint: endpoint,
+			Model:    "gpt-4o-mini",
+		}, "sk-test"); err == nil {
+			t.Fatalf("expected SaveAISettings to reject private/loopback endpoint %q for openai", endpoint)
+		}
+	}
+
+	// Local ollama continues to allow localhost/loopback.
+	if err := ws.SaveAISettings(ctx, AISettingsDTO{
+		Provider: "ollama",
+		Endpoint: "http://127.0.0.1:11434/v1",
+		Model:    "llama3.2",
+	}, ""); err != nil {
+		t.Fatalf("expected SaveAISettings to allow loopback for ollama, got: %v", err)
+	}
+
+	// Cloud provider accepts public HTTPS endpoint.
+	if err := ws.SaveAISettings(ctx, AISettingsDTO{
+		Provider: "openai",
+		Endpoint: "https://api.openai.com/v1",
+		Model:    "gpt-4o-mini",
+	}, "sk-test"); err != nil {
+		t.Fatalf("expected SaveAISettings to allow public HTTPS endpoint for openai, got: %v", err)
+	}
+}

@@ -607,6 +607,21 @@ func TestCloudSTTAdapter_ValidationAndErrorBranches(t *testing.T) {
 		t.Fatalf("expected ErrInvalidConfig for http BaseURL, got %v", err)
 	}
 
+	for _, ssrfBase := range []string{
+		"https://127.0.0.1:8443",
+		"https://localhost/v1",
+		"https://169.254.169.254",
+		"https://10.0.0.5",
+	} {
+		_, err := transcriber.NewCloudSTTAdapter(transcriber.CloudSTTConfig{
+			Provider: "openai",
+			BaseURL:  ssrfBase,
+		}, secrets, &fakeHTTPDoer{})
+		if !errors.Is(err, transcriber.ErrInvalidConfig) || !errors.Is(err, ports.ErrDisallowedURLHost) {
+			t.Fatalf("BaseURL=%s: expected ErrInvalidConfig wrapping ErrDisallowedURLHost, got %v", ssrfBase, err)
+		}
+	}
+
 	t.Run("transport error", func(t *testing.T) {
 		doer := &fakeHTTPDoer{
 			handler: func(_ *http.Request, _ []byte) (*http.Response, error) {

@@ -53,6 +53,7 @@ export function RichStatusBar({
   onApplySignedUpdate,
   onOpenTodos,
   semanticIndexState,
+  semanticIndexProgress,
   pluginItems = [],
 }: RichStatusBarProps) {
   const saveLabel =
@@ -246,7 +247,11 @@ export function RichStatusBar({
             }}
           >
             <ThemeIcon name="search" size={12} />{" "}
-            {semanticIndexState === "indexing" ? "Indexing" : "Indexed"}
+            {semanticIndexState === "indexing"
+              ? semanticIndexProgress && semanticIndexProgress.total > 0
+                ? `Indexing (${semanticIndexProgress.completed}/${semanticIndexProgress.total})`
+                : "Indexing"
+              : "Indexed"}
           </span>
         )}
       </div>

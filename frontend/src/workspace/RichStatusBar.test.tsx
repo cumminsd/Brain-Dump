@@ -162,4 +162,34 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     );
     expect(screen.getByTestId("status-semantic-index")).toHaveTextContent("Indexed");
   });
+
+  it("renders Indexing (completed/total) when semanticIndexProgress has total > 0", () => {
+    const { rerender } = render(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{ state: "disabled", label: "Sync: Off" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+        semanticIndexState="indexing"
+        semanticIndexProgress={{ completed: 12, total: 40 }}
+      />,
+    );
+    expect(screen.getByTestId("status-semantic-index")).toHaveTextContent("Indexing (12/40)");
+
+    rerender(
+      <RichStatusBar
+        mindName="M"
+        saveState="saved"
+        syncStatus={{ state: "disabled", label: "Sync: Off" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets"
+        formatStatus={{ ok: true, message: "OK" }}
+        semanticIndexState="indexing"
+        semanticIndexProgress={{ completed: 0, total: 0 }}
+      />,
+    );
+    expect(screen.getByTestId("status-semantic-index")).toHaveTextContent(/^Indexing$/);
+  });
 });

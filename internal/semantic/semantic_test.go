@@ -3,13 +3,16 @@ package semantic_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"encoding/json"
 	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/darin/braindump/internal/semantic"
@@ -294,5 +297,98 @@ func TestModelCatalogAndInstall(t *testing.T) {
 	}
 	if loaded.ModelID() != "test-minilm" {
 		t.Fatalf("expected modelId test-minilm, got %s", loaded.ModelID())
+	}
+}
+
+func sha256Hex(b []byte) string {
+	sum := sha256.Sum256(b)
+	return hex.EncodeToString(sum[:])
+}
+
+func TestDownloadModelFiles_VerifiesSHA256(t *testing.T) {
+	t.Parallel()
+	files := map[string][]byte{
+		"config.json":       []byte(`{"hidden_size":4}`),
+		"vocab.txt":         []byte("[PAD]\n[UNK]\n"),
+		"model.safetensors": []byte("safetensors-payload"),
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		name := strings.TrimPrefix(r.URL.Path, "/")
+		data, ok := files[name]
+		if !ok {
+			http.NotFound(w, r)
+			return
+		}
+		_, _ = w.Write(data)
+	}))
+	defer srv.Close()
+
+	// Valid SHA-256 hashes (including uppercase to ensure case-insensitive hex comparison).
+	modelsRoot := t.TempDir()
+	specOK := semantic.ModelSpec{
+		ID:      "verified-model",
+		Name:    "Verified",
+		BaseURL: srv.URL,
+		FileSHA256: map[string]string{
+			"config.json":       strings.ToUpper(sha256Hex(files["config.json"])),
+			"vocab.txt":         sha256Hex(files["vocab.txt"]),
+			"model.safetensors": sha256Hex(files["model.safetensors"]),
+		},
+	}
+	destDir, err := semantic.DownloadModelFiles(context.Background(), srv.Client(), modelsRoot, specOK)
+	if err != nil {
+		t.Fatalf("expected verified download to succeed, got: %v", err)
+	}
+	if !semantic.IsModelInstalled(modelsRoot, "verified-model") {
+		t.Fatalf("expected verified-model to be installed at %s", destDir)
+	}
+
+	// Mismatched SHA-256 must fail fast and clean up temp file without creating target file.
+	badRoot := t.TempDir()
+	specBad := semantic.ModelSpec{
+		ID:      "tampered-model",
+		Name:    "Tampered",
+		BaseURL: srv.URL,
+		FileSHA256: map[string]string{
+			"config.json": sha256Hex(files["config.json"]),
+			"vocab.txt":   strings.Repeat("0", 64),
+		},
+	}
+	_, err = semantic.DownloadModelFiles(context.Background(), srv.Client(), badRoot, specBad)
+	if err == nil {
+		t.Fatal("expected checksum mismatch error, got nil")
+	}
+	if !strings.Contains(strings.ToLower(err.Error()), "sha256") && !strings.Contains(strings.ToLower(err.Error()), "checksum") {
+		t.Fatalf("expected sha256/checksum error, got: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(badRoot, "tampered-model", "vocab.txt")); !os.IsNotExist(statErr) {
+		t.Fatalf("tampered vocab.txt should not exist, statErr=%v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(badRoot, "tampered-model", "vocab.txt.tmp")); !os.IsNotExist(statErr) {
+		t.Fatalf("vocab.txt.tmp should have been cleaned up, statErr=%v", statErr)
+	}
+}
+
+func TestIsModelInstalled_RejectsTraversalAndSeparators(t *testing.T) {
+	t.Parallel()
+	parent := t.TempDir()
+	modelsRoot := filepath.Join(parent, "models")
+	evilDir := filepath.Join(parent, "evil")
+	if err := os.MkdirAll(modelsRoot, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(evilDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"config.json", "vocab.txt", "model.safetensors"} {
+		if err := os.WriteFile(filepath.Join(evilDir, name), []byte("x"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	for _, badID := range []string{"", " ", ".", "..", "../evil", "a/b", `a\b`} {
+		if semantic.IsModelInstalled(modelsRoot, badID) {
+			t.Fatalf("IsModelInstalled(%q) must return false", badID)
+		}
 	}
 }

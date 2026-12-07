@@ -212,7 +212,7 @@ func NewWorkspaceServiceWithMedia(
 		migration:           newMigrationDelegate(migrateSvc, mindSvc, clock, bus, logger),
 		transcriberFactory:  media.TranscriberFactory,
 		aiProviderFactory:   media.AIProviderFactory,
-		s3RegionClient:      &http.Client{Timeout: 5 * time.Second},
+		s3RegionClient:      newSafeS3RegionClient(),
 	}
 	svc.assets = newAssetDelegate(clock, bus, logger, searchDel, svc)
 	return svc, nil
@@ -687,11 +687,13 @@ func (s *WorkspaceService) CreateNote(ctx context.Context, relPath string) (Note
 			IsEvent: false,
 		}, nil
 	} else if !errors.Is(readErr, ports.ErrFileNotFound) {
+		s.logger.Error("create note read failed", "mindId", active.Manifest.MindID, "path", clean, "error", readErr)
 		return NoteDocument{}, readErr
 	}
 	title := strings.TrimSuffix(path.Base(clean), ".md")
 	initial := fmt.Sprintf("# %s\n\n", title)
 	if err := active.FS.WriteFileAtomic(ctx, clean, []byte(initial), ports.WriteScopeUser); err != nil {
+		s.logger.Error("create note write failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return NoteDocument{}, err
 	}
 	return NoteDocument{
@@ -725,17 +727,21 @@ func (s *WorkspaceService) SaveNote(ctx context.Context, relPath string, content
 		scope = ports.WriteScopeEventEngine
 	}
 	if err := active.FS.WriteFileAtomic(ctx, clean, []byte(content), scope); err != nil {
+		s.logger.Error("save note write failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return err
 	}
 	s.setDirtyBufferForMind(active.Manifest.MindID, clean, "", false)
 	if isEvent {
-		return s.eventSvc.ReconcileEventEdits(ctx, active.FS, clean, string(oldEventBytes), content, func(raw string) string {
+		if err := s.eventSvc.ReconcileEventEdits(ctx, active.FS, clean, string(oldEventBytes), content, func(raw string) string {
 			stem := strings.TrimSuffix(raw, ".md")
 			if target, rErr := s.ResolveWikiLink(ctx, stem); rErr == nil && target != "" {
 				return target
 			}
 			return raw
-		})
+		}); err != nil {
+			s.logger.Error("reconcile event edits failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
+			return err
+		}
 	}
 	return nil
 }
@@ -754,7 +760,9 @@ func (s *WorkspaceService) RenameNote(ctx context.Context, oldPath string, newPa
 	if err != nil {
 		return err
 	}
-	_, err = s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
+	if _, err = s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew); err != nil {
+		s.logger.Error("rename note failed", "mindId", active.Manifest.MindID, "oldPath", cleanOld, "newPath", cleanNew, "error", err)
+	}
 	return err
 }
 
@@ -855,10 +863,12 @@ func (s *WorkspaceService) DeleteNote(ctx context.Context, relPath string) error
 		return err
 	}
 	if err := active.FS.Remove(ctx, clean, ports.WriteScopeUser); err != nil {
+		s.logger.Error("delete note failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return err
 	}
 	if s.refactorSvc != nil {
 		if _, linkErr := s.refactorSvc.RemoveIncomingLinks(ctx, active.FS, clean); linkErr != nil {
+			s.logger.Error("remove incoming links failed", "mindId", active.Manifest.MindID, "path", clean, "error", linkErr)
 			return linkErr
 		}
 	}
@@ -873,8 +883,11 @@ func (s *WorkspaceService) DeleteFile(ctx context.Context, relPath string) error
 	}
 	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
 	if strings.HasPrefix(clean, "events/") {
-		_, err := s.eventSvc.DeleteEvent(ctx, active.FS, clean)
-		return err
+		if _, err := s.eventSvc.DeleteEvent(ctx, active.FS, clean); err != nil {
+			s.logger.Error("delete event failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
+			return err
+		}
+		return nil
 	}
 	return s.DeleteNote(ctx, clean)
 }
@@ -896,7 +909,12 @@ func (s *WorkspaceService) QuickCapture(ctx context.Context, text string, linked
 			resolved = append(resolved, raw)
 		}
 	}
-	return s.eventSvc.QuickCaptureEvent(ctx, active.FS, text, resolved)
+	rec, err := s.eventSvc.QuickCaptureEvent(ctx, active.FS, text, resolved)
+	if err != nil {
+		s.logger.Error("quick capture failed", "mindId", active.Manifest.MindID, "error", err)
+		return events.EventRecord{}, err
+	}
+	return rec, nil
 }
 
 // CreateEvent creates a structured Event at the requested timestamp (or now if empty).

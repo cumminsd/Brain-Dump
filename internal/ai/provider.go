@@ -61,12 +61,18 @@ func NewHTTPProvider(ctx context.Context, cfg ProviderConfig, httpClient HTTPDoe
 	endpoint := strings.TrimSpace(cfg.Endpoint)
 	if endpoint == "" {
 		endpoint = defaultEndpoint
-	} else {
+	} else if kind == ProviderOllama {
 		canonical, err := ports.CanonicalExternalURL(endpoint)
 		if err != nil {
 			return nil, err
 		}
-		if kind != ProviderOllama && !strings.HasPrefix(strings.ToLower(canonical), "https://") {
+		endpoint = canonical
+	} else {
+		canonical, err := ports.ValidatePublicExternalURL(endpoint)
+		if err != nil {
+			return nil, err
+		}
+		if !strings.HasPrefix(strings.ToLower(canonical), "https://") {
 			return nil, fmt.Errorf("%w: cloud AI provider %q endpoint must use https", ErrUnsupportedProvider, kind)
 		}
 		endpoint = canonical

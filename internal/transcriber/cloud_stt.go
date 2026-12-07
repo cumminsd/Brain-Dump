@@ -94,9 +94,9 @@ func NewCloudSTTAdapter(cfg CloudSTTConfig, secrets ports.SecretStore, client HT
 	if baseURL == "" {
 		baseURL = spec.defaultBaseURL
 	} else {
-		canonical, err := ports.CanonicalExternalURL(baseURL)
+		canonical, err := ports.ValidatePublicExternalURL(baseURL)
 		if err != nil {
-			return nil, fmt.Errorf("%w: invalid baseURL %q: %v", ErrInvalidConfig, cfg.BaseURL, err)
+			return nil, fmt.Errorf("%w: invalid baseURL %q: %w", ErrInvalidConfig, cfg.BaseURL, err)
 		}
 		if !strings.HasPrefix(strings.ToLower(canonical), "https://") {
 			return nil, fmt.Errorf("%w: cloud STT baseURL must use https", ErrInvalidConfig)

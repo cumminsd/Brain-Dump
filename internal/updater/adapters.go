@@ -11,12 +11,54 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 )
 
 const (
-	defaultMaxManifestBytes = 1 << 20   // 1 MiB
-	defaultMaxArtifactBytes = 256 << 20 // 256 MiB
+	defaultMaxManifestBytes   = 1 << 20   // 1 MiB
+	defaultMaxArtifactBytes   = 256 << 20 // 256 MiB
+	defaultUpdaterHTTPTimeout = 30 * time.Second
+	maxUpdaterRedirectHops    = 5
 )
+
+// SafeUpdaterCheckRedirect rejects non-HTTPS redirects (including https->http downgrades)
+// and caps redirect chains to maxUpdaterRedirectHops.
+func SafeUpdaterCheckRedirect(req *http.Request, via []*http.Request) error {
+	if req == nil || req.URL == nil || strings.ToLower(req.URL.Scheme) != "https" {
+		return fmt.Errorf("%w: non-https redirect disallowed", ErrInsecureURL)
+	}
+	if len(via) >= maxUpdaterRedirectHops {
+		return fmt.Errorf("updater: stopped after %d redirects", maxUpdaterRedirectHops)
+	}
+	return nil
+}
+
+// NewSafeUpdaterHTTPClient returns an *http.Client with an explicit timeout and
+// SafeUpdaterCheckRedirect policy that blocks HTTPS->HTTP downgrades and caps redirects.
+func NewSafeUpdaterHTTPClient(timeout time.Duration) *http.Client {
+	if timeout <= 0 {
+		timeout = defaultUpdaterHTTPTimeout
+	}
+	return &http.Client{
+		Timeout:       timeout,
+		CheckRedirect: SafeUpdaterCheckRedirect,
+	}
+}
+
+func hardenUpdaterHTTPClient(client *http.Client) *http.Client {
+	cloned := *client
+	orig := client.CheckRedirect
+	cloned.CheckRedirect = func(req *http.Request, via []*http.Request) error {
+		if err := SafeUpdaterCheckRedirect(req, via); err != nil {
+			return err
+		}
+		if orig != nil {
+			return orig(req, via)
+		}
+		return nil
+	}
+	return &cloned
+}
 
 // GitHubReleaseManifestClient fetches signed manifest.json + manifest.json.sig from GitHub Releases over HTTPS.
 type GitHubReleaseManifestClient struct {
@@ -37,7 +79,7 @@ func NewGitHubReleaseManifestClient(httpClient *http.Client, manifestURL, signat
 		return nil, fmt.Errorf("validate signatureURL: %w", err)
 	}
 	return &GitHubReleaseManifestClient{
-		httpClient:   httpClient,
+		httpClient:   hardenUpdaterHTTPClient(httpClient),
 		manifestURL:  strings.TrimSpace(manifestURL),
 		signatureURL: strings.TrimSpace(signatureURL),
 	}, nil
@@ -75,7 +117,7 @@ func NewHTTPArtifactDownloader(httpClient *http.Client, maxBytes int64) (*HTTPAr
 		maxBytes = defaultMaxArtifactBytes
 	}
 	return &HTTPArtifactDownloader{
-		httpClient: httpClient,
+		httpClient: hardenUpdaterHTTPClient(httpClient),
 		maxBytes:   maxBytes,
 	}, nil
 }

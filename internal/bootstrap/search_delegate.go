@@ -206,6 +206,7 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 	modelID := emb.ModelID()
 
 	go func() {
+		syncFailed := false
 		defer func() {
 			cancel()
 			d.syncMu.Lock()
@@ -219,7 +220,11 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 			currentEmb := d.embeddingProvider
 			d.mu.Unlock()
 			if currentEmb != nil {
-				d.emitSemanticIndexState("indexed", currentEmb.ModelID())
+				if syncFailed {
+					d.emitSemanticIndexState("error", currentEmb.ModelID())
+				} else {
+					d.emitSemanticIndexState("indexed", currentEmb.ModelID())
+				}
 			} else {
 				d.emitSemanticIndexState("disabled", "")
 			}
@@ -229,16 +234,22 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 		for {
 			idx, err := d.ensureIndexer(syncCtx, active)
 			if err != nil {
+				d.logger.Warn("background semantic indexer init failed", "mindId", mindID, "modelId", modelID, "error", err)
+				syncFailed = true
 				return
 			}
+			iterFailed := false
 			if _, idxErr := idx.IndexAll(syncCtx); idxErr != nil && !errors.Is(idxErr, context.Canceled) {
-				d.logger.Warn("background index refresh failed", "error", idxErr)
+				d.logger.Warn("background index refresh failed", "mindId", mindID, "modelId", modelID, "error", idxErr)
+				iterFailed = true
 			}
 			if _, err := idx.SyncEmbeddingsWithProgress(syncCtx, emb, func(completed, total int) {
 				d.emitSemanticIndexState("indexing", modelID, completed, total)
 			}); err != nil && !errors.Is(err, context.Canceled) {
-				d.logger.Warn("background semantic embedding sync failed", "error", err)
+				d.logger.Warn("background semantic embedding sync failed", "mindId", mindID, "modelId", modelID, "error", err)
+				iterFailed = true
 			}
+			syncFailed = iterFailed
 			d.syncMu.Lock()
 			again := d.syncResync[mindID] && syncCtx.Err() == nil
 			delete(d.syncResync, mindID)
@@ -395,6 +406,12 @@ func (d *searchDelegate) selectSemanticModel(modelID string, active *mind.Mind) 
 		d.setEmbeddingProvider(nil, active)
 		return d.getSemanticSearchStatus(), nil
 	}
+	if strings.Contains(trimmedID, "..") || strings.ContainsAny(trimmedID, `/\`) {
+		return SemanticSearchStatus{}, fmt.Errorf("invalid semantic model id %q", trimmedID)
+	}
+	if !isKnownBuiltInModel(trimmedID) {
+		return SemanticSearchStatus{}, fmt.Errorf("unknown semantic model %q", trimmedID)
+	}
 	if modelsDir == "" || !semantic.IsModelInstalled(modelsDir, trimmedID) {
 		return SemanticSearchStatus{}, fmt.Errorf("semantic model %q is not installed", trimmedID)
 	}
@@ -408,6 +425,15 @@ func (d *searchDelegate) selectSemanticModel(modelID string, active *mind.Mind) 
 	}
 	d.setEmbeddingProvider(model, active)
 	return d.getSemanticSearchStatus(), nil
+}
+
+func isKnownBuiltInModel(modelID string) bool {
+	for _, info := range semantic.BuiltInModelCatalog() {
+		if info.ID == modelID {
+			return true
+		}
+	}
+	return false
 }
 
 func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, query string) ([]SearchHit, error) {

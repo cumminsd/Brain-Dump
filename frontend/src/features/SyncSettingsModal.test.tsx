@@ -369,4 +369,40 @@ describe("SyncSettingsModal", () => {
     expect(screen.getByLabelText(/Access Key ID/i)).toHaveValue("");
     expect(screen.getByLabelText(/Secret Access Key/i)).toHaveValue("");
   });
+
+  it("logs console.warn and surfaces an inline hint when S3 region detection fails", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    try {
+      const onDetectS3Region = vi.fn().mockRejectedValue(new Error("network timeout"));
+      render(
+        <SyncSettingsModal
+          isOpen
+          initialConfig={{
+            provider: "s3",
+            bucketOrRepo: "",
+            regionOrBranch: "",
+            prefix: "",
+            e2eeEnabled: false,
+          }}
+          onDetectS3Region={onDetectS3Region}
+          onSave={vi.fn()}
+          onClose={vi.fn()}
+        />,
+      );
+
+      const bucketInput = screen.getByLabelText(/Bucket Name/i);
+      fireEvent.change(bucketInput, { target: { value: "unreachable-bucket" } });
+      fireEvent.blur(bucketInput);
+
+      expect(await screen.findByTestId("s3-region-detect-error")).toHaveTextContent(
+        /network timeout/i,
+      );
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("unreachable-bucket"),
+        expect.any(Error),
+      );
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

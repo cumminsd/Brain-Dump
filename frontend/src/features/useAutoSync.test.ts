@@ -142,4 +142,53 @@ describe("useAutoSync", () => {
     });
     expect(onSync).toHaveBeenCalledTimes(2);
   });
+
+  it("logs console.warn and invokes onError when onSync rejects, without blocking future runs", async () => {
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const onError = vi.fn();
+    const syncError = new Error("S3 unreachable");
+    const onSync = vi
+      .fn()
+      .mockRejectedValueOnce(syncError)
+      .mockResolvedValueOnce(undefined);
+
+    try {
+      const { result } = renderHook(() =>
+        useAutoSync({
+          enabled: true,
+          debounceMs: 1000,
+          intervalMs: 60_000,
+          onSync,
+          onError,
+        }),
+      );
+
+      act(() => {
+        result.current.scheduleAutoSync();
+      });
+
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        expect.stringContaining("Background sync failed"),
+        syncError,
+      );
+      expect(onError).toHaveBeenCalledWith(syncError);
+
+      // Next scheduled sync still runs after failure.
+      act(() => {
+        result.current.scheduleAutoSync();
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(1000);
+        await Promise.resolve();
+      });
+      expect(onSync).toHaveBeenCalledTimes(2);
+    } finally {
+      warnSpy.mockRestore();
+    }
+  });
 });

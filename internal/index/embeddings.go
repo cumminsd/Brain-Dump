@@ -3,6 +3,7 @@ package index
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
 	"sort"
 	"strings"
@@ -10,6 +11,38 @@ import (
 
 	"github.com/darin/braindump/internal/semantic"
 )
+
+var (
+	indexerLoggerMu sync.RWMutex
+	indexerLoggers  = make(map[*Indexer]*slog.Logger)
+)
+
+// SetLogger configures an optional structured logger for embedding sync and semantic search.
+// Passing nil clears any custom logger and falls back to slog.Default().
+func (idx *Indexer) SetLogger(logger *slog.Logger) {
+	if idx == nil {
+		return
+	}
+	indexerLoggerMu.Lock()
+	if logger == nil {
+		delete(indexerLoggers, idx)
+	} else {
+		indexerLoggers[idx] = logger
+	}
+	indexerLoggerMu.Unlock()
+}
+
+func (idx *Indexer) logger() *slog.Logger {
+	if idx != nil {
+		indexerLoggerMu.RLock()
+		l := indexerLoggers[idx]
+		indexerLoggerMu.RUnlock()
+		if l != nil {
+			return l
+		}
+	}
+	return slog.Default()
+}
 
 type sequentialEmbedder interface {
 	EmbedSequential(ctx context.Context, text string) ([]float32, error)
@@ -141,6 +174,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 				}
 				raw, readErr := idx.mindFS.ReadFile(workerCtx, f.path)
 				if readErr != nil {
+					idx.logger().Warn("embedding sync skipped unreadable file", "path", f.path, "modelId", modelID, "error", readErr)
 					continue
 				}
 				chunks := semantic.ChunkMarkdown(f.path, string(raw), 800)
@@ -295,6 +329,7 @@ func (idx *Indexer) SearchSemantic(ctx context.Context, provider semantic.Embedd
 		}
 		vec, decErr := semantic.DecodeVector(blob)
 		if decErr != nil {
+			idx.logger().Warn("semantic search skipped corrupt vector", "path", p, "modelId", provider.ModelID(), "error", decErr)
 			continue
 		}
 		score := semantic.CosineSimilarity(qVec, vec)

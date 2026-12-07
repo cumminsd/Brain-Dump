@@ -344,15 +344,10 @@ func (s *WorkspaceService) SaveAISettings(ctx context.Context, cfg AISettingsDTO
 	}
 	cfg.Provider = provider
 
-	if endpoint := strings.TrimSpace(cfg.Endpoint); endpoint != "" {
-		canonical, urlErr := ports.CanonicalExternalURL(endpoint)
-		if urlErr != nil {
-			return urlErr
-		}
-		if provider != ai.ProviderOllama && !strings.HasPrefix(strings.ToLower(canonical), "https://") {
-			return fmt.Errorf("%w: cloud AI provider %q endpoint must use https", ai.ErrUnsupportedProvider, provider)
-		}
-		cfg.Endpoint = strings.TrimRight(canonical, "/")
+	if endpoint, urlErr := validateAIEndpoint(provider, cfg.Endpoint); urlErr != nil {
+		return urlErr
+	} else {
+		cfg.Endpoint = endpoint
 	}
 
 	if strings.TrimSpace(cfg.WhisperBin) != "" {
@@ -466,6 +461,29 @@ func (w workspaceAIWebFetcher) Fetch(ctx context.Context, rawURL string) (string
 	return string(page.HTML), nil
 }
 
+func validateAIEndpoint(provider, rawEndpoint string) (string, error) {
+	endpoint := strings.TrimSpace(rawEndpoint)
+	if endpoint == "" {
+		return "", nil
+	}
+	var (
+		canonical string
+		urlErr    error
+	)
+	if strings.EqualFold(strings.TrimSpace(provider), ai.ProviderOllama) {
+		canonical, urlErr = ports.CanonicalExternalURL(endpoint)
+	} else {
+		canonical, urlErr = ports.ValidatePublicExternalURL(endpoint)
+	}
+	if urlErr != nil {
+		return "", urlErr
+	}
+	if !strings.EqualFold(strings.TrimSpace(provider), ai.ProviderOllama) && !strings.HasPrefix(strings.ToLower(canonical), "https://") {
+		return "", fmt.Errorf("%w: cloud AI provider %q endpoint must use https", ai.ErrUnsupportedProvider, provider)
+	}
+	return strings.TrimRight(canonical, "/"), nil
+}
+
 func (s *WorkspaceService) buildAIService(ctx context.Context) (*ai.Service, string, AISettingsDTO, error) {
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
@@ -474,6 +492,11 @@ func (s *WorkspaceService) buildAIService(ctx context.Context) (*ai.Service, str
 	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, false)
 	if err != nil {
 		return nil, active.Manifest.MindID, AISettingsDTO{}, err
+	}
+	if validatedEndpoint, vErr := validateAIEndpoint(cfg.Provider, cfg.Endpoint); vErr != nil {
+		return nil, active.Manifest.MindID, cfg, vErr
+	} else {
+		cfg.Endpoint = validatedEndpoint
 	}
 
 	s.mediaMu.Lock()

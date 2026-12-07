@@ -1,9 +1,13 @@
 package index_test
 
 import (
+	"bytes"
 	"context"
 	"fmt"
+	"log/slog"
 	"path/filepath"
+	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -168,5 +172,136 @@ func TestSyncEmbeddingsWithProgress_ReportsTotalAndCompleted(t *testing.T) {
 	lastResume := resumeUpdates[len(resumeUpdates)-1]
 	if lastResume.completed != totalFiles+extraFiles || lastResume.total != totalFiles+extraFiles {
 		t.Fatalf("expected final resume (%d, %d), got %+v", totalFiles+extraFiles, totalFiles+extraFiles, lastResume)
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (s *syncBuffer) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *syncBuffer) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+func TestSyncEmbeddingsWithProgress_LogsWarnOnReadFileError(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+
+	if err := fs.WriteFileAtomic(ctx, "notes/good.md", []byte("# Good\nValid body.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "notes/missing.md", []byte("# Missing\nWill be deleted.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := index.OpenStore(ctx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	// Remove file from FS after indexing so ReadFile fails during embedding sync.
+	if err := fs.Remove(ctx, "notes/missing.md", ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf syncBuffer
+	idx.SetLogger(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+	updated, err := idx.SyncEmbeddingsWithProgress(ctx, &parallelCountingEmbedder{}, nil)
+	if err != nil {
+		t.Fatalf("SyncEmbeddingsWithProgress failed: %v", err)
+	}
+	if updated != 1 {
+		t.Fatalf("expected 1 updated file, got %d", updated)
+	}
+
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"level":"WARN"`) ||
+		!strings.Contains(logged, `"path":"notes/missing.md"`) ||
+		!strings.Contains(logged, `"modelId":"parallel-test-v1"`) ||
+		!strings.Contains(logged, `"error":`) {
+		t.Fatalf("expected WARN log with path, modelId, and error; got:\n%s", logged)
+	}
+
+	// Nil logger must be safe and not panic.
+	idx.SetLogger(nil)
+}
+
+func TestSearchSemantic_LogsWarnOnCorruptVector(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 7, 9, 0, 0, 0, time.UTC))
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+
+	if err := fs.WriteFileAtomic(ctx, "notes/good.md", []byte("# Good\nValid semantic note.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "notes/corrupt.md", []byte("# Corrupt\nCorrupt vector note.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := index.OpenStore(ctx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	emb := &parallelCountingEmbedder{}
+	if _, err := idx.SyncEmbeddings(ctx, emb); err != nil {
+		t.Fatal(err)
+	}
+
+	// Corrupt the stored vector blob (invalid length, not multiple of 4 bytes).
+	if _, err := store.DB().ExecContext(ctx, `
+		UPDATE file_embeddings SET vector = ? WHERE path = 'notes/corrupt.md' AND model_id = ?
+	`, []byte{0x01, 0x02, 0x03}, emb.ModelID()); err != nil {
+		t.Fatal(err)
+	}
+
+	var logBuf syncBuffer
+	idx.SetLogger(slog.New(slog.NewJSONHandler(&logBuf, &slog.HandlerOptions{Level: slog.LevelWarn})))
+
+	hits, err := idx.SearchSemantic(ctx, emb, "semantic note", 10)
+	if err != nil {
+		t.Fatalf("SearchSemantic failed: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Path != "notes/good.md" {
+		t.Fatalf("expected 1 valid hit for notes/good.md, got %+v", hits)
+	}
+
+	logged := logBuf.String()
+	if !strings.Contains(logged, `"level":"WARN"`) ||
+		!strings.Contains(logged, `"path":"notes/corrupt.md"`) ||
+		!strings.Contains(logged, `"modelId":"parallel-test-v1"`) ||
+		!strings.Contains(logged, `"error":`) {
+		t.Fatalf("expected WARN log with path, modelId, and error; got:\n%s", logged)
 	}
 }

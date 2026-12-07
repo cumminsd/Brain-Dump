@@ -1,13 +1,19 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"io"
 	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/darin/braindump/internal/config"
 )
 
 func TestWatchShutdownSignal_CallsQuitOnCancel(t *testing.T) {
@@ -92,5 +98,38 @@ func TestStartTrackedUpdateCheck_TracksAndCancels(t *testing.T) {
 	case <-waitDone:
 	case <-time.After(time.Second):
 		t.Fatal("expected WaitGroup to finish after update check cancellation")
+	}
+}
+
+func TestInitAppLogger_WritesPersistentLogFile(t *testing.T) {
+	t.Parallel()
+	appDir := t.TempDir()
+	logger, closeFn := initAppLogger(appDir, "info")
+	logger.Info("hello persistent log", "component", "test")
+	closeFn()
+
+	data, err := os.ReadFile(filepath.Join(appDir, "logs", "braindump.log"))
+	if err != nil {
+		t.Fatalf("read persistent log file: %v", err)
+	}
+	if !strings.Contains(string(data), "hello persistent log") {
+		t.Fatalf("expected log message in file, got %q", string(data))
+	}
+}
+
+func TestLogStartupBanner_LogsNonSecretConfig(t *testing.T) {
+	t.Parallel()
+	var buf bytes.Buffer
+	logger := slog.New(slog.NewTextHandler(&buf, nil))
+	logStartupBanner(logger, config.AppConfig{
+		LogLevel:        "debug",
+		AppDataDir:      "/tmp/app",
+		DefaultMindsDir: "/tmp/minds",
+	})
+	out := buf.String()
+	for _, want := range []string{"braindump starting", "logLevel=debug", "appDataDir=/tmp/app", "defaultMindsDir=/tmp/minds"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("expected %q in startup banner %q", want, out)
+		}
 	}
 }

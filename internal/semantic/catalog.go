@@ -2,6 +2,8 @@ package semantic
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -15,12 +17,13 @@ const maxModelDownloadBytes = 512 * 1024 * 1024 // 512 MB safety cap
 
 // ModelSpec describes a curated data-only HuggingFace BERT/MiniLM embedding model.
 type ModelSpec struct {
-	ID          string `json:"id"`
-	Name        string `json:"name"`
-	Description string `json:"description"`
-	Dimensions  int    `json:"dimensions"`
-	SizeMB      int    `json:"sizeMb"`
-	BaseURL     string `json:"baseUrl"`
+	ID          string            `json:"id"`
+	Name        string            `json:"name"`
+	Description string            `json:"description"`
+	Dimensions  int               `json:"dimensions"`
+	SizeMB      int               `json:"sizeMb"`
+	BaseURL     string            `json:"baseUrl"`
+	FileSHA256  map[string]string `json:"fileSha256,omitempty"`
 }
 
 // BuiltInModelCatalog returns the curated pure-Go compatible embedding models.
@@ -56,12 +59,20 @@ func FindModelSpec(modelID string) (ModelSpec, bool) {
 	return ModelSpec{}, false
 }
 
-// IsModelInstalled checks whether config.json, vocab.txt, and model.safetensors exist for modelID.
-func IsModelInstalled(modelsRoot, modelID string) bool {
-	if strings.TrimSpace(modelsRoot) == "" || strings.TrimSpace(modelID) == "" {
+func isValidModelID(modelID string) bool {
+	id := strings.TrimSpace(modelID)
+	if id == "" || id == "." || strings.Contains(id, "..") || strings.ContainsAny(id, "/\\") {
 		return false
 	}
-	dir := filepath.Join(modelsRoot, modelID)
+	return true
+}
+
+// IsModelInstalled checks whether config.json, vocab.txt, and model.safetensors exist for modelID.
+func IsModelInstalled(modelsRoot, modelID string) bool {
+	if strings.TrimSpace(modelsRoot) == "" || !isValidModelID(modelID) {
+		return false
+	}
+	dir := filepath.Join(modelsRoot, strings.TrimSpace(modelID))
 	for _, name := range []string{"config.json", "vocab.txt", "model.safetensors"} {
 		info, err := os.Stat(filepath.Join(dir, name))
 		if err != nil || info.IsDir() || info.Size() == 0 {
@@ -80,7 +91,7 @@ func DownloadModelFiles(ctx context.Context, client *http.Client, modelsRoot str
 		return "", errors.New("semantic: modelsRoot is required")
 	}
 	id := strings.TrimSpace(spec.ID)
-	if id == "" || strings.Contains(id, "..") || strings.ContainsAny(id, "/\\") {
+	if !isValidModelID(id) {
 		return "", errors.New("semantic: invalid model id")
 	}
 	baseURL := strings.TrimRight(strings.TrimSpace(spec.BaseURL), "/")
@@ -94,14 +105,15 @@ func DownloadModelFiles(ctx context.Context, client *http.Client, modelsRoot str
 	}
 
 	for _, fileName := range []string{"config.json", "vocab.txt", "model.safetensors"} {
-		if err := downloadSingleModelFile(ctx, client, baseURL+"/"+fileName, filepath.Join(destDir, fileName)); err != nil {
+		expectedSHA256 := spec.FileSHA256[fileName]
+		if err := downloadSingleModelFile(ctx, client, baseURL+"/"+fileName, filepath.Join(destDir, fileName), expectedSHA256); err != nil {
 			return "", err
 		}
 	}
 	return destDir, nil
 }
 
-func downloadSingleModelFile(ctx context.Context, client *http.Client, url, destPath string) error {
+func downloadSingleModelFile(ctx context.Context, client *http.Client, url, destPath, expectedSHA256 string) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
 	if err != nil {
 		return err
@@ -125,7 +137,14 @@ func downloadSingleModelFile(ctx context.Context, client *http.Client, url, dest
 		_ = os.Remove(tmpPath)
 	}
 
-	n, copyErr := io.Copy(f, io.LimitReader(resp.Body, maxModelDownloadBytes+1))
+	expected := strings.ToLower(strings.TrimSpace(expectedSHA256))
+	var dst io.Writer = f
+	hasher := sha256.New()
+	if expected != "" {
+		dst = io.MultiWriter(f, hasher)
+	}
+
+	n, copyErr := io.Copy(dst, io.LimitReader(resp.Body, maxModelDownloadBytes+1))
 	if copyErr != nil {
 		cleanup()
 		return copyErr
@@ -133,6 +152,13 @@ func downloadSingleModelFile(ctx context.Context, client *http.Client, url, dest
 	if n > maxModelDownloadBytes {
 		cleanup()
 		return fmt.Errorf("download %s exceeds safety limit", filepath.Base(destPath))
+	}
+	if expected != "" {
+		actual := hex.EncodeToString(hasher.Sum(nil))
+		if actual != expected {
+			cleanup()
+			return fmt.Errorf("download %s: sha256 checksum mismatch (got %s, want %s)", filepath.Base(destPath), actual, expected)
+		}
 	}
 	if err := f.Sync(); err != nil {
 		cleanup()

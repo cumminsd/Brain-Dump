@@ -6,8 +6,8 @@ import (
 	"embed"
 	"encoding/base64"
 	"errors"
+	"io"
 	"log/slog"
-	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -384,6 +384,46 @@ func parseSlogLevel(level string) slog.Level {
 	}
 }
 
+const (
+	persistentLogMaxBytes   = 5 * 1024 * 1024 // 5 MiB per rotated log file
+	persistentLogMaxBackups = 3
+)
+
+func initAppLogger(appDataDir, level string) (*slog.Logger, func()) {
+	slogLevel := parseSlogLevel(level)
+	opts := &slog.HandlerOptions{Level: slogLevel}
+
+	logPath := filepath.Join(appDataDir, "logs", "braindump.log")
+	rotWriter, err := system.NewRotatingFileWriter(logPath, persistentLogMaxBytes, persistentLogMaxBackups)
+	if err != nil {
+		logger := slog.New(slog.NewTextHandler(os.Stderr, opts))
+		logger.Warn("persistent log file initialization failed; logging to stderr only", "path", logPath, "error", err)
+		return logger, func() {}
+	}
+
+	mw := io.MultiWriter(os.Stderr, rotWriter)
+	logger := slog.New(slog.NewTextHandler(mw, opts))
+	return logger, func() {
+		_ = rotWriter.Close()
+	}
+}
+
+func logStartupBanner(logger *slog.Logger, cfg config.AppConfig) {
+	if logger == nil {
+		return
+	}
+	logger.Info(
+		"braindump starting",
+		"version", bootstrap.AppVersion,
+		"logLevel", cfg.LogLevel,
+		"appDataDir", cfg.AppDataDir,
+		"defaultMindsDir", cfg.DefaultMindsDir,
+		"updaterConfigured", strings.TrimSpace(bootstrap.AppUpdatePublicKey) != "",
+		"goos", runtime.GOOS,
+		"goarch", runtime.GOARCH,
+	)
+}
+
 func main() {
 	ctx, stopSignals := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stopSignals()
@@ -397,9 +437,10 @@ func main() {
 		os.Exit(1)
 	}
 
-	slogLevel := parseSlogLevel(cfg.LogLevel)
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slogLevel}))
+	logger, closeLog := initAppLogger(cfg.AppDataDir, cfg.LogLevel)
+	defer closeLog()
 	slog.SetDefault(logger)
+	logStartupBanner(logger, cfg)
 
 	cleanupStartupArtifacts(cfg.AppDataDir, bootstrap.AppVersion, logger)
 
@@ -485,7 +526,7 @@ func main() {
 		Name:        "Brain Dump",
 		Description: "Local-first Markdown knowledge, event, and task workspace",
 		Logger:      logger,
-		LogLevel:    slogLevel,
+		LogLevel:    parseSlogLevel(cfg.LogLevel),
 		Services: []application.Service{
 			application.NewService(container.SystemService),
 			application.NewService(container.WorkspaceService),
@@ -663,7 +704,7 @@ func buildUpdaterDeps(cfg config.AppConfig, logger *slog.Logger) *bootstrap.Upda
 		logger.Error("invalid AppUpdatePublicKey configuration", "error", err)
 		os.Exit(1)
 	}
-	httpClient := &http.Client{Timeout: 60 * time.Second}
+	httpClient := updater.NewSafeUpdaterHTTPClient(60 * time.Second)
 	manifestClient, err := updater.NewGitHubReleaseManifestClient(
 		httpClient,
 		"https://github.com/cumminsd/Brain-Dump/releases/latest/download/manifest.json",
