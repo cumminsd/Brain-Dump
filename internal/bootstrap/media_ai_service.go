@@ -52,6 +52,8 @@ func aiAPIKeySecretKey(mindID, provider string) string {
 }
 
 // SetCaptureDriver overrides the audio capture driver (for DI tests).
+//
+//wails:ignore
 func (s *WorkspaceService) SetCaptureDriver(d recorder.AudioCaptureDriver) {
 	s.mediaMu.Lock()
 	defer s.mediaMu.Unlock()
@@ -59,6 +61,8 @@ func (s *WorkspaceService) SetCaptureDriver(d recorder.AudioCaptureDriver) {
 }
 
 // SetTranscriberFactory overrides the transcriber factory (for DI tests).
+//
+//wails:ignore
 func (s *WorkspaceService) SetTranscriberFactory(f TranscriberFactory) {
 	s.mediaMu.Lock()
 	defer s.mediaMu.Unlock()
@@ -66,6 +70,8 @@ func (s *WorkspaceService) SetTranscriberFactory(f TranscriberFactory) {
 }
 
 // SetAIProviderFactory overrides the AI provider factory (for DI tests).
+//
+//wails:ignore
 func (s *WorkspaceService) SetAIProviderFactory(f AIProviderFactory) {
 	s.mediaMu.Lock()
 	defer s.mediaMu.Unlock()

@@ -12,11 +12,6 @@ import * as mind$0 from "../mind/models.js";
 import * as sync$0 from "../sync/models.js";
 
 /**
- * AIProviderFactory constructs an AIProvider from non-secret settings and SecretStore.
- */
-export type AIProviderFactory = any;
-
-/**
  * AISettingsDTO stores non-secret AI/STT configuration for a Mind.
  */
 export interface AISettingsDTO {
@@ -101,11 +96,6 @@ export interface NoteDocument {
     "content": string;
     "isEvent": boolean;
 }
-
-/**
- * RemoteStoreFactory creates a RemoteStore and optional cleanup closer for a Mind's SyncConfig.
- */
-export type RemoteStoreFactory = any;
 
 /**
  * SearchHit represents a note or event match returned by SearchNotes.
@@ -194,11 +184,6 @@ export interface SyncTestResultDTO {
     "ok": boolean;
     "message": string;
 }
-
-/**
- * TranscriberFactory constructs a Transcriber for the active Mind.
- */
-export type TranscriberFactory = any;
 
 /**
  * WorkspaceState summarizes the active Mind, available Minds, and top-level explorer items.

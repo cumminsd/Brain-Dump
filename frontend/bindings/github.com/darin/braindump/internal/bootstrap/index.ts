@@ -9,7 +9,6 @@ export {
 };
 
 export type {
-    AIProviderFactory,
     AISettingsDTO,
     ExplorerFile,
     HealthReport,
@@ -17,7 +16,6 @@ export type {
     MigrationExecutionResult,
     MigrationPreviewReport,
     NoteDocument,
-    RemoteStoreFactory,
     SearchHit,
     SemanticModelDTO,
     SemanticSearchStatus,
@@ -26,6 +24,5 @@ export type {
     SyncSettingsDTO,
     SyncStatusDTO,
     SyncTestResultDTO,
-    TranscriberFactory,
     WorkspaceState
 } from "./models.js";

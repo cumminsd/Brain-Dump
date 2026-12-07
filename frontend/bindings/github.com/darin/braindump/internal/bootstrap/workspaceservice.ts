@@ -27,16 +27,10 @@ import * as plugins$0 from "../plugins/models.js";
 import * as recorder$0 from "../recorder/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
-import * as semantic$0 from "../semantic/models.js";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
 import * as todos$0 from "../todos/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as transcriber$0 from "../transcriber/models.js";
-// eslint-disable-next-line @typescript-eslint/ban-ts-comment
-// @ts-ignore: Unused imports
-import * as http$0 from "../../../../../net/http/models.js";
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -76,13 +70,6 @@ export function ActiveRecordingPaths(): $CancellablePromise<string[] | null> {
  */
 export function Close(): $CancellablePromise<void> {
     return $Call.ByID(1264157604);
-}
-
-/**
- * ConfigureSemanticModels configures the data-only models directory and optional HTTP client/catalog for model installation.
- */
-export function ConfigureSemanticModels(modelsDir: string, client: http$0.Client | null, catalog: semantic$0.ModelSpec[] | null): $CancellablePromise<void> {
-    return $Call.ByID(1405238914, modelsDir, client, catalog);
 }
 
 /**
@@ -380,52 +367,10 @@ export function SelectSemanticModel(modelID: string): $CancellablePromise<$model
 }
 
 /**
- * SetAIProviderFactory overrides the AI provider factory (for DI tests).
- */
-export function SetAIProviderFactory(f: $models.AIProviderFactory): $CancellablePromise<void> {
-    return $Call.ByID(1731967255, f);
-}
-
-/**
- * SetCaptureDriver overrides the audio capture driver (for DI tests).
- */
-export function SetCaptureDriver(d: recorder$0.AudioCaptureDriver): $CancellablePromise<void> {
-    return $Call.ByID(1465671052, d);
-}
-
-/**
- * SetEmbeddingProvider configures an optional pure-Go EmbeddingProvider for hybrid semantic search.
- */
-export function SetEmbeddingProvider(provider: semantic$0.EmbeddingProvider): $CancellablePromise<void> {
-    return $Call.ByID(2506618708, provider);
-}
-
-/**
  * SetPluginEnabled enables or disables a Mind plugin.
  */
 export function SetPluginEnabled(pluginID: string, enabled: boolean): $CancellablePromise<void> {
     return $Call.ByID(3975097784, pluginID, enabled);
-}
-
-/**
- * SetRemoteStoreFactory overrides the remote store factory (intended for DI tests).
- */
-export function SetRemoteStoreFactory(f: $models.RemoteStoreFactory): $CancellablePromise<void> {
-    return $Call.ByID(4076960371, f);
-}
-
-/**
- * SetS3RegionEndpoint overrides the S3 region-detection endpoint and HTTP client (intended for DI tests).
- */
-export function SetS3RegionEndpoint(endpoint: string, client: http$0.Client | null): $CancellablePromise<void> {
-    return $Call.ByID(1423971343, endpoint, client);
-}
-
-/**
- * SetTranscriberFactory overrides the transcriber factory (for DI tests).
- */
-export function SetTranscriberFactory(f: $models.TranscriberFactory): $CancellablePromise<void> {
-    return $Call.ByID(455529415, f);
 }
 
 /**

@@ -587,6 +587,8 @@ func (s *WorkspaceService) closeIndexer(mindID string) {
 }
 
 // SetEmbeddingProvider configures an optional pure-Go EmbeddingProvider for hybrid semantic search.
+//
+//wails:ignore
 func (s *WorkspaceService) SetEmbeddingProvider(provider semantic.EmbeddingProvider) {
 	s.stopAllBackgroundEmbeddingSyncs()
 	s.indexerMu.Lock()
@@ -717,6 +719,8 @@ func (s *WorkspaceService) stopAllBackgroundEmbeddingSyncs() {
 }
 
 // ConfigureSemanticModels configures the data-only models directory and optional HTTP client/catalog for model installation.
+//
+//wails:ignore
 func (s *WorkspaceService) ConfigureSemanticModels(modelsDir string, client *http.Client, catalog []semantic.ModelSpec) {
 	s.indexerMu.Lock()
 	s.modelsDir = strings.TrimSpace(modelsDir)

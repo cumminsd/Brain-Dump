@@ -6,11 +6,6 @@
 import * as time$0 from "../../../../../time/models.js";
 
 /**
- * AudioCaptureDriver starts OS-level dual-channel audio capture sessions.
- */
-export type AudioCaptureDriver = any;
-
-/**
  * RecordingResult summarizes a completed recording persisted to the Mind.
  */
 export interface RecordingResult {

@@ -367,6 +367,8 @@ func (o *overlaySecretStore) DeleteSecret(ctx context.Context, key string) error
 }
 
 // SetRemoteStoreFactory overrides the remote store factory (intended for DI tests).
+//
+//wails:ignore
 func (s *WorkspaceService) SetRemoteStoreFactory(f RemoteStoreFactory) {
 	if f != nil {
 		s.remoteFactory = f
@@ -374,6 +376,8 @@ func (s *WorkspaceService) SetRemoteStoreFactory(f RemoteStoreFactory) {
 }
 
 // SetS3RegionEndpoint overrides the S3 region-detection endpoint and HTTP client (intended for DI tests).
+//
+//wails:ignore
 func (s *WorkspaceService) SetS3RegionEndpoint(endpoint string, client *http.Client) {
 	s.s3RegionEndpoint = strings.TrimRight(strings.TrimSpace(endpoint), "/")
 	s.s3RegionClient = client
