@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -285,5 +286,77 @@ func TestJournal_RejectsTraversalAndSystemPaths(t *testing.T) {
 	}
 	if _, err := j.RecordBuffer(ctx, ".braindump/mind.json", []byte("{}")); !errors.Is(err, wal.ErrReservedSystemPath) {
 		t.Fatalf("expected ErrReservedSystemPath, got %v", err)
+	}
+}
+
+type blockingWriteFS struct {
+	ports.MindFS
+	blockPath string
+	started   chan struct{}
+	release   chan struct{}
+	once      sync.Once
+}
+
+func (b *blockingWriteFS) WriteFileAtomic(ctx context.Context, relPath string, data []byte, scope ports.WriteScope) error {
+	if relPath == b.blockPath {
+		b.once.Do(func() { close(b.started) })
+		<-b.release
+	}
+	return b.MindFS.WriteFileAtomic(ctx, relPath, data, scope)
+}
+
+func TestJournal_PerPathIODoesNotBlockOtherPaths(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC))
+
+	pathA := "Notes/PathA.md"
+	pathB := "Notes/PathB.md"
+	walA := wal.EntryStoragePath(pathA)
+
+	bfs := &blockingWriteFS{
+		MindFS:    testkit.NewInMemoryMindFS(),
+		blockPath: walA,
+		started:   make(chan struct{}),
+		release:   make(chan struct{}),
+	}
+
+	j, err := wal.NewJournal(bfs, clock)
+	if err != nil {
+		t.Fatalf("NewJournal: %v", err)
+	}
+
+	// Pre-seed PathB in the manifest so its subsequent RecordBuffer only needs per-path .wal I/O.
+	if _, err := j.RecordBuffer(ctx, pathB, []byte("initial B")); err != nil {
+		t.Fatalf("seed RecordBuffer B: %v", err)
+	}
+
+	errA := make(chan error, 1)
+	go func() {
+		_, err := j.RecordBuffer(ctx, pathA, []byte("content A"))
+		errA <- err
+	}()
+
+	<-bfs.started
+
+	doneB := make(chan error, 1)
+	go func() {
+		_, err := j.RecordBuffer(ctx, pathB, []byte("updated B"))
+		doneB <- err
+	}()
+
+	select {
+	case err := <-doneB:
+		if err != nil {
+			t.Fatalf("RecordBuffer B failed: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		close(bfs.release)
+		t.Fatalf("RecordBuffer B blocked on PathA .wal WriteFileAtomic")
+	}
+
+	close(bfs.release)
+	if err := <-errA; err != nil {
+		t.Fatalf("RecordBuffer A failed: %v", err)
 	}
 }

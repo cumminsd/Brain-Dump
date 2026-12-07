@@ -9,6 +9,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/darin/braindump/internal/ports"
+	"github.com/darin/braindump/internal/testkit"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/plumbing"
 )
@@ -26,20 +28,23 @@ func TestNewGitSyncAdapter_FailFast(t *testing.T) {
 	bareDir := initBareRepo(t)
 	localDir := filepath.Join(t.TempDir(), "local")
 
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC))
 	tests := []struct {
 		name      string
 		localDir  string
 		remoteURL string
 		branch    string
+		clock     ports.Clock
 	}{
-		{"empty localRepoDir", "", bareDir, "main"},
-		{"empty remoteURL", localDir, "", "main"},
-		{"empty branch", localDir, bareDir, ""},
+		{"empty localRepoDir", "", bareDir, "main", clock},
+		{"empty remoteURL", localDir, "", "main", clock},
+		{"empty branch", localDir, bareDir, "", clock},
+		{"nil clock", localDir, bareDir, "main", nil},
 	}
 
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			adapter, err := NewGitSyncAdapter(tc.localDir, tc.remoteURL, tc.branch, nil)
+			adapter, err := NewGitSyncAdapter(tc.localDir, tc.remoteURL, tc.branch, nil, tc.clock)
 			if err == nil {
 				t.Fatalf("expected error for %s, got nil", tc.name)
 			}
@@ -54,7 +59,7 @@ func TestGitSyncAdapter_ImplementsRemoteStore(t *testing.T) {
 	bareDir := initBareRepo(t)
 	localDir := filepath.Join(t.TempDir(), "local")
 
-	adapter, err := NewGitSyncAdapter(localDir, bareDir, "main", nil)
+	adapter, err := NewGitSyncAdapter(localDir, bareDir, "main", nil, testkit.NewFixedClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)))
 	if err != nil {
 		t.Fatalf("NewGitSyncAdapter failed: %v", err)
 	}
@@ -67,7 +72,7 @@ func TestGitSyncAdapter_ObjectLifecycleAndExclusions(t *testing.T) {
 	bareDir := initBareRepo(t)
 	localDir := filepath.Join(t.TempDir(), "local")
 
-	adapter, err := NewGitSyncAdapter(localDir, bareDir, "main", nil)
+	adapter, err := NewGitSyncAdapter(localDir, bareDir, "main", nil, testkit.NewFixedClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)))
 	if err != nil {
 		t.Fatalf("NewGitSyncAdapter failed: %v", err)
 	}
@@ -206,11 +211,11 @@ func TestGitSyncAdapter_ManifestCAS_PushPullAndDeletes(t *testing.T) {
 	localA := filepath.Join(t.TempDir(), "clientA")
 	localB := filepath.Join(t.TempDir(), "clientB")
 
-	clientA, err := NewGitSyncAdapter(localA, bareDir, "main", nil)
+	clientA, err := NewGitSyncAdapter(localA, bareDir, "main", nil, testkit.NewFixedClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)))
 	if err != nil {
 		t.Fatalf("NewGitSyncAdapter A failed: %v", err)
 	}
-	clientB, err := NewGitSyncAdapter(localB, bareDir, "main", nil)
+	clientB, err := NewGitSyncAdapter(localB, bareDir, "main", nil, testkit.NewFixedClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)))
 	if err != nil {
 		t.Fatalf("NewGitSyncAdapter B failed: %v", err)
 	}
@@ -320,7 +325,7 @@ func TestGitSyncAdapter_ManifestCAS_PushPullAndDeletes(t *testing.T) {
 	}
 
 	// Re-opening an existing localRepoDir works cleanly.
-	clientBReopened, err := NewGitSyncAdapter(localB, bareDir, "main", nil)
+	clientBReopened, err := NewGitSyncAdapter(localB, bareDir, "main", nil, testkit.NewFixedClock(time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)))
 	if err != nil {
 		t.Fatalf("reopen NewGitSyncAdapter B failed: %v", err)
 	}

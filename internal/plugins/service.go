@@ -251,6 +251,7 @@ func (s *Service) InvokePlugin(ctx context.Context, pluginID, fnName, payload st
 		fs:       s.fs,
 		bus:      s.bus,
 		searcher: s.searcher,
+		clock:    s.clock,
 		logger:   s.logger,
 	})
 	if err != nil {

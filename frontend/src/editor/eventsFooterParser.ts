@@ -1,33 +1,48 @@
-import type { EditorState } from "@codemirror/state";
+import { StateField, type EditorState } from "@codemirror/state";
 import { formatEventDisplayName, parseTimestampMs } from "../features/dateHelpers";
 import type { LinkedEventEntry } from "../features/types";
 
+export interface FenceState {
+  inFence: boolean;
+  fenceChar: string;
+  fenceLen: number;
+}
+
+/** Updates fenced-code-block state for a single line; returns true if the line is a fence delimiter. */
+export function updateFenceState(text: string, state: FenceState): boolean {
+  const fenceOpen = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(text);
+  if (!fenceOpen) {
+    return false;
+  }
+  const ch = fenceOpen[1][0];
+  const len = fenceOpen[1].length;
+  if (!state.inFence && !(ch === "`" && fenceOpen[2].includes("`"))) {
+    state.inFence = true;
+    state.fenceChar = ch;
+    state.fenceLen = len;
+    return true;
+  }
+  if (
+    state.inFence &&
+    ch === state.fenceChar &&
+    len >= state.fenceLen &&
+    text.trim().split("").every((c) => c === state.fenceChar)
+  ) {
+    state.inFence = false;
+    return true;
+  }
+  return false;
+}
+
 /** Locates the protected `<!-- braindump:events:start -->` or `## Events` footer span in a CodeMirror document. */
 export function findProtectedEventsFooterSpan(doc: EditorState["doc"]): { from: number; to: number } | null {
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
+  const fence: FenceState = { inFence: false, fenceChar: "", fenceLen: 0 };
   let markerStartLine = -1;
   let headingStartLine = -1;
 
   for (let n = 1; n <= doc.lines; n += 1) {
     const text = doc.line(n).text;
-    const fenceOpen = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(text);
-    if (fenceOpen) {
-      const ch = fenceOpen[1][0];
-      const len = fenceOpen[1].length;
-      if (!inFence && !(ch === "`" && fenceOpen[2].includes("`"))) {
-        inFence = true;
-        fenceChar = ch;
-        fenceLen = len;
-        continue;
-      }
-      if (inFence && ch === fenceChar && len >= fenceLen && text.trim().split("").every((c) => c === fenceChar)) {
-        inFence = false;
-        continue;
-      }
-    }
-    if (inFence) continue;
+    if (updateFenceState(text, fence) || fence.inFence) continue;
     const trimmed = text.trim();
     if (markerStartLine < 0 && trimmed === "<!-- braindump:events:start -->") {
       markerStartLine = n;
@@ -53,27 +68,10 @@ export function findProtectedEventsFooterSpan(doc: EditorState["doc"]): { from: 
   }
 
   let endLine = doc.lines;
-  let inTailFence = false;
-  let tailChar = "";
-  let tailLen = 0;
+  const tailFence: FenceState = { inFence: false, fenceChar: "", fenceLen: 0 };
   for (let j = headingStartLine + 1; j <= doc.lines; j += 1) {
     const text = doc.line(j).text;
-    const fenceOpen = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(text);
-    if (fenceOpen) {
-      const ch = fenceOpen[1][0];
-      const len = fenceOpen[1].length;
-      if (!inTailFence && !(ch === "`" && fenceOpen[2].includes("`"))) {
-        inTailFence = true;
-        tailChar = ch;
-        tailLen = len;
-        continue;
-      }
-      if (inTailFence && ch === tailChar && len >= tailLen && text.trim().split("").every((c) => c === tailChar)) {
-        inTailFence = false;
-        continue;
-      }
-    }
-    if (inTailFence) continue;
+    if (updateFenceState(text, tailFence) || tailFence.inFence) continue;
     if (/^##\s+/.test(text.trim())) {
       endLine = j - 1;
       break;
@@ -82,6 +80,16 @@ export function findProtectedEventsFooterSpan(doc: EditorState["doc"]): { from: 
 
   return { from: doc.line(startLine).from, to: doc.line(endLine).to };
 }
+
+/** Cached CodeMirror StateField holding the protected Events footer span for the current document. */
+export const protectedEventsFooterSpanField = StateField.define<ReturnType<typeof findProtectedEventsFooterSpan>>({
+  create(state) {
+    return findProtectedEventsFooterSpan(state.doc);
+  },
+  update(span, tr) {
+    return tr.docChanged ? findProtectedEventsFooterSpan(tr.state.doc) : span;
+  },
+});
 
 /** Parses `- [[events/...|...]]` lines inside the protected Events footer into `LinkedEventEntry` items. */
 export function parseFooterLinkedEvents(rawFooter: string): LinkedEventEntry[] {

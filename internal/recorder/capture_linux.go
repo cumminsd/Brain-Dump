@@ -206,6 +206,32 @@ type linuxCaptureSession struct {
 	spkErrBuf   *cappedBuffer
 }
 
+func (s *linuxCaptureSession) cleanupLocked() {
+	if s.cancel != nil {
+		s.cancel()
+	}
+	if s.micFile != nil {
+		_ = s.micFile.Close()
+		_ = os.Remove(s.micFile.Name())
+	}
+	if s.spkFile != nil {
+		_ = s.spkFile.Close()
+		_ = os.Remove(s.spkFile.Name())
+	}
+}
+
+func (s *linuxCaptureSession) stopProcessesLocked() error {
+	micErr := stopProcess(s.micProc, s.stopTimeout)
+	spkErr := stopProcess(s.spkProc, s.stopTimeout)
+	if micErr != nil {
+		return fmt.Errorf("recorder: mic capture (%s): %w (%s)", s.tool, micErr, s.micErrBuf.String())
+	}
+	if spkErr != nil {
+		return fmt.Errorf("recorder: speaker capture (%s): %w (%s)", s.tool, spkErr, s.spkErrBuf.String())
+	}
+	return nil
+}
+
 func (s *linuxCaptureSession) Stop() ([]int16, []int16, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -213,28 +239,10 @@ func (s *linuxCaptureSession) Stop() ([]int16, []int16, error) {
 		return nil, nil, ErrNotRecording
 	}
 	s.stopped = true
+	defer s.cleanupLocked()
 
-	defer func() {
-		if s.cancel != nil {
-			s.cancel()
-		}
-		if s.micFile != nil {
-			_ = s.micFile.Close()
-			_ = os.Remove(s.micFile.Name())
-		}
-		if s.spkFile != nil {
-			_ = s.spkFile.Close()
-			_ = os.Remove(s.spkFile.Name())
-		}
-	}()
-
-	micErr := stopProcess(s.micProc, s.stopTimeout)
-	spkErr := stopProcess(s.spkProc, s.stopTimeout)
-	if micErr != nil {
-		return nil, nil, fmt.Errorf("recorder: mic capture (%s): %w (%s)", s.tool, micErr, s.micErrBuf.String())
-	}
-	if spkErr != nil {
-		return nil, nil, fmt.Errorf("recorder: speaker capture (%s): %w (%s)", s.tool, spkErr, s.spkErrBuf.String())
+	if err := s.stopProcessesLocked(); err != nil {
+		return nil, nil, err
 	}
 
 	micRaw, err := readAllFromStart(s.micFile)
@@ -247,6 +255,51 @@ func (s *linuxCaptureSession) Stop() ([]int16, []int16, error) {
 	}
 
 	return decodePCM16(micRaw), decodePCM16(spkRaw), nil
+}
+
+// StopToWAV stops the capture processes and stream-interleaves the mic and speaker
+// temp files in bounded 64 KiB chunks directly into dst.
+func (s *linuxCaptureSession) StopToWAV(dst io.WriteSeeker, sampleRate int) (int, int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.stopped {
+		return 0, 0, ErrNotRecording
+	}
+	s.stopped = true
+	defer s.cleanupLocked()
+
+	if err := s.stopProcessesLocked(); err != nil {
+		return 0, 0, err
+	}
+	if err := seekPastWAVHeader(s.micFile); err != nil {
+		return 0, 0, fmt.Errorf("recorder: seek mic temp file: %w", err)
+	}
+	if err := seekPastWAVHeader(s.spkFile); err != nil {
+		return 0, 0, fmt.Errorf("recorder: seek speaker temp file: %w", err)
+	}
+	return StreamDualChannelWAV(dst, s.micFile, s.spkFile, sampleRate)
+}
+
+func seekPastWAVHeader(f *os.File) error {
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	var head [4096]byte
+	n, err := io.ReadFull(f, head[:])
+	if err != nil && err != io.EOF && err != io.ErrUnexpectedEOF {
+		return err
+	}
+	buf := head[:n]
+	offset := int64(0)
+	if len(buf) >= wavHeaderSize && string(buf[0:4]) == "RIFF" && string(buf[8:12]) == "WAVE" {
+		if idx := bytes.Index(buf[12:], []byte("data")); idx >= 0 && 12+idx+8 <= len(buf) {
+			offset = int64(12 + idx + 8)
+		} else {
+			offset = wavHeaderSize
+		}
+	}
+	_, err = f.Seek(offset, io.SeekStart)
+	return err
 }
 
 func readAllFromStart(f *os.File) ([]byte, error) {

@@ -776,7 +776,13 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
   it("scrolls .bd-editor-scroller directly without calling native scrollIntoView when stepping through event matches", async () => {
     const scrollIntoViewMock = vi.fn();
     const origScrollIntoView = Element.prototype.scrollIntoView;
+    const origRaf = window.requestAnimationFrame;
+    const rafCallbacks: FrameRequestCallback[] = [];
     Element.prototype.scrollIntoView = scrollIntoViewMock;
+    window.requestAnimationFrame = (cb: FrameRequestCallback) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    };
 
     try {
       const rawNote = [
@@ -824,10 +830,16 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
         expect(container.querySelectorAll("mark.bd-search-match-active")).toHaveLength(1);
       });
 
-      // Wait a frame so any rAF scroll runs
-      await new Promise((r) => setTimeout(r, 30));
+      // Flush any scheduled rAF scroll callbacks deterministically
+      await act(async () => {
+        while (rafCallbacks.length > 0) {
+          const cb = rafCallbacks.shift()!;
+          cb(performance.now());
+        }
+      });
       expect(scrollIntoViewMock).not.toHaveBeenCalled();
     } finally {
+      window.requestAnimationFrame = origRaf;
       Element.prototype.scrollIntoView = origScrollIntoView;
     }
   });

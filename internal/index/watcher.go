@@ -44,14 +44,21 @@ type FSWatcher interface {
 // watchDebounce coalesces bursts of raw fsnotify events for one path into a single WatchEvent.
 const watchDebounce = 50 * time.Millisecond
 
+type walkTask struct {
+	absPath  string
+	slashRel string
+}
+
 // FSNotifyWatcher adapts github.com/fsnotify/fsnotify to recursive Mind-scoped WatchEvents.
 type FSNotifyWatcher struct {
-	raw       *fsnotify.Watcher
-	events    chan WatchEvent
-	errs      chan error
-	done      chan struct{}
-	closeOnce sync.Once
-	wg        sync.WaitGroup
+	raw         *fsnotify.Watcher
+	events      chan WatchEvent
+	errs        chan error
+	walkQueue   chan walkTask
+	done        chan struct{}
+	closeOnce   sync.Once
+	producersWG sync.WaitGroup
+	wg          sync.WaitGroup
 
 	mu      sync.RWMutex
 	rootDir string
@@ -83,10 +90,11 @@ func NewFSNotifyWatcher() (FSWatcher, error) {
 		return nil, fmt.Errorf("create fsnotify watcher: %w", err)
 	}
 	return &FSNotifyWatcher{
-		raw:    raw,
-		events: make(chan WatchEvent, 256),
-		errs:   make(chan error, 32),
-		done:   make(chan struct{}),
+		raw:       raw,
+		events:    make(chan WatchEvent, 256),
+		errs:      make(chan error, 32),
+		walkQueue: make(chan walkTask, 256),
+		done:      make(chan struct{}),
 	}, nil
 }
 
@@ -159,14 +167,39 @@ func (w *FSNotifyWatcher) WatchRoot(rootDir string) error {
 		return err
 	}
 
-	w.wg.Add(1)
+	w.producersWG.Add(2)
 	go w.pump(absRoot)
+	go w.walkWorker(absRoot)
+
+	w.wg.Add(1)
+	go func() {
+		defer w.wg.Done()
+		w.producersWG.Wait()
+		close(w.events)
+	}()
 	return nil
 }
 
+func (w *FSNotifyWatcher) walkWorker(absRoot string) {
+	defer w.producersWG.Done()
+	for {
+		select {
+		case <-w.done:
+			return
+		case task, ok := <-w.walkQueue:
+			if !ok {
+				return
+			}
+			if err := w.addTreeAndCatchUp(absRoot, task.absPath, true); err != nil {
+				w.reportErr(fmt.Errorf("watch new directory %s: %w", task.slashRel, err))
+			}
+		}
+	}
+}
+
 func (w *FSNotifyWatcher) pump(absRoot string) {
-	defer w.wg.Done()
-	defer close(w.events)
+	defer w.producersWG.Done()
+	defer close(w.walkQueue)
 
 	type pending struct {
 		op    FSOp
@@ -210,8 +243,10 @@ func (w *FSNotifyWatcher) pump(absRoot string) {
 
 			if ev.Has(fsnotify.Create) {
 				if info, statErr := os.Stat(ev.Name); statErr == nil && info.IsDir() {
-					if err := w.addTreeAndCatchUp(absRoot, ev.Name, true); err != nil {
-						w.reportErr(fmt.Errorf("watch new directory %s: %w", slashRel, err))
+					select {
+					case w.walkQueue <- walkTask{absPath: ev.Name, slashRel: slashRel}:
+					case <-w.done:
+						return
 					}
 					continue
 				}

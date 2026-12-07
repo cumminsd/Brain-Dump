@@ -104,11 +104,15 @@ func TestSessionManager_Flush_WritesImmediatelyAndCancelsTimer(t *testing.T) {
 	if err := mgr.Flush(context.Background()); err != nil {
 		t.Fatalf("Flush: %v", err)
 	}
-	if w := store.snapshot(); len(w) != 1 || w[0] != "/m/flush" {
-		t.Fatalf("expected synchronous write of /m/flush, got %v", w)
+	if got := <-store.entered; got != "/m/flush" {
+		t.Fatalf("expected synchronous write of /m/flush, got %q", got)
 	}
 
-	time.Sleep(100 * time.Millisecond) // well past the debounce interval
+	select {
+	case extra := <-store.entered:
+		t.Fatalf("timer must not write again after Flush, got %q", extra)
+	case <-time.After(100 * time.Millisecond):
+	}
 	if w := store.snapshot(); len(w) != 1 {
 		t.Fatalf("timer must not write again after Flush, got %v", w)
 	}

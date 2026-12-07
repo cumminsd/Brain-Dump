@@ -2,6 +2,7 @@ package session_test
 
 import (
 	"context"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -138,5 +139,78 @@ func TestWindowCoordinator_UpdateWindowGeometryGuards(t *testing.T) {
 	sess, _ := coord.Snapshot()
 	if len(sess.Windows) != 1 || sess.Windows[0].Width != 1200 || sess.Windows[0].X != 100 {
 		t.Fatalf("expected 0x0 update to preserve prior geometry, got %+v", sess.Windows)
+	}
+}
+
+type countingGlobalStore struct {
+	session.GlobalSessionStore
+	saveCalls atomic.Int64
+}
+
+func (s *countingGlobalStore) SaveGlobalSession(ctx context.Context, state session.UISession) error {
+	s.saveCalls.Add(1)
+	return s.GlobalSessionStore.SaveGlobalSession(ctx, state)
+}
+
+func TestWindowCoordinator_UpdateWindowGeometry_DebouncesPersistence(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 7, 12, 0, 0, 0, time.UTC))
+	store := &countingGlobalStore{GlobalSessionStore: session.NewInMemoryGlobalSessionStore()}
+	mgr, err := session.NewSessionManager(session.ManagerConfig{
+		GlobalStore:      store,
+		DebounceInterval: 5 * time.Second,
+		MindFSFactory: func(_ string) (ports.MindFS, error) {
+			return testkit.NewInMemoryMindFS(), nil
+		},
+		Clock: clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	coord, err := session.NewWindowCoordinator(session.CoordinatorConfig{
+		SessionManager: mgr,
+		Driver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
+			{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
+		}),
+		EventBus: testkit.NewInMemoryEventBus(),
+		Clock:    clock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer coord.Close()
+	if _, err := coord.Bootstrap(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	baselineSaves := store.saveCalls.Load()
+	for i := 0; i < 20; i++ {
+		if err := coord.UpdateWindowGeometry(ctx, session.WindowGeometry{
+			WindowID: "main",
+			X:        100 + i,
+			Y:        50 + i,
+			Width:    1200,
+			Height:   800,
+		}); err != nil {
+			t.Fatalf("UpdateWindowGeometry(%d): %v", i, err)
+		}
+	}
+	if got := store.saveCalls.Load() - baselineSaves; got != 0 {
+		t.Fatalf("expected 0 synchronous GlobalSessionStore.Save calls during rapid geometry updates, got %d", got)
+	}
+
+	if err := mgr.Flush(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if got := store.saveCalls.Load() - baselineSaves; got != 1 {
+		t.Fatalf("expected 1 coalesced GlobalSessionStore.Save call on Flush, got %d", got)
+	}
+	saved, err := store.LoadGlobalSession(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(saved.Windows) != 1 || saved.Windows[0].X != 119 || saved.Windows[0].Y != 69 {
+		t.Fatalf("expected latest geometry (119,69) to be persisted, got %+v", saved.Windows)
 	}
 }

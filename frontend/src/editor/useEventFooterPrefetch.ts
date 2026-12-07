@@ -1,7 +1,12 @@
 import { Text } from "@codemirror/state";
+import type { EditorView } from "@codemirror/view";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { DailyEventEntry, LinkedEventEntry } from "../features/types";
-import { findProtectedEventsFooterSpan, parseFooterLinkedEvents } from "./eventsFooterParser";
+import {
+  findProtectedEventsFooterSpan,
+  parseFooterLinkedEvents,
+  protectedEventsFooterSpanField,
+} from "./eventsFooterParser";
 
 export interface UseEventFooterPrefetchOptions {
   value: string;
@@ -9,6 +14,7 @@ export interface UseEventFooterPrefetchOptions {
   isSourceMode: boolean;
   loadEventCard?: (eventPath: string) => Promise<DailyEventEntry | null>;
   lastScrollAtRef: React.RefObject<number>;
+  viewRef?: React.RefObject<EditorView | null>;
 }
 
 export interface EventFooterPrefetchResult {
@@ -27,6 +33,7 @@ export function useEventFooterPrefetch({
   isSourceMode,
   loadEventCard,
   lastScrollAtRef,
+  viewRef,
 }: UseEventFooterPrefetchOptions): EventFooterPrefetchResult {
   const prefetchedCardsRef = useRef<Record<string, DailyEventEntry>>({});
   const prevLoadEventCardRef = useRef(loadEventCard);
@@ -41,23 +48,46 @@ export function useEventFooterPrefetch({
     }
   }, [loadEventCard]);
 
-  const footerRaw = useMemo(() => {
-    if (isEvent) return "";
+  const { hasFooter, baseEvents } = useMemo(() => {
+    if (isEvent) {
+      return { hasFooter: false, baseEvents: [] as LinkedEventEntry[] };
+    }
+    const view = viewRef?.current;
+    if (view && view.state.doc.length === value.length) {
+      const fieldSpan = view.state.field(protectedEventsFooterSpanField, false);
+      if (fieldSpan !== undefined) {
+        if (!fieldSpan) {
+          return { hasFooter: false, baseEvents: [] as LinkedEventEntry[] };
+        }
+        return {
+          hasFooter: true,
+          baseEvents: parseFooterLinkedEvents(view.state.doc.sliceString(fieldSpan.from, fieldSpan.to)),
+        };
+      }
+    }
     const markerIdx = value.lastIndexOf("<!-- braindump:events:start -->");
-    if (markerIdx >= 0) return value.slice(markerIdx);
-    const headingIdx = value.lastIndexOf("\n## Events");
-    if (headingIdx >= 0) return value.slice(headingIdx);
-    if (value.startsWith("## Events")) return value;
-    return "";
-  }, [value, isEvent]);
-
-  const baseEvents = useMemo(() => {
-    if (!footerRaw) return [];
+    const headingIdx = markerIdx < 0 ? value.lastIndexOf("\n## Events") : -1;
+    const footerRaw =
+      markerIdx >= 0
+        ? value.slice(markerIdx)
+        : headingIdx >= 0
+          ? value.slice(headingIdx)
+          : value.startsWith("## Events")
+            ? value
+            : "";
+    if (!footerRaw) {
+      return { hasFooter: false, baseEvents: [] as LinkedEventEntry[] };
+    }
     const doc = Text.of(footerRaw.split(/\r?\n/));
     const span = findProtectedEventsFooterSpan(doc);
-    if (!span) return [];
-    return parseFooterLinkedEvents(doc.sliceString(span.from, span.to));
-  }, [footerRaw]);
+    if (!span) {
+      return { hasFooter: false, baseEvents: [] as LinkedEventEntry[] };
+    }
+    return {
+      hasFooter: true,
+      baseEvents: parseFooterLinkedEvents(doc.sliceString(span.from, span.to)),
+    };
+  }, [value, isEvent, viewRef]);
 
   useEffect(() => {
     if (isSourceMode || isEvent || !loadEventCard || baseEvents.length === 0) {
@@ -160,7 +190,7 @@ export function useEventFooterPrefetch({
   }, [baseEvents, cacheVersion]);
 
   return {
-    hasFooter: baseEvents.length > 0 || footerRaw.length > 0,
+    hasFooter,
     footerEvents,
     eventsLoading,
   };

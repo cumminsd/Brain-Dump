@@ -364,7 +364,7 @@ func (idx *Indexer) loadFileSignatures(ctx context.Context) (map[string]fileSign
 }
 
 func (idx *Indexer) indexAll(ctx context.Context, force bool) (*IndexStats, error) {
-	start := time.Now()
+	start := idx.clock.Now()
 	entries, err := idx.mindFS.ListFiles(ctx)
 	if err != nil {
 		return nil, fmt.Errorf("list Mind files: %w", err)
@@ -529,7 +529,7 @@ func (idx *Indexer) indexAll(ctx context.Context, force bool) (*IndexStats, erro
 		idx.eventBus.Emit(TopicIndexDiagnostic, alert)
 	}
 
-	stats.ElapsedMillis = time.Since(start).Milliseconds()
+	stats.ElapsedMillis = idx.clock.Now().Sub(start).Milliseconds()
 	return stats, nil
 }
 

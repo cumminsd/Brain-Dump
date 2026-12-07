@@ -392,3 +392,29 @@ func TestIsModelInstalled_RejectsTraversalAndSeparators(t *testing.T) {
 		}
 	}
 }
+
+func TestCosineSimilarityBlob_ZeroAllocAndAccuracy(t *testing.T) {
+	query := []float32{0.6, 0.8, 0.0, 0.0}
+	target := []float32{0.8, 0.6, 0.0, 0.0}
+	blob := semantic.EncodeVector(target)
+
+	want := semantic.CosineSimilarity(query, target)
+	got, err := semantic.CosineSimilarityBlob(query, blob)
+	if err != nil {
+		t.Fatalf("CosineSimilarityBlob: %v", err)
+	}
+	if got != want {
+		t.Fatalf("CosineSimilarityBlob = %v, want %v", got, want)
+	}
+
+	if _, err := semantic.CosineSimilarityBlob(query, []byte{1, 2, 3}); err == nil {
+		t.Fatal("expected error on invalid blob length")
+	}
+
+	allocs := testing.AllocsPerRun(100, func() {
+		_, _ = semantic.CosineSimilarityBlob(query, blob)
+	})
+	if allocs != 0 {
+		t.Fatalf("expected 0 allocations per CosineSimilarityBlob call, got %v", allocs)
+	}
+}

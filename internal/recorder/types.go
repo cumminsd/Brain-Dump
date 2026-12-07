@@ -5,6 +5,7 @@ package recorder
 import (
 	"context"
 	"errors"
+	"io"
 	"time"
 
 	"github.com/darin/braindump/internal/ports"
@@ -42,6 +43,13 @@ var (
 // CaptureSession represents an active dual-channel audio capture stream.
 type CaptureSession interface {
 	Stop() (mic []int16, speaker []int16, err error)
+}
+
+// StreamingCaptureSession is an optional CaptureSession capability that
+// stream-interleaves dual-channel PCM directly into a WAV WriteSeeker without
+// buffering full raw streams in RAM.
+type StreamingCaptureSession interface {
+	StopToWAV(dst io.WriteSeeker, sampleRate int) (sampleCount int, sizeBytes int, err error)
 }
 
 // AudioCaptureDriver starts OS-level dual-channel audio capture sessions.

@@ -41,7 +41,7 @@ import type { TimeFormat } from "../features/dateHelpers";
 import { NoteEventsFooter } from "../features/NoteEventsFooter";
 import type { DailyEventEntry } from "../features/types";
 import { DocumentFindBar } from "./DocumentFindBar";
-import { findProtectedEventsFooterSpan } from "./eventsFooterParser";
+import { protectedEventsFooterSpanField } from "./eventsFooterParser";
 import { docSearchHighlightField, useDocumentSearch } from "./useDocumentSearch";
 import { useEventFooterPrefetch } from "./useEventFooterPrefetch";
 
@@ -176,15 +176,6 @@ const editorLightSourceTheme = buildEditorTheme(false, true);
 
 const externalValue = Annotation.define<boolean>();
 
-const protectedEventsFooterSpanField = StateField.define<ReturnType<typeof findProtectedEventsFooterSpan>>({
-  create(state) {
-    return findProtectedEventsFooterSpan(state.doc);
-  },
-  update(span, tr) {
-    return tr.docChanged ? findProtectedEventsFooterSpan(tr.state.doc) : span;
-  },
-});
-
 const hiddenEventsFooterField = StateField.define<DecorationSet>({
   create(state) {
     const span = state.field(protectedEventsFooterSpanField);
@@ -250,7 +241,6 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const lastScrollAtRef = useRef(0);
     const onScrollChangeRef = useRef(props.onScrollChange);
     onScrollChangeRef.current = props.onScrollChange;
-    const [docVersion, setDocVersion] = useState(0);
     const lineNumbersCompartmentRef = useRef(new Compartment());
     const frontmatterCompartmentRef = useRef(new Compartment());
     const themeCompartmentRef = useRef(new Compartment());
@@ -278,6 +268,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       isSourceMode,
       loadEventCard: props.loadEventCard,
       lastScrollAtRef,
+      viewRef,
     });
 
     const cancelScrollRestore = useCallback(() => {
@@ -287,7 +278,6 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
 
     const search = useDocumentSearch({
       viewRef,
-      docVersion,
       isSourceMode,
       isEvent: Boolean(props.isEvent),
       footerEvents,
@@ -295,6 +285,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     });
     const findOpenRef = useRef(false);
     findOpenRef.current = search.findOpen;
+    const bumpDocVersionRef = useRef(search.bumpDocVersion);
+    bumpDocVersionRef.current = search.bumpDocVersion;
 
     useImperativeHandle(ref, () => ({ getView: () => viewRef.current }), []);
 
@@ -505,7 +497,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             }),
             EditorView.updateListener.of((update) => {
               if (update.docChanged && findOpenRef.current) {
-                setDocVersion((v) => v + 1);
+                bumpDocVersionRef.current();
               }
               if (update.docChanged && !update.transactions.some((t) => t.annotation(externalValue))) {
                 const onChange = latest().onChange;

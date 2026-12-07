@@ -4,7 +4,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"path/filepath"
 	"strings"
 	stdsync "sync"
 
@@ -18,12 +17,13 @@ type pluginDelegate struct {
 	clock  ports.Clock
 	bus    ports.WindowEventBus
 	logger *slog.Logger
+	search *searchDelegate
 
 	mu       stdsync.Mutex
 	services map[string]*plugins.Service
 }
 
-func newPluginDelegate(clock ports.Clock, bus ports.WindowEventBus, logger *slog.Logger) *pluginDelegate {
+func newPluginDelegate(clock ports.Clock, bus ports.WindowEventBus, logger *slog.Logger, search *searchDelegate) *pluginDelegate {
 	if logger == nil {
 		logger = slog.Default()
 	}
@@ -31,6 +31,7 @@ func newPluginDelegate(clock ports.Clock, bus ports.WindowEventBus, logger *slog
 		clock:    clock,
 		bus:      bus,
 		logger:   logger,
+		search:   search,
 		services: make(map[string]*plugins.Service),
 	}
 }
@@ -50,7 +51,7 @@ func (d *pluginDelegate) serviceForMind(active *mind.Mind) (*plugins.Service, er
 		MindFS:   active.FS,
 		Clock:    d.clock,
 		EventBus: d.bus,
-		Searcher: mindPluginSearcher{fs: active.FS},
+		Searcher: mindPluginSearcher{mind: active, search: d.search},
 		Logger:   d.logger,
 	})
 	if err != nil {
@@ -75,47 +76,41 @@ func (d *pluginDelegate) closeAll(ctx context.Context) []error {
 	return errs
 }
 
-// mindPluginSearcher searches notes directly on a specific Mind's MindFS and
-// stops scanning once limit matches are collected.
+// mindPluginSearcher routes plugin search queries through the Mind's SQLite FTS5 index.
 type mindPluginSearcher struct {
-	fs ports.MindFS
+	mind   *mind.Mind
+	search *searchDelegate
 }
 
 func (m mindPluginSearcher) SearchFTS(ctx context.Context, query string, limit int) ([]plugins.SearchHit, error) {
-	q := strings.ToLower(strings.TrimSpace(query))
+	q := strings.TrimSpace(query)
 	if q == "" {
 		return nil, nil
 	}
-	entries, err := m.fs.ListFiles(ctx)
-	if err != nil {
-		return nil, err
+	if m.mind == nil || m.search == nil {
+		return nil, fmt.Errorf("plugin search index unavailable")
 	}
 	if limit <= 0 {
 		limit = 10
 	}
-	var hits []plugins.SearchHit
-	for _, entry := range entries {
-		if strings.HasPrefix(entry.RelPath, ".braindump/") || !strings.HasSuffix(strings.ToLower(entry.RelPath), ".md") {
-			continue
-		}
-		raw, readErr := m.fs.ReadFile(ctx, entry.RelPath)
-		if readErr != nil {
-			continue
-		}
-		text := string(raw)
-		for _, line := range strings.Split(text, "\n") {
-			if strings.Contains(strings.ToLower(line), q) {
-				hits = append(hits, plugins.SearchHit{
-					Path:    entry.RelPath,
-					Title:   strings.TrimSuffix(filepath.Base(entry.RelPath), filepath.Ext(entry.RelPath)),
-					Snippet: strings.TrimSpace(line),
-				})
-				break
-			}
-		}
-		if len(hits) >= limit {
-			break
-		}
+	idx, err := m.search.ensureIndexer(ctx, m.mind)
+	if err != nil {
+		return nil, err
+	}
+	if _, indexErr := idx.IndexAll(ctx); indexErr != nil {
+		m.search.logger.Warn("plugin search index refresh failed", "error", indexErr)
+	}
+	ftsHits, err := idx.SearchFTS(ctx, q, limit)
+	if err != nil {
+		return nil, err
+	}
+	hits := make([]plugins.SearchHit, 0, len(ftsHits))
+	for _, h := range ftsHits {
+		hits = append(hits, plugins.SearchHit{
+			Path:    h.Path,
+			Title:   h.Title,
+			Snippet: h.Snippet,
+		})
 	}
 	return hits, nil
 }

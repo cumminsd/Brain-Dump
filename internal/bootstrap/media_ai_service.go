@@ -81,7 +81,7 @@ func (s *WorkspaceService) SetAIProviderFactory(f AIProviderFactory) {
 // best-effort bounded remote sync on shutdown so slow network sync never starves local teardown.
 func (s *WorkspaceService) Close(ctx context.Context) error {
 	var errs []error
-	localStart := time.Now()
+	localStart := s.clock.Now()
 	s.stopAssetPruner()
 	s.search.stopAllBackgroundEmbeddingSyncs()
 
@@ -104,11 +104,13 @@ func (s *WorkspaceService) Close(ctx context.Context) error {
 		errs = append(errs, err)
 	}
 
-	s.logger.Info("workspace local teardown completed", "durationMs", time.Since(localStart).Milliseconds())
+	s.logger.Info("workspace local teardown completed", "durationMs", s.clock.Now().Sub(localStart).Milliseconds())
 
-	syncStart := time.Now()
+	syncStart := s.clock.Now()
+	s.bgSyncWg.Wait()
 	s.syncActiveMindWithTimeout(ctx, shutdownSyncTimeout)
-	s.logger.Info("workspace shutdown sync phase completed", "durationMs", time.Since(syncStart).Milliseconds())
+	s.clearMindSyncLocks()
+	s.logger.Info("workspace shutdown sync phase completed", "durationMs", s.clock.Now().Sub(syncStart).Milliseconds())
 
 	return errors.Join(errs...)
 }
@@ -203,7 +205,7 @@ func (s *WorkspaceService) GetRecordingStatus(_ context.Context) recorder.Record
 
 // TranscribeRecording transcribes audioRelPath and appends ## Transcript into eventRelPath.
 func (s *WorkspaceService) TranscribeRecording(ctx context.Context, audioRelPath, eventRelPath string) (transcriber.TranscriptResult, error) {
-	started := time.Now()
+	started := s.clock.Now()
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
 		return transcriber.TranscriptResult{}, err
@@ -221,7 +223,7 @@ func (s *WorkspaceService) TranscribeRecording(ctx context.Context, audioRelPath
 			"mindId", active.Manifest.MindID,
 			"audioPath", audioRelPath,
 			"eventPath", eventRelPath,
-			"durationMs", time.Since(started).Milliseconds(),
+			"durationMs", s.clock.Now().Sub(started).Milliseconds(),
 			"err", err,
 		)
 		return transcriber.TranscriptResult{}, err
@@ -233,7 +235,7 @@ func (s *WorkspaceService) TranscribeRecording(ctx context.Context, audioRelPath
 		"provider", res.Provider,
 		"model", res.Model,
 		"segments", len(res.Segments),
-		"durationMs", time.Since(started).Milliseconds(),
+		"durationMs", s.clock.Now().Sub(started).Milliseconds(),
 	)
 	return res, nil
 }
@@ -537,7 +539,7 @@ func (s *WorkspaceService) buildAIService(ctx context.Context) (*ai.Service, str
 
 // AIRewrite returns a non-destructive rewrite + line diff preview.
 func (s *WorkspaceService) AIRewrite(ctx context.Context, text, instruction string) (ai.RewriteResult, error) {
-	started := time.Now()
+	started := s.clock.Now()
 	svc, mindID, cfg, err := s.buildAIService(ctx)
 	if err != nil {
 		s.logger.Error("AI rewrite setup failed", "mindId", mindID, "provider", cfg.Provider, "err", err)
@@ -545,7 +547,7 @@ func (s *WorkspaceService) AIRewrite(ctx context.Context, text, instruction stri
 	}
 	res, err := svc.Rewrite(ctx, ai.RewriteRequest{Text: text, Instruction: instruction})
 	if err != nil {
-		s.logger.Error("AI rewrite failed", "mindId", mindID, "provider", cfg.Provider, "durationMs", time.Since(started).Milliseconds(), "err", err)
+		s.logger.Error("AI rewrite failed", "mindId", mindID, "provider", cfg.Provider, "durationMs", s.clock.Now().Sub(started).Milliseconds(), "err", err)
 		return ai.RewriteResult{}, err
 	}
 	s.logger.Info("AI rewrite completed",
@@ -554,14 +556,14 @@ func (s *WorkspaceService) AIRewrite(ctx context.Context, text, instruction stri
 		"model", res.Model,
 		"inputTokens", res.InputTokens,
 		"outputTokens", res.OutputTokens,
-		"durationMs", time.Since(started).Milliseconds(),
+		"durationMs", s.clock.Now().Sub(started).Milliseconds(),
 	)
 	return res, nil
 }
 
 // AISummarize generates a bullet summary and optional suggested - [ ] todos.
 func (s *WorkspaceService) AISummarize(ctx context.Context, text string, extractTodos bool) (ai.SummaryResult, error) {
-	started := time.Now()
+	started := s.clock.Now()
 	svc, mindID, cfg, err := s.buildAIService(ctx)
 	if err != nil {
 		s.logger.Error("AI summarize setup failed", "mindId", mindID, "provider", cfg.Provider, "err", err)
@@ -569,7 +571,7 @@ func (s *WorkspaceService) AISummarize(ctx context.Context, text string, extract
 	}
 	res, err := svc.Summarize(ctx, ai.SummarizeRequest{Text: text, ExtractTodos: extractTodos})
 	if err != nil {
-		s.logger.Error("AI summarize failed", "mindId", mindID, "provider", cfg.Provider, "durationMs", time.Since(started).Milliseconds(), "err", err)
+		s.logger.Error("AI summarize failed", "mindId", mindID, "provider", cfg.Provider, "durationMs", s.clock.Now().Sub(started).Milliseconds(), "err", err)
 		return ai.SummaryResult{}, err
 	}
 	s.logger.Info("AI summarize completed",
@@ -579,14 +581,14 @@ func (s *WorkspaceService) AISummarize(ctx context.Context, text string, extract
 		"inputTokens", res.InputTokens,
 		"outputTokens", res.OutputTokens,
 		"todos", len(res.SuggestedTodos),
-		"durationMs", time.Since(started).Milliseconds(),
+		"durationMs", s.clock.Now().Sub(started).Milliseconds(),
 	)
 	return res, nil
 }
 
 // AIResearch synthesizes cited research into targetNotePath.
 func (s *WorkspaceService) AIResearch(ctx context.Context, prompt, targetNotePath string, webURLs []string) (ai.ResearchResult, error) {
-	started := time.Now()
+	started := s.clock.Now()
 	svc, mindID, cfg, err := s.buildAIService(ctx)
 	if err != nil {
 		s.logger.Error("AI research setup failed", "mindId", mindID, "provider", cfg.Provider, "err", err)
@@ -598,7 +600,7 @@ func (s *WorkspaceService) AIResearch(ctx context.Context, prompt, targetNotePat
 		WebURLs:        webURLs,
 	})
 	if err != nil {
-		s.logger.Error("AI research failed", "mindId", mindID, "provider", cfg.Provider, "targetNotePath", targetNotePath, "durationMs", time.Since(started).Milliseconds(), "err", err)
+		s.logger.Error("AI research failed", "mindId", mindID, "provider", cfg.Provider, "targetNotePath", targetNotePath, "durationMs", s.clock.Now().Sub(started).Milliseconds(), "err", err)
 		return ai.ResearchResult{}, err
 	}
 	s.logger.Info("AI research completed",
@@ -610,7 +612,7 @@ func (s *WorkspaceService) AIResearch(ctx context.Context, prompt, targetNotePat
 		"webSources", len(res.WebSources),
 		"inputTokens", res.InputTokens,
 		"outputTokens", res.OutputTokens,
-		"durationMs", time.Since(started).Milliseconds(),
+		"durationMs", s.clock.Now().Sub(started).Milliseconds(),
 	)
 	return res, nil
 }

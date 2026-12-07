@@ -60,6 +60,9 @@ type Dependencies struct {
 	GlobalSessionStore session.GlobalSessionStore
 	WindowDriver       session.NativeWindowDriver
 	WebPageFetcher     weblinks.PageFetcher
+	RemoteStoreFactory RemoteStoreFactory
+	S3RegionEndpoint   string
+	S3RegionClient     *http.Client
 	Updater            *UpdaterDeps
 	Dialog             DialogDriver
 	RestartApp         func() error
@@ -112,6 +115,18 @@ type HealthReport struct {
 	SyncState    string `json:"syncState,omitempty"`
 }
 
+// SystemServiceDeps groups explicit dependencies for SystemService.
+type SystemServiceDeps struct {
+	Clock      ports.Clock
+	Registry   mind.RegistryStore
+	Sessions   session.GlobalSessionStore
+	Updater    *updater.Service
+	Dialog     DialogDriver
+	RestartApp func() error
+	Logger     *slog.Logger
+	Workspace  *WorkspaceService
+}
+
 // SystemService exposes application lifecycle and health endpoints to Wails v3 bindings.
 type SystemService struct {
 	clock      ports.Clock
@@ -124,11 +139,16 @@ type SystemService struct {
 	workspace  *WorkspaceService
 }
 
-func NewSystemService(clock ports.Clock, registry mind.RegistryStore, sessions session.GlobalSessionStore) *SystemService {
+func NewSystemService(deps SystemServiceDeps) *SystemService {
 	return &SystemService{
-		clock:    clock,
-		registry: registry,
-		sessions: sessions,
+		clock:      deps.Clock,
+		registry:   deps.Registry,
+		sessions:   deps.Sessions,
+		updater:    deps.Updater,
+		dialog:     deps.Dialog,
+		restartApp: deps.RestartApp,
+		logger:     deps.Logger,
+		workspace:  deps.Workspace,
 	}
 }
 
@@ -361,16 +381,18 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		refactorSvc,
 		migrateSvc,
 		deps.SecretStore,
-		DefaultRemoteStoreFactory,
+		deps.RemoteStoreFactory,
 		deps.Clock,
 		deps.EventBus,
 		cfg.DefaultMindsDir,
 		logger,
 		MediaDeps{
-			CaptureDriver: recorder.NewOSCaptureDriver(),
-			CommandRunner: transcriber.ExecCommandRunner{},
-			HTTPClient:    newSafeHTTPClient(defaultMediaHTTPTimeout),
-			WebFetcher:    deps.WebPageFetcher,
+			CaptureDriver:    recorder.NewOSCaptureDriver(),
+			CommandRunner:    transcriber.ExecCommandRunner{},
+			HTTPClient:       newSafeHTTPClient(defaultMediaHTTPTimeout),
+			WebFetcher:       deps.WebPageFetcher,
+			S3RegionEndpoint: deps.S3RegionEndpoint,
+			S3RegionClient:   deps.S3RegionClient,
 		},
 	)
 	if err != nil {
@@ -400,12 +422,16 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		}
 	}
 
-	sysSvc := NewSystemService(deps.Clock, deps.MindRegistry, deps.GlobalSessionStore)
-	sysSvc.updater = updaterSvc
-	sysSvc.dialog = deps.Dialog
-	sysSvc.restartApp = deps.RestartApp
-	sysSvc.logger = logger
-	sysSvc.workspace = workspaceSvc
+	sysSvc := NewSystemService(SystemServiceDeps{
+		Clock:      deps.Clock,
+		Registry:   deps.MindRegistry,
+		Sessions:   deps.GlobalSessionStore,
+		Updater:    updaterSvc,
+		Dialog:     deps.Dialog,
+		RestartApp: deps.RestartApp,
+		Logger:     logger,
+		Workspace:  workspaceSvc,
+	})
 
 	return &Container{
 		Config:            cfg,

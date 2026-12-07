@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { formatTimePart, type TimeFormat } from "../../features/dateHelpers";
+import { formatTimePart, normalizeDisplayPath, type TimeFormat } from "../../features/dateHelpers";
 import type { ExplorerItem, ItemContextMenuTarget } from "./types";
 
 interface CalendarEventEntry {
@@ -49,7 +49,7 @@ export function localIsoDate(now: Date): string {
 
 function parseEventFileMetadata(item: ExplorerItem): CalendarEventEntry | null {
   if (item.isDir) return null;
-  const clean = item.path.replace(/\\/g, "/").replace(/^\/+/, "");
+  const clean = normalizeDisplayPath(item.path);
   const match = EVENT_PATH_RE.exec(clean);
   if (!match) return null;
   const [, date, hh, mm] = match;

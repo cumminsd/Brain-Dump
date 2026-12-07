@@ -9,6 +9,7 @@ import (
 	"io"
 	"log/slog"
 	stdsync "sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -598,5 +599,133 @@ func TestEngine_PrunesObsoleteBaseSnapshots(t *testing.T) {
 	}
 	if _, err := fs.ReadFile(ctx, ".braindump/sync-base/"+sha2); !errors.Is(err, ports.ErrFileNotFound) {
 		t.Fatalf("expected obsolete base snapshot %s to be pruned after delete, got err=%v", sha2, err)
+	}
+}
+
+func TestEngine_ResolveConflictsWithContent_ErrorPaths(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	eng, _, _, _, store := newTestSyncEnv(t)
+
+	// 1. Invalid resolution value.
+	_, err := eng.ResolveConflictsWithContent(ctx, "mind-1", false, store, map[string]sync.ConflictResolution{
+		"notes/a.md": sync.ConflictResolution("bogus"),
+	}, nil)
+	if !errors.Is(err, sync.ErrInvalidResolution) {
+		t.Fatalf("expected ErrInvalidResolution for bogus resolution, got %v", err)
+	}
+
+	// 2. ResolutionUseMerged without mergedContents entry.
+	_, err = eng.ResolveConflictsWithContent(ctx, "mind-1", false, store, map[string]sync.ConflictResolution{
+		"notes/a.md": sync.ResolutionUseMerged,
+	}, map[string]string{"notes/other.md": "hello"})
+	if !errors.Is(err, sync.ErrInvalidResolution) {
+		t.Fatalf("expected ErrInvalidResolution for missing merged content, got %v", err)
+	}
+
+	// 3. Nil RemoteStore fails fast.
+	_, err = eng.ResolveConflictsWithContent(ctx, "mind-1", false, nil, map[string]sync.ConflictResolution{
+		"notes/a.md": sync.ResolutionUseMerged,
+	}, map[string]string{"notes/a.md": "merged"})
+	if err == nil {
+		t.Fatal("expected error for nil RemoteStore")
+	}
+
+	// 4. E2EE enabled without master key fails with StateAuthError.
+	resAuth, err := eng.ResolveConflictsWithContent(ctx, "mind-missing-key", true, store, map[string]sync.ConflictResolution{
+		"notes/a.md": sync.ResolutionUseMerged,
+	}, map[string]string{"notes/a.md": "merged"})
+	if err == nil || resAuth.State != sync.StateAuthError {
+		t.Fatalf("expected StateAuthError for missing E2EE key, got state=%s err=%v", resAuth.State, err)
+	}
+}
+
+type concurrentBarrierStore struct {
+	remote.RemoteStore
+	inFlight atomic.Int32
+	maxSeen  atomic.Int32
+	barrier  chan struct{}
+	once     stdsync.Once
+}
+
+func (s *concurrentBarrierStore) GetObject(ctx context.Context, key string) ([]byte, error) {
+	cur := s.inFlight.Add(1)
+	for {
+		prev := s.maxSeen.Load()
+		if cur <= prev || s.maxSeen.CompareAndSwap(prev, cur) {
+			break
+		}
+	}
+	if cur >= 2 {
+		s.once.Do(func() { close(s.barrier) })
+	}
+	select {
+	case <-s.barrier:
+	case <-ctx.Done():
+		s.inFlight.Add(-1)
+		return nil, ctx.Err()
+	}
+	defer s.inFlight.Add(-1)
+	return s.RemoteStore.GetObject(ctx, key)
+}
+
+func TestEngine_ParallelConflictDownloads(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	engA, fsA, _, _, storeA := newTestSyncEnv(t)
+	engB := func() *sync.Engine {
+		fsB := testkit.NewInMemoryMindFS()
+		kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+		e, err := sync.NewEngine(sync.EngineDeps{
+			MindFS:     fsB,
+			KeyManager: kmB,
+			Clock:      testkit.NewFixedClock(time.Date(2026, 11, 29, 20, 0, 0, 0, time.UTC)),
+			EventBus:   testkit.NewInMemoryEventBus(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Seed 4 conflicting files on B.
+		for i := 0; i < 4; i++ {
+			p := fmt.Sprintf("notes/c-%d.md", i)
+			if err := fsB.WriteFileAtomic(ctx, p, []byte(fmt.Sprintf("local-%d", i)), ports.WriteScopeUser); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return e
+	}()
+
+	for i := 0; i < 4; i++ {
+		p := fmt.Sprintf("notes/c-%d.md", i)
+		if err := fsA.WriteFileAtomic(ctx, p, []byte(fmt.Sprintf("remote-%d", i)), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-1", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	barrierStore := &concurrentBarrierStore{
+		RemoteStore: storeA,
+		barrier:     make(chan struct{}),
+	}
+	res, err := engB.SyncOnce(ctx, "mind-1", false, barrierStore, nil)
+	if err != nil {
+		t.Fatalf("SyncOnce with parallel conflict downloads failed: %v", err)
+	}
+	if res.State != sync.StateConflict || len(res.Conflicts) != 4 {
+		t.Fatalf("expected 4 conflicts, got state=%s len=%d", res.State, len(res.Conflicts))
+	}
+	if barrierStore.maxSeen.Load() < 2 {
+		t.Fatalf("expected concurrent conflict downloads (>=2 in flight), maxSeen=%d", barrierStore.maxSeen.Load())
+	}
+	// Verify deterministic sorted order of conflicts.
+	for i, c := range res.Conflicts {
+		want := fmt.Sprintf("notes/c-%d.md", i)
+		if c.Path != want {
+			t.Fatalf("conflict[%d].Path = %q, want %q", i, c.Path, want)
+		}
 	}
 }

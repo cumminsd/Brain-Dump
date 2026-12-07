@@ -57,90 +57,6 @@ func (s *stubSecretStore) DeleteSecret(_ context.Context, key string) error {
 	return nil
 }
 
-func TestOpenAzureBucketWithSecrets_ValidatesAccountContainerAndSASToken(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	cases := []struct {
-		name      string
-		account   string
-		bucketURL string
-		token     string
-		wantSub   string
-	}{
-		{
-			name:      "invalid account uppercase",
-			account:   "BadAccount",
-			bucketURL: "azblob://valid-container",
-			token:     "sv=2021-06-08&sig=abc",
-			wantSub:   "account",
-		},
-		{
-			name:      "invalid account too short",
-			account:   "ab",
-			bucketURL: "azblob://valid-container",
-			token:     "sv=2021-06-08&sig=abc",
-			wantSub:   "account",
-		},
-		{
-			name:      "invalid account punctuation",
-			account:   "bad.account",
-			bucketURL: "azblob://valid-container",
-			token:     "sv=2021-06-08&sig=abc",
-			wantSub:   "account",
-		},
-		{
-			name:      "invalid container leading hyphen",
-			account:   "validaccount123",
-			bucketURL: "azblob://-bad-container",
-			token:     "sv=2021-06-08&sig=abc",
-			wantSub:   "container",
-		},
-		{
-			name:      "invalid container uppercase",
-			account:   "validaccount123",
-			bucketURL: "azblob://BadContainer",
-			token:     "sv=2021-06-08&sig=abc",
-			wantSub:   "container",
-		},
-		{
-			name:      "sas token with fragment",
-			account:   "validaccount123",
-			bucketURL: "azblob://valid-container",
-			token:     "sv=2021-06-08&sig=abc#evil",
-			wantSub:   "SAS",
-		},
-		{
-			name:      "sas token with whitespace",
-			account:   "validaccount123",
-			bucketURL: "azblob://valid-container",
-			token:     "sv=2021-06-08 sig=abc",
-			wantSub:   "SAS",
-		},
-	}
-
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			secrets := &stubSecretStore{
-				secrets: map[string]string{
-					syncTokenSecretKey("mind_1"): tc.token,
-				},
-			}
-			_, err := openAzureBucketWithSecrets(ctx, "mind_1", tc.bucketURL, storedSyncTarget{
-				BucketOrRepo:   tc.bucketURL,
-				RegionOrBranch: tc.account,
-			}, secrets)
-			if err == nil {
-				t.Fatalf("expected error for %s, got nil", tc.name)
-			}
-			if !strings.Contains(strings.ToLower(err.Error()), strings.ToLower(tc.wantSub)) {
-				t.Fatalf("error %q does not mention %q", err.Error(), tc.wantSub)
-			}
-		})
-	}
-}
-
 func TestMaskSecretPreview_ExposesOnlyLastFourForLongSecrets(t *testing.T) {
 	t.Parallel()
 
@@ -323,5 +239,95 @@ func TestTestSyncConnection_LogsWarnOnFailureAndCloserError(t *testing.T) {
 	logs2 := logBuf2.String()
 	if !strings.Contains(logs2, "access denied") || !strings.Contains(logs2, "close failed") {
 		t.Fatalf("expected WARN logs for manifest and closer failures, got: %s", logs2)
+	}
+}
+
+func TestNormalizeGitRemoteURL(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name    string
+		raw     string
+		want    string
+		wantErr bool
+	}{
+		{name: "shorthand owner/repo", raw: "octocat/braindump", want: "https://github.com/octocat/braindump.git"},
+		{name: "shorthand with .git", raw: "octocat/braindump.git", want: "https://github.com/octocat/braindump.git"},
+		{name: "https url", raw: "https://gitlab.com/team/vault.git", want: "https://gitlab.com/team/vault.git"},
+		{name: "empty", raw: "   ", wantErr: true},
+		{name: "http rejected", raw: "http://github.com/octocat/braindump.git", wantErr: true},
+		{name: "ssh rejected", raw: "ssh://git@github.com/octocat/braindump.git", wantErr: true},
+		{name: "local relative path rejected", raw: "./local/repo", wantErr: true},
+		{name: "multi-slash shorthand rejected", raw: "a/b/c", wantErr: true},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got, err := normalizeGitRemoteURL(tc.raw)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected error for %q, got %q", tc.raw, got)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("unexpected error for %q: %v", tc.raw, err)
+			}
+			if got != tc.want {
+				t.Fatalf("normalizeGitRemoteURL(%q) = %q, want %q", tc.raw, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestValidateBlobBucketURL_QueryAndFragmentRejected(t *testing.T) {
+	t.Parallel()
+
+	for _, p := range []mind.SyncProvider{mind.SyncProviderS3, mind.SyncProviderGCS, mind.SyncProviderAzure} {
+		if _, err := validateBlobBucketURL(p, "my-bucket?region=us-east-1", ""); err == nil {
+			t.Fatalf("expected query parameter rejection for provider %s", p)
+		}
+		if _, err := validateBlobBucketURL(p, "my-bucket#frag", ""); err == nil {
+			t.Fatalf("expected fragment rejection for provider %s", p)
+		}
+	}
+	got, err := validateBlobBucketURL(mind.SyncProviderS3, "my-bucket", "us-west-2")
+	if err != nil || got != "s3://my-bucket?region=us-west-2" {
+		t.Fatalf("unexpected S3 URL result: got=%q err=%v", got, err)
+	}
+	gotGCS, err := validateBlobBucketURL(mind.SyncProviderGCS, "gs://my-gcs-bucket", "")
+	if err != nil || gotGCS != "gs://my-gcs-bucket" {
+		t.Fatalf("unexpected GCS URL result: got=%q err=%v", gotGCS, err)
+	}
+}
+
+func TestMindPluginSearcher_UsesSQLiteFTS5(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws, _ := newSyncLoggingTestWorkspace(t, &stubSecretStore{}, nil)
+	if _, err := ws.CreateMind(ctx, "PluginSearchMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/alpha.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/alpha.md", "# Alpha\nQuantum entanglement notes.\n"); err != nil {
+		t.Fatal(err)
+	}
+	active := ws.mindSvc.ActiveMind()
+	searcher := mindPluginSearcher{mind: active, search: ws.search}
+
+	hits, err := searcher.SearchFTS(ctx, "entanglement", 5)
+	if err != nil {
+		t.Fatalf("SearchFTS failed: %v", err)
+	}
+	if len(hits) != 1 || hits[0].Path != "notes/alpha.md" {
+		t.Fatalf("expected 1 FTS hit for notes/alpha.md, got %+v", hits)
+	}
+	empty, err := searcher.SearchFTS(ctx, "   ", 5)
+	if err != nil || len(empty) != 0 {
+		t.Fatalf("expected empty query to return nil, got hits=%+v err=%v", empty, err)
 	}
 }

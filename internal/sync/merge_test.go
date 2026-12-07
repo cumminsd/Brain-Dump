@@ -330,3 +330,42 @@ func TestEngine_BinaryAndOversizedGuards(t *testing.T) {
 		t.Fatalf("expected IsBinary=true for >4MiB file conflict, got %+v", resBig)
 	}
 }
+
+func TestThreeWayMerge_OneSidedDeleteVsEditAndCRLFEdges(t *testing.T) {
+	t.Parallel()
+
+	// 1. One-sided delete of a middle line while remote edits a non-overlapping line -> clean merge.
+	base := "line1\nline2\nline3\nline4\n"
+	localDeleted := "line1\nline3\nline4\n"
+	remoteEdited := "line1\nline2\nline3\nline4-edited\n"
+	merged, hasConflict := sync.ThreeWayMerge(base, localDeleted, remoteEdited)
+	if hasConflict {
+		t.Fatalf("expected clean merge for non-overlapping one-sided delete vs edit, got:\n%s", merged)
+	}
+	if merged != "line1\nline3\nline4-edited\n" {
+		t.Fatalf("unexpected merged output: %q", merged)
+	}
+
+	// 2. One-sided delete of a line that the other side edited -> conflict.
+	localDeletedLine2 := "line1\nline3\n"
+	remoteEditedLine2 := "line1\nline2-modified\nline3\n"
+	conflictOut, isConflict := sync.ThreeWayMerge(base[:len("line1\nline2\nline3\n")], localDeletedLine2, remoteEditedLine2)
+	if !isConflict {
+		t.Fatalf("expected conflict when one side deletes a line the other side edited, got:\n%s", conflictOut)
+	}
+	if !strings.Contains(conflictOut, "<<<<<<< Local") || !strings.Contains(conflictOut, "line2-modified") {
+		t.Fatalf("expected conflict markers with remote edit, got:\n%s", conflictOut)
+	}
+
+	// 3. One-sided full deletion vs no-op remote -> clean empty output.
+	fullDel, fullDelConflict := sync.ThreeWayMerge("only\n", "", "only\n")
+	if fullDelConflict || fullDel != "" {
+		t.Fatalf("expected clean full deletion, got conflict=%v out=%q", fullDelConflict, fullDel)
+	}
+
+	// 4. Empty base where one side is empty and the other adds content -> clean merge.
+	addOnly, addConflict := sync.ThreeWayMerge("", "", "added\r\n")
+	if addConflict || addOnly != "added\n" {
+		t.Fatalf("expected clean CRLF-normalized addition from empty base, got conflict=%v out=%q", addConflict, addOnly)
+	}
+}

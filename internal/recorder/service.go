@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -128,14 +130,41 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 		s.bus.Emit(TopicRecorderStatus, RecordingStatus{Active: false})
 	}()
 
-	mic, speaker, err := active.session.Stop()
-	if err != nil {
-		return RecordingResult{}, err
-	}
-
-	wavBytes, err := EncodeDualChannelWAV(mic, speaker, active.sampleRate)
-	if err != nil {
-		return RecordingResult{}, err
+	var (
+		sampleCount int
+		wavBytes    []byte
+	)
+	if sc, ok := active.session.(StreamingCaptureSession); ok {
+		tmpWav, err := os.CreateTemp("", "braindump-wav-*.wav")
+		if err != nil {
+			return RecordingResult{}, err
+		}
+		tmpName := tmpWav.Name()
+		defer func() {
+			_ = tmpWav.Close()
+			_ = os.Remove(tmpName)
+		}()
+		sampleCount, _, err = sc.StopToWAV(tmpWav, active.sampleRate)
+		if err != nil {
+			return RecordingResult{}, err
+		}
+		if _, err := tmpWav.Seek(0, io.SeekStart); err != nil {
+			return RecordingResult{}, err
+		}
+		wavBytes, err = io.ReadAll(tmpWav)
+		if err != nil {
+			return RecordingResult{}, err
+		}
+	} else {
+		mic, speaker, err := active.session.Stop()
+		if err != nil {
+			return RecordingResult{}, err
+		}
+		wavBytes, err = EncodeDualChannelWAV(mic, speaker, active.sampleRate)
+		if err != nil {
+			return RecordingResult{}, err
+		}
+		sampleCount = max(len(mic), len(speaker))
 	}
 
 	if err := s.fs.WriteFileAtomic(ctx, active.assetPath, wavBytes, ports.WriteScopeUser); err != nil {
@@ -157,7 +186,7 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 		StoppedAt:   stoppedAt,
 		Duration:    stoppedAt.Sub(active.startedAt),
 		SampleRate:  active.sampleRate,
-		SampleCount: max(len(mic), len(speaker)),
+		SampleCount: sampleCount,
 		SizeBytes:   len(wavBytes),
 	}, nil
 }

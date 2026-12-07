@@ -88,6 +88,7 @@ type coordHarness struct {
 	bus    *testkit.InMemoryEventBus
 	fsFor  func(mindPath string) *switchableFS
 	errs   func() []session.SessionErrorEvent
+	errCh  chan session.SessionErrorEvent
 }
 
 func newCoordHarness(t *testing.T) *coordHarness {
@@ -126,16 +127,21 @@ func newCoordHarness(t *testing.T) *coordHarness {
 
 	var mu sync.Mutex
 	var got []session.SessionErrorEvent
+	errCh := make(chan session.SessionErrorEvent, 16)
 	unsub := bus.Subscribe(session.TopicSessionError, func(p any) {
 		if ev, ok := p.(session.SessionErrorEvent); ok {
 			mu.Lock()
 			got = append(got, ev)
 			mu.Unlock()
+			select {
+			case errCh <- ev:
+			default:
+			}
 		}
 	})
 	t.Cleanup(unsub)
 
-	h.coord, h.mgr, h.driver, h.bus = coord, mgr, driver, bus
+	h.coord, h.mgr, h.driver, h.bus, h.errCh = coord, mgr, driver, bus, errCh
 	h.errs = func() []session.SessionErrorEvent {
 		mu.Lock()
 		defer mu.Unlock()
@@ -275,9 +281,10 @@ func TestWindowCoordinator_SurfacesDriverAndPersistErrorsAsSessionError(t *testi
 		h := newCoordHarness(t)
 		h.fsFor("/minds/a").setFailing(true)
 		h.mgr.ScheduleSave("/minds/a", twoPaneWorkspace(), session.UISession{})
-		deadline := time.Now().Add(opTimeout)
-		for len(h.errs()) == 0 && time.Now().Before(deadline) {
-			time.Sleep(5 * time.Millisecond)
+		select {
+		case <-h.errCh:
+		case <-time.After(opTimeout):
+			t.Fatal("timed out waiting for debounced flush session.error")
 		}
 		assertSessionError(t, h.errs(), "flush")
 	})

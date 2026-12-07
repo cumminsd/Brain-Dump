@@ -191,4 +191,37 @@ describe("useAutoSync", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("starts syncing immediately and on interval when enabled transitions from false to true", async () => {
+    const onSync = vi.fn().mockResolvedValue(undefined);
+    const { rerender } = renderHook(
+      ({ enabled, syncKey }: { enabled: boolean; syncKey: string }) =>
+        useAutoSync({
+          enabled,
+          syncKey,
+          debounceMs: 1000,
+          intervalMs: 5000,
+          onSync,
+        }),
+      { initialProps: { enabled: false, syncKey: "mind-1" } },
+    );
+
+    await act(async () => {
+      vi.advanceTimersByTime(10_000);
+      await Promise.resolve();
+    });
+    expect(onSync).not.toHaveBeenCalled();
+
+    rerender({ enabled: true, syncKey: "mind-1" });
+    await act(async () => {
+      await Promise.resolve();
+    });
+    expect(onSync).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(5000);
+      await Promise.resolve();
+    });
+    expect(onSync).toHaveBeenCalledTimes(2);
+  });
 });

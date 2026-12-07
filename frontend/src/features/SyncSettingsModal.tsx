@@ -51,6 +51,7 @@ interface ProviderFieldMeta {
   regionRequiredMessage: string;
   accessKeyLabel: string;
   showSecretKey: boolean;
+  setupGuideTitle: string;
 }
 
 const PROVIDER_META: Record<Exclude<SyncProvider, "">, ProviderFieldMeta> = {
@@ -62,6 +63,7 @@ const PROVIDER_META: Record<Exclude<SyncProvider, "">, ProviderFieldMeta> = {
     regionRequiredMessage: "Region is required.",
     accessKeyLabel: "Access Key ID",
     showSecretKey: true,
+    setupGuideTitle: "AWS S3 Setup Guide & IAM Policy",
   },
   gcs: {
     bucketOrRepoLabel: "Bucket Name",
@@ -71,6 +73,7 @@ const PROVIDER_META: Record<Exclude<SyncProvider, "">, ProviderFieldMeta> = {
     regionRequiredMessage: "Region is required.",
     accessKeyLabel: "Service Account JSON (optional if using ADC)",
     showSecretKey: false,
+    setupGuideTitle: "GCP Cloud Storage Setup Guide",
   },
   azure: {
     bucketOrRepoLabel: "Container Name",
@@ -80,6 +83,7 @@ const PROVIDER_META: Record<Exclude<SyncProvider, "">, ProviderFieldMeta> = {
     regionRequiredMessage: "Storage account is required.",
     accessKeyLabel: "Account Key or SAS Token",
     showSecretKey: false,
+    setupGuideTitle: "Azure Blob Setup Guide",
   },
   git: {
     bucketOrRepoLabel: "Repository",
@@ -89,6 +93,7 @@ const PROVIDER_META: Record<Exclude<SyncProvider, "">, ProviderFieldMeta> = {
     regionRequiredMessage: "Branch is required.",
     accessKeyLabel: "Personal Access Token",
     showSecretKey: false,
+    setupGuideTitle: "GitHub Setup Guide",
   },
 };
 
@@ -286,42 +291,10 @@ export function SyncSettingsPanel({
     }
   };
 
-  const handleTestConnection = async () => {
-    if (!onTestConnection || isBusy) {
-      return;
-    }
-    setIsBusy(true);
-    setError(null);
-    setTestSuccessMessage(null);
-    try {
-      const payload = buildPayload();
-      if (payload.config.provider === "s3" && payload.config.regionOrBranch === "") {
-        payload.config.regionOrBranch = await resolveS3RegionIfNeeded();
-      }
-      const validationError = validateSyncSettings(
-        payload.config,
-        payload.credentials.e2eePassphrase,
-        hasSavedPassphrase,
-      );
-      if (validationError) {
-        setError(validationError);
-        return;
-      }
-      const result = await onTestConnection(payload.config, payload.credentials);
-      if (result.ok) {
-        setTestSuccessMessage(result.message);
-      } else {
-        setError(result.message);
-      }
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Connection test failed");
-    } finally {
-      setIsBusy(false);
-    }
-  };
-
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const runWithValidatedPayload = async (
+    action: (config: SyncSettingsConfig, credentials: SyncCredentialsInput) => Promise<void>,
+    fallbackError: string,
+  ) => {
     if (isBusy) {
       return;
     }
@@ -342,37 +315,41 @@ export function SyncSettingsPanel({
         setError(validationError);
         return;
       }
-      await onSave(payload.config, payload.credentials);
-      onSaved?.();
+      await action(payload.config, payload.credentials);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to save sync settings");
+      setError(err instanceof Error ? err.message : fallbackError);
     } finally {
       setIsBusy(false);
     }
   };
 
-  const handleBucketBlur = async () => {
-    if (provider !== "s3" || !onDetectS3Region || isBusy) {
+  const handleTestConnection = async () => {
+    if (!onTestConnection) {
       return;
     }
-    const bucket = bucketOrRepo.trim();
-    if (!bucket) {
-      return;
-    }
-    setIsDetectingRegion(true);
-    setRegionDetectError(null);
-    try {
-      const detected = (await onDetectS3Region(bucket)).trim();
-      if (detected) {
-        setRegionOrBranch(detected);
+    await runWithValidatedPayload(async (syncConfig, credentials) => {
+      const result = await onTestConnection(syncConfig, credentials);
+      if (result.ok) {
+        setTestSuccessMessage(result.message);
+      } else {
+        setError(result.message);
       }
-    } catch (err) {
-      console.warn(`[SyncSettingsModal] Failed to detect S3 region for bucket "${bucket}":`, err);
-      const message = err instanceof Error && err.message ? err.message : "Could not detect region";
-      setRegionDetectError(message);
-    } finally {
-      setIsDetectingRegion(false);
+    }, "Connection test failed");
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await runWithValidatedPayload(async (syncConfig, credentials) => {
+      await onSave(syncConfig, credentials);
+      onSaved?.();
+    }, "Failed to save sync settings");
+  };
+
+  const handleBucketBlur = async () => {
+    if (isBusy) {
+      return;
     }
+    await resolveS3RegionIfNeeded();
   };
 
   const meta = provider !== "" ? PROVIDER_META[provider] : null;
@@ -567,13 +544,7 @@ export function SyncSettingsPanel({
                     fontSize: "12px",
                   }}
                 >
-                  {provider === "s3"
-                    ? "AWS S3 Setup Guide & IAM Policy"
-                    : provider === "gcs"
-                      ? "GCP Cloud Storage Setup Guide"
-                      : provider === "azure"
-                        ? "Azure Blob Setup Guide"
-                        : "GitHub Setup Guide"}
+                  {meta.setupGuideTitle}
                 </button>
               </div>
 
@@ -600,13 +571,7 @@ export function SyncSettingsPanel({
                   >
                     <div className="bd-daily-card-header">
                       <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-link-color, #61afef)" }}>
-                        {provider === "s3"
-                          ? "AWS S3 Setup Guide & IAM Policy"
-                          : provider === "gcs"
-                            ? "GCP Cloud Storage Setup Guide"
-                            : provider === "azure"
-                              ? "Azure Blob Setup Guide"
-                              : "GitHub Setup Guide"}
+                        {meta.setupGuideTitle}
                       </span>
                       <button
                         type="button"

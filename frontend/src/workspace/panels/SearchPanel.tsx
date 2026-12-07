@@ -1,5 +1,5 @@
 import { type FormEvent, useCallback, useEffect, useRef, useState } from "react";
-import { formatFileDisplayName, type TimeFormat } from "../../features/dateHelpers";
+import { formatFileDisplayName, normalizeDisplayPath, type TimeFormat } from "../../features/dateHelpers";
 import { ThemeIcon } from "../../theme";
 
 export interface LeftPanelSearchHit {
@@ -194,7 +194,7 @@ export function SearchPanel({
       )}
       <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
         {searchHits.map((hit) => {
-          const normalizedPath = hit.path.replace(/\\/g, "/").replace(/^(?:\.\/|\/)+/, "");
+          const normalizedPath = normalizeDisplayPath(hit.path);
           const isEventHit = normalizedPath.startsWith("events/");
           const displayLabel = isEventHit
             ? formatFileDisplayName(normalizedPath, {

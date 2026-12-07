@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/adapters/localfs"
+	remoteadapter "github.com/darin/braindump/internal/adapters/remote"
 	"github.com/darin/braindump/internal/adapters/system"
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
@@ -483,8 +484,9 @@ func main() {
 	}
 
 	var app *application.App
+	clock := system.NewRealClock()
 	container, err := bootstrap.BuildContainer(ctx, cfg, bootstrap.Dependencies{
-		Clock:              system.NewRealClock(),
+		Clock:              clock,
 		SecretStore:        secretStore,
 		EventBus:           bus,
 		BrowserOpener:      system.NewOSBrowserOpener(),
@@ -494,6 +496,7 @@ func main() {
 		GlobalSessionStore: globalSessionStore,
 		WindowDriver:       winDriver,
 		WebPageFetcher:     webPageFetcher,
+		RemoteStoreFactory: remoteadapter.NewDefaultRemoteStoreFactory(clock),
 		Updater:            buildUpdaterDeps(cfg, logger),
 		Dialog:             dialogDriver,
 		RestartApp: func() error {

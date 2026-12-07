@@ -1,4 +1,4 @@
-import { formatEventDisplayName, type TimeFormat } from "../features/dateHelpers";
+import { formatEventDisplayName, normalizeDisplayPath, type TimeFormat } from "../features/dateHelpers";
 
 export interface CursorPosition {
   line: number;
@@ -114,7 +114,7 @@ function basenameOfPath(uri: string): string {
   if (uri === "todos://board") {
     return "Todos";
   }
-  const normalized = uri.replace(/\\/g, "/").replace(/\/+$/, "");
+  const normalized = normalizeDisplayPath(uri).replace(/\/+$/, "");
   const idx = normalized.lastIndexOf("/");
   return idx >= 0 ? normalized.slice(idx + 1) : normalized;
 }
@@ -137,7 +137,7 @@ export function formatTabTitle(uriOrTitle: string, timeFormat?: TimeFormat): str
 }
 
 function normalizeRelPath(raw: string): string {
-  const normalized = raw.trim().replace(/\\/g, "/").replace(/^(?:\.\/|\/)+|\/+$/g, "");
+  const normalized = normalizeDisplayPath(raw).replace(/\/+$/, "");
   if (!normalized) {
     return "";
   }

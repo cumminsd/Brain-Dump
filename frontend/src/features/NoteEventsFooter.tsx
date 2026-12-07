@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { parseTimestampMs } from "./dateHelpers";
+import { sortLinkedEventsNewestFirst } from "../editor/eventsFooterParser";
 import { EventCard } from "./EventCard";
 import { useOptimisticTodoToggle } from "./useOptimisticTodoToggle";
 import type { LinkedEventEntry, NoteEventsFooterProps } from "./types";
@@ -101,13 +101,7 @@ export function NoteEventsFooter({
   const { isCompleted, toggleError, handleToggle } = useOptimisticTodoToggle(onToggleTodo);
 
   // Hybrid Note ## Events footer must strictly sort newest at top.
-  // Precompute timestamps once per event so sorting large lists avoids O(N log N) regex/Date.parse calls.
-  const sortedEvents = useMemo(() => {
-    return events
-      .map((event) => ({ event, ts: parseTimestampMs(event.createdAt) }))
-      .sort((a, b) => b.ts - a.ts)
-      .map((item) => item.event);
-  }, [events]);
+  const sortedEvents = useMemo(() => sortLinkedEventsNewestFirst(events), [events]);
 
   const supportsIntersectionObserver = typeof IntersectionObserver !== "undefined";
   const INITIAL_RENDER_COUNT = 12;

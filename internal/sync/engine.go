@@ -38,6 +38,34 @@ type localSyncState struct {
 	FileStats    map[string]localFileStat `json:"fileStats,omitempty"`
 }
 
+type decodedEntry struct {
+	remoteKey string
+	entry     remote.RemoteFileEntry
+	plainSHA  string
+	plainSize int64
+}
+
+type localFile struct {
+	sha256  string
+	modTime time.Time
+	size    int64
+}
+
+type plannedAction struct {
+	kind       string // "upload", "download", "delete_remote", "delete_local", "keep_both", "write_and_upload", "noop"
+	relPath    string
+	loc        localFile
+	rem        decodedEntry
+	copyPath   string
+	mergedData []byte
+}
+
+type transferError struct {
+	state State
+	label string
+	err   error
+}
+
 type encryptedFileMeta struct {
 	SHA256    string `json:"sha256"`
 	SizeBytes int64  `json:"sizeBytes"`
@@ -186,79 +214,14 @@ func (e *Engine) syncInternal(
 		return e.failWithState(mindID, StateAuthError, "Sync State Error", err)
 	}
 
-	type decodedEntry struct {
-		remoteKey string
-		entry     remote.RemoteFileEntry
-		plainSHA  string
-		plainSize int64
-	}
-	remoteByPlain := make(map[string]decodedEntry, len(manifest.Files))
-	for rawKey, entry := range manifest.Files {
-		plainPath := rawKey
-		plainSHA := entry.SHA256
-		plainSize := entry.SizeBytes
-		if cipher != nil {
-			decPath, decErr := cipher.DecryptString(rawKey)
-			if decErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Auth / Config Error", fmt.Errorf("decrypt remote manifest path: %w", decErr))
-			}
-			plainPath = decPath
-			if entry.EncryptedMeta != "" {
-				decMetaJSON, metaErr := cipher.DecryptString(entry.EncryptedMeta)
-				if metaErr != nil {
-					return e.failWithState(mindID, StateAuthError, "Auth / Config Error", fmt.Errorf("decrypt remote file metadata: %w", metaErr))
-				}
-				var meta encryptedFileMeta
-				if uErr := json.Unmarshal([]byte(decMetaJSON), &meta); uErr != nil {
-					return e.failWithState(mindID, StateAuthError, "Auth / Config Error", fmt.Errorf("decode remote file metadata: %w", uErr))
-				}
-				plainSHA = meta.SHA256
-				plainSize = meta.SizeBytes
-			}
-		}
-		remoteByPlain[plainPath] = decodedEntry{
-			remoteKey: rawKey,
-			entry:     entry,
-			plainSHA:  plainSHA,
-			plainSize: plainSize,
-		}
+	remoteByPlain, err := e.decodeRemoteManifest(manifest, cipher)
+	if err != nil {
+		return e.failWithState(mindID, StateAuthError, "Auth / Config Error", err)
 	}
 
-	// Stream SHA-256 of local files without loading all binary assets into RAM simultaneously.
-	localEntries, err := e.fs.ListFiles(ctx)
+	localByPath, localEntries, err := e.scanLocalFiles(ctx, state)
 	if err != nil {
 		return e.failWithState(mindID, StateAuthError, "Local Read Error", err)
-	}
-	type localFile struct {
-		sha256  string
-		modTime time.Time
-		size    int64
-	}
-	localByPath := make(map[string]localFile)
-	for _, entry := range localEntries {
-		if entry.RelPath == ".braindump" || strings.HasPrefix(entry.RelPath, ".braindump/") {
-			continue
-		}
-		if prev, ok := state.FileStats[entry.RelPath]; ok &&
-			prev.SHA256 != "" &&
-			prev.SizeBytes == entry.SizeBytes &&
-			prev.ModTimeUnixNano == entry.ModTime.UnixNano() {
-			localByPath[entry.RelPath] = localFile{
-				sha256:  prev.SHA256,
-				modTime: entry.ModTime,
-				size:    entry.SizeBytes,
-			}
-			continue
-		}
-		sum, size, hashErr := e.hashLocalFile(ctx, entry.RelPath)
-		if hashErr != nil {
-			return e.failWithState(mindID, StateAuthError, "Local Read Error", hashErr)
-		}
-		localByPath[entry.RelPath] = localFile{
-			sha256:  sum,
-			modTime: entry.ModTime,
-			size:    size,
-		}
 	}
 
 	pendingDeleteSet := make(map[string]struct{}, len(pendingDeletes))
@@ -269,186 +232,13 @@ func (e *Engine) syncInternal(
 		}
 	}
 
-	allPathsSet := make(map[string]struct{})
-	for p := range localByPath {
-		allPathsSet[p] = struct{}{}
-	}
-	for p := range remoteByPlain {
-		allPathsSet[p] = struct{}{}
-	}
-	for p := range pendingDeleteSet {
-		allPathsSet[p] = struct{}{}
-	}
-	allPaths := make([]string, 0, len(allPathsSet))
-	for p := range allPathsSet {
-		allPaths = append(allPaths, p)
-	}
-	sort.Strings(allPaths)
-
-	type plannedAction struct {
-		kind       string // "upload", "download", "delete_remote", "delete_local", "keep_both", "write_and_upload", "noop"
-		relPath    string
-		loc        localFile
-		rem        decodedEntry
-		copyPath   string
-		mergedData []byte
-	}
-
+	allPaths := collectSortedPaths(localByPath, remoteByPlain, pendingDeleteSet)
 	now := e.clock.Now().UTC()
-	var actions []plannedAction
-	var conflicts []ConflictItem
 
 	// Phase 1: Plan all actions and detect ALL conflicts BEFORE mutating local disk or uploading.
-	for _, relPath := range allPaths {
-		loc, hasLocal := localByPath[relPath]
-		rem, hasRemote := remoteByPlain[relPath]
-		knownSHA := state.KnownSHA256[relPath]
-		_, isExplicitDel := pendingDeleteSet[relPath]
-		// Infer local deletion if file was previously synced and is now absent locally.
-		isLocalDeleted := !hasLocal && (isExplicitDel || (knownSHA != "" && hasRemote && !rem.entry.Deleted && rem.plainSHA == knownSHA))
-
-		if isLocalDeleted {
-			if hasRemote && !rem.entry.Deleted {
-				actions = append(actions, plannedAction{kind: "delete_remote", relPath: relPath, rem: rem})
-			} else if hasRemote {
-				actions = append(actions, plannedAction{kind: "noop", relPath: relPath, rem: rem})
-			}
-			continue
-		}
-
-		if hasRemote && rem.entry.Deleted {
-			if !hasLocal {
-				actions = append(actions, plannedAction{kind: "noop", relPath: relPath, rem: rem})
-				continue
-			}
-			if loc.sha256 == knownSHA {
-				actions = append(actions, plannedAction{kind: "delete_local", relPath: relPath, rem: rem})
-				continue
-			}
-			// Deleted remotely AND modified locally -> conflict unless resolved.
-			if res, hasRes := resolutions[relPath]; hasRes {
-				switch res {
-				case ResolutionKeepLocal:
-					actions = append(actions, plannedAction{kind: "upload", relPath: relPath, loc: loc, rem: rem})
-				case ResolutionKeepRemote:
-					actions = append(actions, plannedAction{kind: "delete_local", relPath: relPath, rem: rem})
-				case ResolutionKeepBoth:
-					copyPath := uniqueConflictCopyPath(relPath, now, localByPath)
-					actions = append(actions, plannedAction{kind: "delete_local_keep_copy", relPath: relPath, loc: loc, rem: rem, copyPath: copyPath})
-				}
-				continue
-			}
-			localPreview, _ := e.readPreview(ctx, relPath)
-			conflicts = append(conflicts, ConflictItem{
-				Path:            relPath,
-				LocalUpdatedAt:  loc.modTime,
-				RemoteUpdatedAt: rem.entry.UpdatedAt,
-				LocalPreview:    localPreview,
-				RemotePreview:   "[deleted remotely]",
-			})
-			continue
-		}
-
-		if hasLocal && !hasRemote {
-			actions = append(actions, plannedAction{kind: "upload", relPath: relPath, loc: loc})
-			continue
-		}
-
-		if !hasLocal && hasRemote && !rem.entry.Deleted {
-			actions = append(actions, plannedAction{kind: "download", relPath: relPath, rem: rem})
-			continue
-		}
-
-		if hasLocal && hasRemote && !rem.entry.Deleted {
-			if loc.sha256 == rem.plainSHA {
-				actions = append(actions, plannedAction{kind: "noop", relPath: relPath, loc: loc, rem: rem})
-				continue
-			}
-			if knownSHA != "" && loc.sha256 == knownSHA && rem.plainSHA != knownSHA {
-				actions = append(actions, plannedAction{kind: "download", relPath: relPath, rem: rem})
-				continue
-			}
-			if knownSHA != "" && rem.plainSHA == knownSHA && loc.sha256 != knownSHA {
-				actions = append(actions, plannedAction{kind: "upload", relPath: relPath, loc: loc, rem: rem})
-				continue
-			}
-
-			if res, hasRes := resolutions[relPath]; hasRes {
-				switch res {
-				case ResolutionKeepLocal:
-					actions = append(actions, plannedAction{kind: "upload", relPath: relPath, loc: loc, rem: rem})
-				case ResolutionKeepRemote:
-					actions = append(actions, plannedAction{kind: "download", relPath: relPath, rem: rem})
-				case ResolutionKeepBoth:
-					copyPath := uniqueConflictCopyPath(relPath, now, localByPath)
-					actions = append(actions, plannedAction{kind: "keep_both", relPath: relPath, loc: loc, rem: rem, copyPath: copyPath})
-				case ResolutionUseMerged:
-					mergedText := mergedContents[relPath]
-					actions = append(actions, plannedAction{kind: "write_and_upload", relPath: relPath, loc: loc, rem: rem, mergedData: []byte(mergedText)})
-				}
-				continue
-			}
-
-			localRaw, localReadErr := e.fs.ReadFile(ctx, relPath)
-			localPreview := ""
-			if localReadErr == nil {
-				localPreview = previewText(localRaw, 400)
-			}
-
-			var remotePlain []byte
-			var dlErr error
-			remotePreview := "[unavailable]"
-			remotePlain, dlErr = e.downloadRemoteFile(ctx, rem.entry.ObjectKey, rem.plainSHA, cipher, store)
-			if dlErr != nil {
-				e.logger.Warn("failed fetching remote conflict preview", "path", relPath, "err", dlErr)
-				remotePreview = fmt.Sprintf("[preview unavailable: %v]", dlErr)
-			} else {
-				remotePreview = previewText(remotePlain, 400)
-			}
-
-			item := ConflictItem{
-				Path:            relPath,
-				LocalUpdatedAt:  loc.modTime,
-				RemoteUpdatedAt: rem.entry.UpdatedAt,
-				LocalPreview:    localPreview,
-				RemotePreview:   remotePreview,
-			}
-
-			if localReadErr == nil && dlErr == nil && isMergeableText(relPath, localRaw) && isMergeableText(relPath, remotePlain) {
-				item.LocalContent = string(localRaw)
-				item.RemoteContent = string(remotePlain)
-				baseText := ""
-				if knownSHA != "" {
-					if baseRaw, ok := e.loadBaseSnapshot(ctx, knownSHA); ok && isMergeableText(relPath, baseRaw) {
-						baseText = string(baseRaw)
-						item.BaseContent = baseText
-						mergedText, hasConflict := ThreeWayMerge(baseText, item.LocalContent, item.RemoteContent)
-						if !hasConflict {
-							actions = append(actions, plannedAction{
-								kind:       "write_and_upload",
-								relPath:    relPath,
-								loc:        loc,
-								rem:        rem,
-								mergedData: []byte(mergedText),
-							})
-							continue
-						}
-						item.MergedPreview = mergedText
-					} else {
-						mergedText, _ := ThreeWayMerge("", item.LocalContent, item.RemoteContent)
-						item.MergedPreview = mergedText
-					}
-				} else {
-					mergedText, _ := ThreeWayMerge("", item.LocalContent, item.RemoteContent)
-					item.MergedPreview = mergedText
-				}
-			} else {
-				item.IsBinary = true
-			}
-
-			conflicts = append(conflicts, item)
-		}
-	}
+	actions, conflicts := e.planSyncActions(
+		ctx, allPaths, localByPath, remoteByPlain, state, pendingDeleteSet, resolutions, mergedContents, cipher, store, now,
+	)
 
 	if len(conflicts) > 0 {
 		e.logger.Info("sync conflicts detected", "mindId", mindID, "conflicts", len(conflicts))
@@ -476,8 +266,10 @@ func (e *Engine) syncInternal(
 	nextKnown := make(map[string]string, len(actions))
 	var result SyncResult
 	progress := 0
-
-	emitProgress := func() {
+	var progMu stdsync.Mutex
+	emitProgressSafe := func() {
+		progMu.Lock()
+		defer progMu.Unlock()
 		progress++
 		e.emitStatus(StatusEvent{
 			MindID:   mindID,
@@ -489,199 +281,20 @@ func (e *Engine) syncInternal(
 	}
 
 	// Phase 2: Execute planned transfers.
-	var stateMu stdsync.Mutex
-	var progMu stdsync.Mutex
-	emitProgressSafe := func() {
-		progMu.Lock()
-		defer progMu.Unlock()
-		emitProgress()
-	}
-
 	var concurrentIdxs []int
 	for idx, act := range actions {
 		if act.kind == "upload" || act.kind == "download" {
 			concurrentIdxs = append(concurrentIdxs, idx)
 			continue
 		}
-		switch act.kind {
-		case "noop":
-			if act.rem.remoteKey != "" {
-				nextFiles[act.rem.remoteKey] = act.rem.entry
-			}
-			if act.loc.sha256 != "" {
-				nextKnown[act.relPath] = act.loc.sha256
-				e.ensureBaseSnapshotFromDisk(ctx, act.relPath, act.loc.sha256)
-			}
-
-		case "delete_remote":
-			act.rem.entry.Deleted = true
-			act.rem.entry.UpdatedAt = now
-			nextFiles[act.rem.remoteKey] = act.rem.entry
-			result.Deleted++
-			emitProgress()
-
-		case "delete_local":
-			if rmErr := e.fs.Remove(ctx, act.relPath, writeScopeForPath(act.relPath)); rmErr != nil && !errors.Is(rmErr, ports.ErrFileNotFound) {
-				return e.failWithState(mindID, StateAuthError, "Local Delete Error", rmErr)
-			}
-			nextFiles[act.rem.remoteKey] = act.rem.entry
-			result.Deleted++
-			emitProgress()
-
-		case "delete_local_keep_copy":
-			raw, readErr := e.fs.ReadFile(ctx, act.relPath)
-			if readErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Local Read Error", readErr)
-			}
-			if wErr := e.fs.WriteFileAtomic(ctx, act.copyPath, raw, writeScopeForPath(act.copyPath)); wErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Local Write Error", wErr)
-			}
-			copyEntry, copyKey, upErr := e.uploadLocalFile(ctx, act.copyPath, raw, act.loc.sha256, "", cipher, store, now)
-			if upErr != nil {
-				return e.failWithState(mindID, StateOffline, "Upload Failed", upErr)
-			}
-			nextFiles[copyKey] = copyEntry
-			nextKnown[act.copyPath] = act.loc.sha256
-			result.Uploaded++
-
-			if rmErr := e.fs.Remove(ctx, act.relPath, writeScopeForPath(act.relPath)); rmErr != nil && !errors.Is(rmErr, ports.ErrFileNotFound) {
-				return e.failWithState(mindID, StateAuthError, "Local Delete Error", rmErr)
-			}
-			nextFiles[act.rem.remoteKey] = act.rem.entry
-			result.Deleted++
-			emitProgress()
-
-		case "upload", "download":
-			// Handled concurrently in the bounded worker pool below.
-
-		case "write_and_upload":
-			if wErr := e.fs.WriteFileAtomic(ctx, act.relPath, act.mergedData, writeScopeForPath(act.relPath)); wErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Local Write Error", wErr)
-			}
-			mergedSHA := sha256Hex(act.mergedData)
-			entry, rKey, upErr := e.uploadLocalFile(ctx, act.relPath, act.mergedData, mergedSHA, act.rem.remoteKey, cipher, store, now)
-			if upErr != nil {
-				return e.failWithState(mindID, StateOffline, "Upload Failed", upErr)
-			}
-			nextFiles[rKey] = entry
-			nextKnown[act.relPath] = mergedSHA
-			e.saveBaseSnapshot(ctx, act.relPath, mergedSHA, act.mergedData)
-			result.Uploaded++
-			emitProgressSafe()
-
-		case "keep_both":
-			raw, readErr := e.fs.ReadFile(ctx, act.relPath)
-			if readErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Local Read Error", readErr)
-			}
-			if wErr := e.fs.WriteFileAtomic(ctx, act.copyPath, raw, writeScopeForPath(act.copyPath)); wErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Local Write Error", wErr)
-			}
-			copyEntry, copyKey, upErr := e.uploadLocalFile(ctx, act.copyPath, raw, act.loc.sha256, "", cipher, store, now)
-			if upErr != nil {
-				return e.failWithState(mindID, StateOffline, "Upload Failed", upErr)
-			}
-			nextFiles[copyKey] = copyEntry
-			nextKnown[act.copyPath] = act.loc.sha256
-			result.Uploaded++
-
-			plain, dlErr := e.downloadRemoteFile(ctx, act.rem.entry.ObjectKey, act.rem.plainSHA, cipher, store)
-			if dlErr != nil {
-				return e.failWithState(mindID, StateOffline, "Download Failed", dlErr)
-			}
-			if wErr := e.fs.WriteFileAtomic(ctx, act.relPath, plain, writeScopeForPath(act.relPath)); wErr != nil {
-				return e.failWithState(mindID, StateAuthError, "Local Write Error", wErr)
-			}
-			nextFiles[act.rem.remoteKey] = act.rem.entry
-			nextKnown[act.relPath] = sha256Hex(plain)
-			result.Downloaded++
-			emitProgressSafe()
+		if tErr := e.executeSequentialAction(ctx, act, cipher, store, now, nextFiles, nextKnown, &result, emitProgressSafe); tErr != nil {
+			return e.failWithState(mindID, tErr.state, tErr.label, tErr.err)
 		}
 	}
 
 	if len(concurrentIdxs) > 0 {
-		workCtx, cancelWork := context.WithCancel(ctx)
-		defer cancelWork()
-
-		jobs := make(chan int, len(concurrentIdxs))
-		for _, idx := range concurrentIdxs {
-			jobs <- idx
-		}
-		close(jobs)
-
-		workers := maxSyncWorkers
-		if len(concurrentIdxs) < workers {
-			workers = len(concurrentIdxs)
-		}
-
-		var firstErrState State
-		var firstErrLabel string
-		var firstErr error
-		var errOnce stdsync.Once
-		recordErr := func(st State, label string, err error) {
-			errOnce.Do(func() {
-				firstErrState = st
-				firstErrLabel = label
-				firstErr = err
-				cancelWork()
-			})
-		}
-
-		var wg stdsync.WaitGroup
-		for w := 0; w < workers; w++ {
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				for idx := range jobs {
-					if workCtx.Err() != nil {
-						return
-					}
-					act := actions[idx]
-					switch act.kind {
-					case "upload":
-						raw, readErr := e.fs.ReadFile(workCtx, act.relPath)
-						if readErr != nil {
-							recordErr(StateAuthError, "Local Read Error", readErr)
-							return
-						}
-						entry, rKey, upErr := e.uploadLocalFile(workCtx, act.relPath, raw, act.loc.sha256, act.rem.remoteKey, cipher, store, now)
-						if upErr != nil {
-							recordErr(StateOffline, "Upload Failed", upErr)
-							return
-						}
-						e.saveBaseSnapshot(workCtx, act.relPath, act.loc.sha256, raw)
-						stateMu.Lock()
-						nextFiles[rKey] = entry
-						nextKnown[act.relPath] = act.loc.sha256
-						result.Uploaded++
-						stateMu.Unlock()
-						emitProgressSafe()
-
-					case "download":
-						plain, dlErr := e.downloadRemoteFile(workCtx, act.rem.entry.ObjectKey, act.rem.plainSHA, cipher, store)
-						if dlErr != nil {
-							recordErr(StateOffline, "Download Failed", dlErr)
-							return
-						}
-						if wErr := e.fs.WriteFileAtomic(workCtx, act.relPath, plain, writeScopeForPath(act.relPath)); wErr != nil {
-							recordErr(StateAuthError, "Local Write Error", wErr)
-							return
-						}
-						plainSHA := sha256Hex(plain)
-						e.saveBaseSnapshot(workCtx, act.relPath, plainSHA, plain)
-						stateMu.Lock()
-						nextFiles[act.rem.remoteKey] = act.rem.entry
-						nextKnown[act.relPath] = plainSHA
-						result.Downloaded++
-						stateMu.Unlock()
-						emitProgressSafe()
-					}
-				}
-			}()
-		}
-		wg.Wait()
-		if firstErr != nil {
-			return e.failWithState(mindID, firstErrState, firstErrLabel, firstErr)
+		if tErr := e.executeConcurrentTransfers(ctx, actions, concurrentIdxs, cipher, store, now, nextFiles, nextKnown, &result, emitProgressSafe); tErr != nil {
+			return e.failWithState(mindID, tErr.state, tErr.label, tErr.err)
 		}
 	}
 
@@ -762,6 +375,516 @@ func (e *Engine) syncInternal(
 		LastSyncedAt: now,
 	})
 	return result, nil
+}
+
+func (e *Engine) decodeRemoteManifest(manifest remote.RemoteManifest, cipher *crypto.Cipher) (map[string]decodedEntry, error) {
+	remoteByPlain := make(map[string]decodedEntry, len(manifest.Files))
+	for rawKey, entry := range manifest.Files {
+		plainPath := rawKey
+		plainSHA := entry.SHA256
+		plainSize := entry.SizeBytes
+		if cipher != nil {
+			decPath, decErr := cipher.DecryptString(rawKey)
+			if decErr != nil {
+				return nil, fmt.Errorf("decrypt remote manifest path: %w", decErr)
+			}
+			plainPath = decPath
+			if entry.EncryptedMeta != "" {
+				decMetaJSON, metaErr := cipher.DecryptString(entry.EncryptedMeta)
+				if metaErr != nil {
+					return nil, fmt.Errorf("decrypt remote file metadata: %w", metaErr)
+				}
+				var meta encryptedFileMeta
+				if uErr := json.Unmarshal([]byte(decMetaJSON), &meta); uErr != nil {
+					return nil, fmt.Errorf("decode remote file metadata: %w", uErr)
+				}
+				plainSHA = meta.SHA256
+				plainSize = meta.SizeBytes
+			}
+		}
+		remoteByPlain[plainPath] = decodedEntry{
+			remoteKey: rawKey,
+			entry:     entry,
+			plainSHA:  plainSHA,
+			plainSize: plainSize,
+		}
+	}
+	return remoteByPlain, nil
+}
+
+func (e *Engine) scanLocalFiles(ctx context.Context, state localSyncState) (map[string]localFile, []ports.FileEntry, error) {
+	// Stream SHA-256 of local files without loading all binary assets into RAM simultaneously.
+	localEntries, err := e.fs.ListFiles(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	localByPath := make(map[string]localFile)
+	for _, entry := range localEntries {
+		if entry.RelPath == ".braindump" || strings.HasPrefix(entry.RelPath, ".braindump/") {
+			continue
+		}
+		if prev, ok := state.FileStats[entry.RelPath]; ok &&
+			prev.SHA256 != "" &&
+			prev.SizeBytes == entry.SizeBytes &&
+			prev.ModTimeUnixNano == entry.ModTime.UnixNano() {
+			localByPath[entry.RelPath] = localFile{
+				sha256:  prev.SHA256,
+				modTime: entry.ModTime,
+				size:    entry.SizeBytes,
+			}
+			continue
+		}
+		sum, size, hashErr := e.hashLocalFile(ctx, entry.RelPath)
+		if hashErr != nil {
+			return nil, nil, hashErr
+		}
+		localByPath[entry.RelPath] = localFile{
+			sha256:  sum,
+			modTime: entry.ModTime,
+			size:    size,
+		}
+	}
+	return localByPath, localEntries, nil
+}
+
+func collectSortedPaths(
+	localByPath map[string]localFile,
+	remoteByPlain map[string]decodedEntry,
+	pendingDeleteSet map[string]struct{},
+) []string {
+	allPathsSet := make(map[string]struct{}, len(localByPath)+len(remoteByPlain)+len(pendingDeleteSet))
+	for p := range localByPath {
+		allPathsSet[p] = struct{}{}
+	}
+	for p := range remoteByPlain {
+		allPathsSet[p] = struct{}{}
+	}
+	for p := range pendingDeleteSet {
+		allPathsSet[p] = struct{}{}
+	}
+	allPaths := make([]string, 0, len(allPathsSet))
+	for p := range allPathsSet {
+		allPaths = append(allPaths, p)
+	}
+	sort.Strings(allPaths)
+	return allPaths
+}
+
+func (e *Engine) planSyncActions(
+	ctx context.Context,
+	allPaths []string,
+	localByPath map[string]localFile,
+	remoteByPlain map[string]decodedEntry,
+	state localSyncState,
+	pendingDeleteSet map[string]struct{},
+	resolutions map[string]ConflictResolution,
+	mergedContents map[string]string,
+	cipher *crypto.Cipher,
+	store remote.RemoteStore,
+	now time.Time,
+) ([]plannedAction, []ConflictItem) {
+	type conflictCandidate struct {
+		relPath  string
+		loc      localFile
+		rem      decodedEntry
+		knownSHA string
+	}
+
+	var actions []plannedAction
+	var conflicts []ConflictItem
+	var candidates []conflictCandidate
+
+	for _, relPath := range allPaths {
+		loc, hasLocal := localByPath[relPath]
+		rem, hasRemote := remoteByPlain[relPath]
+		knownSHA := state.KnownSHA256[relPath]
+		_, isExplicitDel := pendingDeleteSet[relPath]
+		// Infer local deletion if file was previously synced and is now absent locally.
+		isLocalDeleted := !hasLocal && (isExplicitDel || (knownSHA != "" && hasRemote && !rem.entry.Deleted && rem.plainSHA == knownSHA))
+
+		if isLocalDeleted {
+			if hasRemote && !rem.entry.Deleted {
+				actions = append(actions, plannedAction{kind: "delete_remote", relPath: relPath, rem: rem})
+			} else if hasRemote {
+				actions = append(actions, plannedAction{kind: "noop", relPath: relPath, rem: rem})
+			}
+			continue
+		}
+
+		if hasRemote && rem.entry.Deleted {
+			if !hasLocal {
+				actions = append(actions, plannedAction{kind: "noop", relPath: relPath, rem: rem})
+				continue
+			}
+			if loc.sha256 == knownSHA {
+				actions = append(actions, plannedAction{kind: "delete_local", relPath: relPath, rem: rem})
+				continue
+			}
+			if res, hasRes := resolutions[relPath]; hasRes {
+				switch res {
+				case ResolutionKeepLocal:
+					actions = append(actions, plannedAction{kind: "upload", relPath: relPath, loc: loc, rem: rem})
+				case ResolutionKeepRemote:
+					actions = append(actions, plannedAction{kind: "delete_local", relPath: relPath, rem: rem})
+				case ResolutionKeepBoth:
+					copyPath := uniqueConflictCopyPath(relPath, now, localByPath)
+					actions = append(actions, plannedAction{kind: "delete_local_keep_copy", relPath: relPath, loc: loc, rem: rem, copyPath: copyPath})
+				}
+				continue
+			}
+			localPreview, _ := e.readPreview(ctx, relPath)
+			conflicts = append(conflicts, ConflictItem{
+				Path:            relPath,
+				LocalUpdatedAt:  loc.modTime,
+				RemoteUpdatedAt: rem.entry.UpdatedAt,
+				LocalPreview:    localPreview,
+				RemotePreview:   "[deleted remotely]",
+			})
+			continue
+		}
+
+		if hasLocal && !hasRemote {
+			actions = append(actions, plannedAction{kind: "upload", relPath: relPath, loc: loc})
+			continue
+		}
+
+		if !hasLocal && hasRemote && !rem.entry.Deleted {
+			actions = append(actions, plannedAction{kind: "download", relPath: relPath, rem: rem})
+			continue
+		}
+
+		if hasLocal && hasRemote && !rem.entry.Deleted {
+			if loc.sha256 == rem.plainSHA {
+				actions = append(actions, plannedAction{kind: "noop", relPath: relPath, loc: loc, rem: rem})
+				continue
+			}
+			if knownSHA != "" && loc.sha256 == knownSHA && rem.plainSHA != knownSHA {
+				actions = append(actions, plannedAction{kind: "download", relPath: relPath, rem: rem})
+				continue
+			}
+			if knownSHA != "" && rem.plainSHA == knownSHA && loc.sha256 != knownSHA {
+				actions = append(actions, plannedAction{kind: "upload", relPath: relPath, loc: loc, rem: rem})
+				continue
+			}
+
+			if res, hasRes := resolutions[relPath]; hasRes {
+				switch res {
+				case ResolutionKeepLocal:
+					actions = append(actions, plannedAction{kind: "upload", relPath: relPath, loc: loc, rem: rem})
+				case ResolutionKeepRemote:
+					actions = append(actions, plannedAction{kind: "download", relPath: relPath, rem: rem})
+				case ResolutionKeepBoth:
+					copyPath := uniqueConflictCopyPath(relPath, now, localByPath)
+					actions = append(actions, plannedAction{kind: "keep_both", relPath: relPath, loc: loc, rem: rem, copyPath: copyPath})
+				case ResolutionUseMerged:
+					mergedText := mergedContents[relPath]
+					actions = append(actions, plannedAction{kind: "write_and_upload", relPath: relPath, loc: loc, rem: rem, mergedData: []byte(mergedText)})
+				}
+				continue
+			}
+
+			candidates = append(candidates, conflictCandidate{
+				relPath:  relPath,
+				loc:      loc,
+				rem:      rem,
+				knownSHA: knownSHA,
+			})
+		}
+	}
+
+	if len(candidates) > 0 {
+		type remoteDownload struct {
+			data []byte
+			err  error
+		}
+		downloads := make([]remoteDownload, len(candidates))
+		jobs := make(chan int, len(candidates))
+		for i := range candidates {
+			jobs <- i
+		}
+		close(jobs)
+
+		workers := maxSyncWorkers
+		if len(candidates) < workers {
+			workers = len(candidates)
+		}
+		var wg stdsync.WaitGroup
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				for i := range jobs {
+					c := candidates[i]
+					plain, dlErr := e.downloadRemoteFile(ctx, c.rem.entry.ObjectKey, c.rem.plainSHA, cipher, store)
+					downloads[i] = remoteDownload{data: plain, err: dlErr}
+				}
+			}()
+		}
+		wg.Wait()
+
+		for i, c := range candidates {
+			localRaw, localReadErr := e.fs.ReadFile(ctx, c.relPath)
+			localPreview := ""
+			if localReadErr == nil {
+				localPreview = previewText(localRaw, 400)
+			}
+
+			dl := downloads[i]
+			remotePreview := "[unavailable]"
+			if dl.err != nil {
+				e.logger.Warn("failed fetching remote conflict preview", "path", c.relPath, "err", dl.err)
+				remotePreview = fmt.Sprintf("[preview unavailable: %v]", dl.err)
+			} else {
+				remotePreview = previewText(dl.data, 400)
+			}
+
+			item := ConflictItem{
+				Path:            c.relPath,
+				LocalUpdatedAt:  c.loc.modTime,
+				RemoteUpdatedAt: c.rem.entry.UpdatedAt,
+				LocalPreview:    localPreview,
+				RemotePreview:   remotePreview,
+			}
+
+			if localReadErr == nil && dl.err == nil && isMergeableText(c.relPath, localRaw) && isMergeableText(c.relPath, dl.data) {
+				item.LocalContent = string(localRaw)
+				item.RemoteContent = string(dl.data)
+				if c.knownSHA != "" {
+					if baseRaw, ok := e.loadBaseSnapshot(ctx, c.knownSHA); ok && isMergeableText(c.relPath, baseRaw) {
+						baseText := string(baseRaw)
+						item.BaseContent = baseText
+						mergedText, hasConflict := ThreeWayMerge(baseText, item.LocalContent, item.RemoteContent)
+						if !hasConflict {
+							actions = append(actions, plannedAction{
+								kind:       "write_and_upload",
+								relPath:    c.relPath,
+								loc:        c.loc,
+								rem:        c.rem,
+								mergedData: []byte(mergedText),
+							})
+							continue
+						}
+						item.MergedPreview = mergedText
+					} else {
+						mergedText, _ := ThreeWayMerge("", item.LocalContent, item.RemoteContent)
+						item.MergedPreview = mergedText
+					}
+				} else {
+					mergedText, _ := ThreeWayMerge("", item.LocalContent, item.RemoteContent)
+					item.MergedPreview = mergedText
+				}
+			} else {
+				item.IsBinary = true
+			}
+
+			conflicts = append(conflicts, item)
+		}
+	}
+
+	if len(conflicts) > 1 {
+		sort.Slice(conflicts, func(i, j int) bool {
+			return conflicts[i].Path < conflicts[j].Path
+		})
+	}
+
+	return actions, conflicts
+}
+
+func (e *Engine) executeSequentialAction(
+	ctx context.Context,
+	act plannedAction,
+	cipher *crypto.Cipher,
+	store remote.RemoteStore,
+	now time.Time,
+	nextFiles map[string]remote.RemoteFileEntry,
+	nextKnown map[string]string,
+	result *SyncResult,
+	emitProgress func(),
+) *transferError {
+	switch act.kind {
+	case "noop":
+		if act.rem.remoteKey != "" {
+			nextFiles[act.rem.remoteKey] = act.rem.entry
+		}
+		if act.loc.sha256 != "" {
+			nextKnown[act.relPath] = act.loc.sha256
+			e.ensureBaseSnapshotFromDisk(ctx, act.relPath, act.loc.sha256)
+		}
+
+	case "delete_remote":
+		act.rem.entry.Deleted = true
+		act.rem.entry.UpdatedAt = now
+		nextFiles[act.rem.remoteKey] = act.rem.entry
+		result.Deleted++
+		emitProgress()
+
+	case "delete_local":
+		if rmErr := e.fs.Remove(ctx, act.relPath, writeScopeForPath(act.relPath)); rmErr != nil && !errors.Is(rmErr, ports.ErrFileNotFound) {
+			return &transferError{state: StateAuthError, label: "Local Delete Error", err: rmErr}
+		}
+		nextFiles[act.rem.remoteKey] = act.rem.entry
+		result.Deleted++
+		emitProgress()
+
+	case "delete_local_keep_copy":
+		raw, readErr := e.fs.ReadFile(ctx, act.relPath)
+		if readErr != nil {
+			return &transferError{state: StateAuthError, label: "Local Read Error", err: readErr}
+		}
+		if wErr := e.fs.WriteFileAtomic(ctx, act.copyPath, raw, writeScopeForPath(act.copyPath)); wErr != nil {
+			return &transferError{state: StateAuthError, label: "Local Write Error", err: wErr}
+		}
+		copyEntry, copyKey, upErr := e.uploadLocalFile(ctx, act.copyPath, raw, act.loc.sha256, "", cipher, store, now)
+		if upErr != nil {
+			return &transferError{state: StateOffline, label: "Upload Failed", err: upErr}
+		}
+		nextFiles[copyKey] = copyEntry
+		nextKnown[act.copyPath] = act.loc.sha256
+		result.Uploaded++
+
+		if rmErr := e.fs.Remove(ctx, act.relPath, writeScopeForPath(act.relPath)); rmErr != nil && !errors.Is(rmErr, ports.ErrFileNotFound) {
+			return &transferError{state: StateAuthError, label: "Local Delete Error", err: rmErr}
+		}
+		nextFiles[act.rem.remoteKey] = act.rem.entry
+		result.Deleted++
+		emitProgress()
+
+	case "write_and_upload":
+		if wErr := e.fs.WriteFileAtomic(ctx, act.relPath, act.mergedData, writeScopeForPath(act.relPath)); wErr != nil {
+			return &transferError{state: StateAuthError, label: "Local Write Error", err: wErr}
+		}
+		mergedSHA := sha256Hex(act.mergedData)
+		entry, rKey, upErr := e.uploadLocalFile(ctx, act.relPath, act.mergedData, mergedSHA, act.rem.remoteKey, cipher, store, now)
+		if upErr != nil {
+			return &transferError{state: StateOffline, label: "Upload Failed", err: upErr}
+		}
+		nextFiles[rKey] = entry
+		nextKnown[act.relPath] = mergedSHA
+		e.saveBaseSnapshot(ctx, act.relPath, mergedSHA, act.mergedData)
+		result.Uploaded++
+		emitProgress()
+
+	case "keep_both":
+		raw, readErr := e.fs.ReadFile(ctx, act.relPath)
+		if readErr != nil {
+			return &transferError{state: StateAuthError, label: "Local Read Error", err: readErr}
+		}
+		if wErr := e.fs.WriteFileAtomic(ctx, act.copyPath, raw, writeScopeForPath(act.copyPath)); wErr != nil {
+			return &transferError{state: StateAuthError, label: "Local Write Error", err: wErr}
+		}
+		copyEntry, copyKey, upErr := e.uploadLocalFile(ctx, act.copyPath, raw, act.loc.sha256, "", cipher, store, now)
+		if upErr != nil {
+			return &transferError{state: StateOffline, label: "Upload Failed", err: upErr}
+		}
+		nextFiles[copyKey] = copyEntry
+		nextKnown[act.copyPath] = act.loc.sha256
+		result.Uploaded++
+
+		plain, dlErr := e.downloadRemoteFile(ctx, act.rem.entry.ObjectKey, act.rem.plainSHA, cipher, store)
+		if dlErr != nil {
+			return &transferError{state: StateOffline, label: "Download Failed", err: dlErr}
+		}
+		if wErr := e.fs.WriteFileAtomic(ctx, act.relPath, plain, writeScopeForPath(act.relPath)); wErr != nil {
+			return &transferError{state: StateAuthError, label: "Local Write Error", err: wErr}
+		}
+		nextFiles[act.rem.remoteKey] = act.rem.entry
+		nextKnown[act.relPath] = sha256Hex(plain)
+		result.Downloaded++
+		emitProgress()
+	}
+	return nil
+}
+
+func (e *Engine) executeConcurrentTransfers(
+	ctx context.Context,
+	actions []plannedAction,
+	concurrentIdxs []int,
+	cipher *crypto.Cipher,
+	store remote.RemoteStore,
+	now time.Time,
+	nextFiles map[string]remote.RemoteFileEntry,
+	nextKnown map[string]string,
+	result *SyncResult,
+	emitProgressSafe func(),
+) *transferError {
+	workCtx, cancelWork := context.WithCancel(ctx)
+	defer cancelWork()
+
+	jobs := make(chan int, len(concurrentIdxs))
+	for _, idx := range concurrentIdxs {
+		jobs <- idx
+	}
+	close(jobs)
+
+	workers := maxSyncWorkers
+	if len(concurrentIdxs) < workers {
+		workers = len(concurrentIdxs)
+	}
+
+	var stateMu stdsync.Mutex
+	var firstErr *transferError
+	var errOnce stdsync.Once
+	recordErr := func(st State, label string, err error) {
+		errOnce.Do(func() {
+			firstErr = &transferError{state: st, label: label, err: err}
+			cancelWork()
+		})
+	}
+
+	var wg stdsync.WaitGroup
+	for w := 0; w < workers; w++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for idx := range jobs {
+				if workCtx.Err() != nil {
+					return
+				}
+				act := actions[idx]
+				switch act.kind {
+				case "upload":
+					raw, readErr := e.fs.ReadFile(workCtx, act.relPath)
+					if readErr != nil {
+						recordErr(StateAuthError, "Local Read Error", readErr)
+						return
+					}
+					entry, rKey, upErr := e.uploadLocalFile(workCtx, act.relPath, raw, act.loc.sha256, act.rem.remoteKey, cipher, store, now)
+					if upErr != nil {
+						recordErr(StateOffline, "Upload Failed", upErr)
+						return
+					}
+					e.saveBaseSnapshot(workCtx, act.relPath, act.loc.sha256, raw)
+					stateMu.Lock()
+					nextFiles[rKey] = entry
+					nextKnown[act.relPath] = act.loc.sha256
+					result.Uploaded++
+					stateMu.Unlock()
+					emitProgressSafe()
+
+				case "download":
+					plain, dlErr := e.downloadRemoteFile(workCtx, act.rem.entry.ObjectKey, act.rem.plainSHA, cipher, store)
+					if dlErr != nil {
+						recordErr(StateOffline, "Download Failed", dlErr)
+						return
+					}
+					if wErr := e.fs.WriteFileAtomic(workCtx, act.relPath, plain, writeScopeForPath(act.relPath)); wErr != nil {
+						recordErr(StateAuthError, "Local Write Error", wErr)
+						return
+					}
+					plainSHA := sha256Hex(plain)
+					e.saveBaseSnapshot(workCtx, act.relPath, plainSHA, plain)
+					stateMu.Lock()
+					nextFiles[act.rem.remoteKey] = act.rem.entry
+					nextKnown[act.relPath] = plainSHA
+					result.Downloaded++
+					stateMu.Unlock()
+					emitProgressSafe()
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	return firstErr
 }
 
 func (e *Engine) hashLocalFile(ctx context.Context, relPath string) (string, int64, error) {

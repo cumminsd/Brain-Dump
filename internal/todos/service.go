@@ -17,6 +17,11 @@ type TodoIndexQuerier interface {
 	QueryTodos(ctx context.Context, filter index.TodoFilter) ([]index.TodoRecord, error)
 }
 
+type fileLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Service provides atomic bi-directional todo mutations and Mind-wide queries.
 type Service struct {
 	mindFS       ports.MindFS
@@ -25,7 +30,7 @@ type Service struct {
 	indexMu      sync.RWMutex
 	indexQuerier TodoIndexQuerier
 	fileMu       sync.Mutex
-	fileLocks    map[string]*sync.Mutex
+	fileLocks    map[string]*fileLockEntry
 }
 
 // SetIndexQuerier injects an optional SQLite index querier so QueryTodos avoids full-Mind markdown scans.
@@ -61,19 +66,32 @@ func NewService(mindFS ports.MindFS, clock ports.Clock, bus ports.WindowEventBus
 		mindFS:    mindFS,
 		clock:     clock,
 		bus:       bus,
-		fileLocks: make(map[string]*sync.Mutex),
+		fileLocks: make(map[string]*fileLockEntry),
 	}, nil
 }
 
-func (s *Service) lockForPath(cleanPath string) *sync.Mutex {
+// lockPath acquires the per-path mutex and returns a release function that evicts
+// the map entry once no goroutine holds or awaits it.
+func (s *Service) lockPath(cleanPath string) func() {
 	s.fileMu.Lock()
-	defer s.fileMu.Unlock()
-	mu, ok := s.fileLocks[cleanPath]
+	lk, ok := s.fileLocks[cleanPath]
 	if !ok {
-		mu = &sync.Mutex{}
-		s.fileLocks[cleanPath] = mu
+		lk = &fileLockEntry{}
+		s.fileLocks[cleanPath] = lk
 	}
-	return mu
+	lk.refs++
+	s.fileMu.Unlock()
+
+	lk.mu.Lock()
+	return func() {
+		lk.mu.Unlock()
+		s.fileMu.Lock()
+		lk.refs--
+		if lk.refs == 0 {
+			delete(s.fileLocks, cleanPath)
+		}
+		s.fileMu.Unlock()
+	}
 }
 
 // ToggleTodo atomically flips a todo's checkbox and updates/removes [completed:: YYYY-MM-DD].
@@ -132,9 +150,8 @@ func (s *Service) mutateLine(
 		scope = ports.WriteScopeEventEngine
 	}
 
-	mu := s.lockForPath(cleanPath)
-	mu.Lock()
-	defer mu.Unlock()
+	unlock := s.lockPath(cleanPath)
+	defer unlock()
 
 	raw, err := s.mindFS.ReadFile(ctx, cleanPath)
 	if err != nil {

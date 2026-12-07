@@ -275,6 +275,18 @@ export function PreferencesModal({
   const [busyModelId, setBusyModelId] = useState<string | null>(null);
   const [semanticError, setSemanticError] = useState<string | null>(null);
 
+  const runModelAction = async (modelId: string, action: () => Promise<void>) => {
+    setSemanticError(null);
+    setBusyModelId(modelId);
+    try {
+      await action();
+    } catch (err) {
+      setSemanticError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyModelId(null);
+    }
+  };
+
   useEffect(() => {
     if (isOpen) {
       setActiveGroup(initialGroup);
@@ -781,19 +793,7 @@ export function PreferencesModal({
                             <button
                               type="button"
                               disabled={busyModelId !== null}
-                              onClick={async () => {
-                                setSemanticError(null);
-                                setBusyModelId(model.id);
-                                try {
-                                  await onInstallSemanticModel(model.id);
-                                } catch (err) {
-                                  setSemanticError(
-                                    err instanceof Error ? err.message : String(err),
-                                  );
-                                } finally {
-                                  setBusyModelId(null);
-                                }
-                              }}
+                              onClick={() => void runModelAction(model.id, () => onInstallSemanticModel(model.id))}
                               style={{
                                 background: "var(--bd-bg-control, #2c313c)",
                                 color: "var(--bd-link-color, #61afef)",
@@ -811,19 +811,7 @@ export function PreferencesModal({
                             <button
                               type="button"
                               disabled={busyModelId !== null}
-                              onClick={async () => {
-                                setSemanticError(null);
-                                setBusyModelId(model.id);
-                                try {
-                                  await onSelectSemanticModel(model.id);
-                                } catch (err) {
-                                  setSemanticError(
-                                    err instanceof Error ? err.message : String(err),
-                                  );
-                                } finally {
-                                  setBusyModelId(null);
-                                }
-                              }}
+                              onClick={() => void runModelAction(model.id, () => onSelectSemanticModel(model.id))}
                               style={{
                                 background: "var(--bd-bg-control, #2c313c)",
                                 color: "#98c379",
@@ -841,19 +829,7 @@ export function PreferencesModal({
                             <button
                               type="button"
                               disabled={busyModelId !== null}
-                              onClick={async () => {
-                                setSemanticError(null);
-                                setBusyModelId(model.id);
-                                try {
-                                  await onSelectSemanticModel("");
-                                } catch (err) {
-                                  setSemanticError(
-                                    err instanceof Error ? err.message : String(err),
-                                  );
-                                } finally {
-                                  setBusyModelId(null);
-                                }
-                              }}
+                              onClick={() => void runModelAction(model.id, () => onSelectSemanticModel(""))}
                               style={{
                                 background: "var(--bd-bg-control, #2c313c)",
                                 color: "var(--bd-text-muted, #9da5b4)",

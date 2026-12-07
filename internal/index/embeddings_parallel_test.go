@@ -3,8 +3,10 @@ package index_test
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
+	"math"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -303,5 +305,284 @@ func TestSearchSemantic_LogsWarnOnCorruptVector(t *testing.T) {
 		!strings.Contains(logged, `"modelId":"parallel-test-v1"`) ||
 		!strings.Contains(logged, `"error":`) {
 		t.Fatalf("expected WARN log with path, modelId, and error; got:\n%s", logged)
+	}
+}
+
+type failingEmbedder struct {
+	failAfter atomic.Int64
+	calls     atomic.Int64
+	err       error
+}
+
+func (f *failingEmbedder) ModelID() string { return "failing-test-v1" }
+func (f *failingEmbedder) Dimensions() int { return 3 }
+func (f *failingEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	n := f.calls.Add(1)
+	if n > f.failAfter.Load() {
+		return nil, f.err
+	}
+	return []float32{0.6, 0.8, 0}, nil
+}
+
+func TestSyncEmbeddings_WorkerErrorPropagation(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+
+	for i := 0; i < 15; i++ {
+		rel := fmt.Sprintf("notes/e-%02d.md", i)
+		if err := fs.WriteFileAtomic(ctx, rel, []byte("# Title\nBody\n"), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := index.OpenStore(ctx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	wantErr := errors.New("boom embedder")
+	emb := &failingEmbedder{err: wantErr}
+	emb.failAfter.Store(3)
+
+	_, err = idx.SyncEmbeddings(ctx, emb)
+	if !errors.Is(err, wantErr) {
+		t.Fatalf("expected error %v, got %v", wantErr, err)
+	}
+}
+
+type cancelOnCallEmbedder struct {
+	calls  atomic.Int64
+	cancel context.CancelFunc
+	after  int64
+}
+
+func (c *cancelOnCallEmbedder) ModelID() string { return "cancel-test-v1" }
+func (c *cancelOnCallEmbedder) Dimensions() int { return 3 }
+func (c *cancelOnCallEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	if c.calls.Add(1) == c.after {
+		c.cancel()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return []float32{0.6, 0.8, 0}, nil
+}
+
+func TestSyncEmbeddings_ExternalContextCancellation(t *testing.T) {
+	t.Parallel()
+	baseCtx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+
+	for i := 0; i < 20; i++ {
+		rel := fmt.Sprintf("notes/c-%02d.md", i)
+		if err := fs.WriteFileAtomic(baseCtx, rel, []byte("# Title\nBody\n"), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := index.OpenStore(baseCtx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(baseCtx); err != nil {
+		t.Fatal(err)
+	}
+
+	ctx, cancel := context.WithCancel(baseCtx)
+	defer cancel()
+	emb := &cancelOnCallEmbedder{cancel: cancel, after: 4}
+
+	_, err = idx.SyncEmbeddings(ctx, emb)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestSyncEmbeddings_FlushBatchErrorDrainsWorkers(t *testing.T) {
+	t.Parallel()
+	baseCtx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+
+	// Create 25 files (> commitBatchSize=10) so flushBatch runs mid-stream.
+	for i := 0; i < 25; i++ {
+		rel := fmt.Sprintf("notes/d-%02d.md", i)
+		if err := fs.WriteFileAtomic(baseCtx, rel, []byte("# Title\nBody\n"), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := index.OpenStore(baseCtx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(baseCtx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Cancel context after 12 embeds so flushBatch hits ctx.Err() while workers still have items,
+	// verifying flushBatch error path cancels and drains results without hanging.
+	ctx, cancel := context.WithCancel(baseCtx)
+	defer cancel()
+	emb := &cancelOnCallEmbedder{cancel: cancel, after: 12}
+
+	done := make(chan error, 1)
+	go func() {
+		_, syncErr := idx.SyncEmbeddings(ctx, emb)
+		done <- syncErr
+	}()
+
+	select {
+	case syncErr := <-done:
+		if syncErr == nil || (!errors.Is(syncErr, context.Canceled) && !strings.Contains(syncErr.Error(), "interrupted")) {
+			t.Fatalf("expected context.Canceled or SQLite interrupted error, got %v", syncErr)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("SyncEmbeddings deadlocked draining workers after flushBatch error")
+	}
+}
+
+type vectorMapEmbedder struct {
+	queryVec []float32
+	bySubstr map[string][]float32
+}
+
+func (v *vectorMapEmbedder) ModelID() string { return "cutoff-test-v1" }
+func (v *vectorMapEmbedder) Dimensions() int { return 2 }
+func (v *vectorMapEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
+	for substr, vec := range v.bySubstr {
+		if strings.Contains(text, substr) {
+			return vec, nil
+		}
+	}
+	return v.queryVec, nil
+}
+
+func vecForCosine(cos float64) []float32 {
+	sin := math.Sqrt(1 - cos*cos)
+	return []float32{float32(cos), float32(sin)}
+}
+
+func TestSearchSemantic_RelevanceCutoffs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 7, 10, 0, 0, 0, time.UTC))
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+
+	notes := map[string]string{
+		"notes/top.md":   "# Top\nkey_top\n",
+		"notes/mid.md":   "# Mid\nkey_mid\n",
+		"notes/low.md":   "# Low\nkey_low\n",
+		"notes/below.md": "# Below\nkey_below\n",
+	}
+	for rel, body := range notes {
+		if err := fs.WriteFileAtomic(ctx, rel, []byte(body), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	store, err := index.OpenStore(ctx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	// Case 1: 0.75 relative cutoff dominates when top score is 0.90 (0.90*0.75 = 0.675 > 0.36).
+	embRel := &vectorMapEmbedder{
+		queryVec: []float32{1, 0},
+		bySubstr: map[string][]float32{
+			"key_top":   vecForCosine(0.90),
+			"key_mid":   vecForCosine(0.70), // >= 0.675 -> kept
+			"key_low":   vecForCosine(0.60), // >= 0.36 but < 0.675 -> filtered out
+			"key_below": vecForCosine(0.20), // < 0.36 -> filtered out
+		},
+	}
+	if _, err := idx.SyncEmbeddings(ctx, embRel); err != nil {
+		t.Fatal(err)
+	}
+	hits, err := idx.SearchSemantic(ctx, embRel, "query", 10)
+	if err != nil {
+		t.Fatalf("SearchSemantic Case 1: %v", err)
+	}
+	if len(hits) != 2 || hits[0].Path != "notes/top.md" || hits[1].Path != "notes/mid.md" {
+		t.Fatalf("expected [notes/top.md, notes/mid.md] under 0.75 relative cutoff, got %+v", hits)
+	}
+
+	// Case 2: 0.36 absolute floor dominates when top score is 0.45 (0.45*0.75 = 0.3375 < 0.36).
+	// Force re-embed using a new ModelID by wrapping or deleting embeddings.
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM file_embeddings`); err != nil {
+		t.Fatal(err)
+	}
+	embRel.bySubstr["key_top"] = vecForCosine(0.45)
+	embRel.bySubstr["key_mid"] = vecForCosine(0.38)   // >= 0.36 -> kept
+	embRel.bySubstr["key_low"] = vecForCosine(0.35)   // >= 0.3375 but < 0.36 -> filtered out
+	embRel.bySubstr["key_below"] = vecForCosine(0.20) // < 0.36 -> filtered out
+	if _, err := idx.SyncEmbeddings(ctx, embRel); err != nil {
+		t.Fatal(err)
+	}
+	hits2, err := idx.SearchSemantic(ctx, embRel, "query", 10)
+	if err != nil {
+		t.Fatalf("SearchSemantic Case 2: %v", err)
+	}
+	if len(hits2) != 2 || hits2[0].Path != "notes/top.md" || hits2[1].Path != "notes/mid.md" {
+		t.Fatalf("expected [notes/top.md, notes/mid.md] under 0.36 floor, got %+v", hits2)
+	}
+
+	// Case 3: All scores < 0.36 -> empty result.
+	if _, err := store.DB().ExecContext(ctx, `DELETE FROM file_embeddings`); err != nil {
+		t.Fatal(err)
+	}
+	embRel.bySubstr["key_top"] = vecForCosine(0.35)
+	embRel.bySubstr["key_mid"] = vecForCosine(0.30)
+	embRel.bySubstr["key_low"] = vecForCosine(0.25)
+	embRel.bySubstr["key_below"] = vecForCosine(0.10)
+	if _, err := idx.SyncEmbeddings(ctx, embRel); err != nil {
+		t.Fatal(err)
+	}
+	hits3, err := idx.SearchSemantic(ctx, embRel, "query", 10)
+	if err != nil {
+		t.Fatalf("SearchSemantic Case 3: %v", err)
+	}
+	if len(hits3) != 0 {
+		t.Fatalf("expected 0 hits when all scores < 0.36, got %+v", hits3)
 	}
 }

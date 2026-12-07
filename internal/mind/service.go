@@ -566,15 +566,16 @@ func (s *Service) SwitchMindByID(ctx context.Context, mindID string) (*Mind, err
 }
 
 func (s *Service) ListMinds(ctx context.Context) ([]MindSummary, error) {
-	s.mu.RLock()
+	s.mu.Lock()
 	snap, err := s.deps.Registry.Load(ctx)
-	s.mu.RUnlock()
 	if err != nil {
+		s.mu.Unlock()
 		return nil, err
 	}
 
 	byRoot := make(map[string]RegistryEntry, len(snap.Minds))
 	staleRoots := make(map[string]bool)
+	kept := make([]RegistryEntry, 0, len(snap.Minds))
 	for _, entry := range snap.Minds {
 		cleanDir := filepath.Clean(entry.RootDir)
 		mindFS, fsErr := s.deps.MindFSFactory(cleanDir)
@@ -589,24 +590,20 @@ func (s *Service) ListMinds(ctx context.Context) ([]MindSummary, error) {
 			}
 		}
 		byRoot[cleanDir] = entry
+		kept = append(kept, entry)
 	}
 	if len(staleRoots) > 0 {
-		s.mu.Lock()
-		if latest, loadErr := s.deps.Registry.Load(ctx); loadErr == nil {
-			kept := make([]RegistryEntry, 0, len(latest.Minds))
-			for _, e := range latest.Minds {
-				if !staleRoots[filepath.Clean(e.RootDir)] {
-					kept = append(kept, e)
-				}
-			}
-			latest.Minds = kept
-			if staleRoots[filepath.Clean(latest.ActiveRootDir)] {
-				latest.ActiveRootDir = ""
-			}
-			_ = s.deps.Registry.Save(ctx, latest)
+		snap.Minds = kept
+		if staleRoots[filepath.Clean(snap.ActiveRootDir)] {
+			snap.ActiveRootDir = ""
 		}
-		s.mu.Unlock()
+		_ = s.deps.Registry.Save(ctx, snap)
 	}
+	activeRoot := snap.ActiveRootDir
+	if s.active != nil {
+		activeRoot = s.active.RootDir
+	}
+	s.mu.Unlock()
 
 	subdirs, err := s.deps.Scaffolder.ListSubdirs(s.deps.DefaultMindsDir)
 	if err != nil {
@@ -638,13 +635,6 @@ func (s *Service) ListMinds(ctx context.Context) ([]MindSummary, error) {
 			RootDir: cleanDir,
 		}
 	}
-
-	s.mu.RLock()
-	activeRoot := snap.ActiveRootDir
-	if s.active != nil {
-		activeRoot = s.active.RootDir
-	}
-	s.mu.RUnlock()
 
 	summaries := make([]MindSummary, 0, len(byRoot))
 	for _, entry := range byRoot {

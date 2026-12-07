@@ -7,6 +7,9 @@ import (
 	"sort"
 )
 
+// ErrInvalidVectorBlob indicates a serialized vector BLOB has an invalid byte length.
+var ErrInvalidVectorBlob = errors.New("semantic: invalid vector blob length")
+
 // CosineSimilarity computes the cosine similarity between two equal-length vectors.
 func CosineSimilarity(a, b []float32) float32 {
 	if len(a) == 0 || len(a) != len(b) {
@@ -26,6 +29,30 @@ func CosineSimilarity(a, b []float32) float32 {
 	return float32(dot / (math.Sqrt(normA) * math.Sqrt(normB)))
 }
 
+// CosineSimilarityBlob computes the cosine similarity between query vector a and a
+// little-endian float32 BLOB without allocating a decoded []float32 slice.
+func CosineSimilarityBlob(a []float32, blob []byte) (float32, error) {
+	if len(blob) == 0 || len(blob)%4 != 0 {
+		return 0, ErrInvalidVectorBlob
+	}
+	n := len(blob) / 4
+	if len(a) == 0 || len(a) != n {
+		return 0, nil
+	}
+	var dot, normA, normB float64
+	for i := 0; i < n; i++ {
+		fa := float64(a[i])
+		fb := float64(math.Float32frombits(binary.LittleEndian.Uint32(blob[i*4:])))
+		dot += fa * fb
+		normA += fa * fa
+		normB += fb * fb
+	}
+	if normA == 0 || normB == 0 {
+		return 0, nil
+	}
+	return float32(dot / (math.Sqrt(normA) * math.Sqrt(normB))), nil
+}
+
 // EncodeVector serializes a float32 slice as little-endian bytes for SQLite BLOB storage.
 func EncodeVector(v []float32) []byte {
 	out := make([]byte, len(v)*4)
@@ -38,7 +65,7 @@ func EncodeVector(v []float32) []byte {
 // DecodeVector deserializes a little-endian float32 BLOB.
 func DecodeVector(b []byte) ([]float32, error) {
 	if len(b) == 0 || len(b)%4 != 0 {
-		return nil, errors.New("semantic: invalid vector blob length")
+		return nil, ErrInvalidVectorBlob
 	}
 	out := make([]float32, len(b)/4)
 	for i := range out {

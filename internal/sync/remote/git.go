@@ -9,8 +9,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
-	"time"
 
+	"github.com/darin/braindump/internal/ports"
 	"github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
@@ -24,11 +24,12 @@ type GitSyncAdapter struct {
 	remoteURL    string
 	branch       string
 	auth         transport.AuthMethod
+	clock        ports.Clock
 	mu           sync.Mutex
 }
 
 // NewGitSyncAdapter constructs a GitSyncAdapter with fail-fast validation.
-func NewGitSyncAdapter(localRepoDir, remoteURL, branch string, auth transport.AuthMethod) (*GitSyncAdapter, error) {
+func NewGitSyncAdapter(localRepoDir, remoteURL, branch string, auth transport.AuthMethod, clock ports.Clock) (*GitSyncAdapter, error) {
 	if strings.TrimSpace(localRepoDir) == "" {
 		return nil, errors.New("remote: localRepoDir is required")
 	}
@@ -38,11 +39,15 @@ func NewGitSyncAdapter(localRepoDir, remoteURL, branch string, auth transport.Au
 	if strings.TrimSpace(branch) == "" {
 		return nil, errors.New("remote: branch is required")
 	}
+	if clock == nil {
+		return nil, errors.New("remote: clock is required")
+	}
 	return &GitSyncAdapter{
 		localRepoDir: localRepoDir,
 		remoteURL:    remoteURL,
 		branch:       branch,
 		auth:         auth,
+		clock:        clock,
 	}, nil
 }
 
@@ -333,7 +338,7 @@ func (a *GitSyncAdapter) PutManifestCAS(ctx context.Context, manifest RemoteMani
 
 	when := manifest.UpdatedAt
 	if when.IsZero() {
-		when = time.Now().UTC()
+		when = a.clock.Now().UTC()
 	}
 	commitHash, err := wt.Commit("braindump sync", &git.CommitOptions{
 		AllowEmptyCommits: true,

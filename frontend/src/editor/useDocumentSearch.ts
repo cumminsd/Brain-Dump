@@ -6,6 +6,7 @@ import type { LinkedEventEntry, SearchHighlightState } from "../features/types";
 import {
   findProtectedEventsFooterSpan,
   getFrontmatterBodyStart,
+  protectedEventsFooterSpanField,
   sortLinkedEventsNewestFirst,
 } from "./eventsFooterParser";
 
@@ -26,7 +27,7 @@ export const docSearchHighlightField = StateField.define<DecorationSet>({
 
 export interface UseDocumentSearchOptions {
   viewRef: React.RefObject<EditorView | null>;
-  docVersion: number;
+  docVersion?: number;
   isSourceMode: boolean;
   isEvent: boolean;
   footerEvents: LinkedEventEntry[];
@@ -35,12 +36,14 @@ export interface UseDocumentSearchOptions {
 
 export function useDocumentSearch({
   viewRef,
-  docVersion,
+  docVersion: externalDocVersion,
   isSourceMode,
   isEvent,
   footerEvents,
   onBeforeSearchScroll,
 }: UseDocumentSearchOptions) {
+  const [internalDocVersion, setInternalDocVersion] = useState(0);
+  const docVersion = externalDocVersion ?? internalDocVersion;
   const [findOpen, setFindOpen] = useState(false);
   const [replaceOpen, setReplaceOpen] = useState(false);
   const [findQuery, setFindQueryState] = useState("");
@@ -65,7 +68,13 @@ export function useDocumentSearch({
     let nMatches: Array<{ from: number; to: number }> = [];
     if (view) {
       const doc = view.state.doc;
-      const footerSpan = !isSourceMode && !isEvent ? findProtectedEventsFooterSpan(doc) : null;
+      const fieldSpan = view.state.field(protectedEventsFooterSpanField, false);
+      const footerSpan =
+        !isSourceMode && !isEvent
+          ? fieldSpan !== undefined
+            ? fieldSpan
+            : findProtectedEventsFooterSpan(doc)
+          : null;
       const rawText = footerSpan ? doc.sliceString(0, footerSpan.from) : doc.toString();
       const bodyStart = !isSourceMode && !isEvent ? getFrontmatterBodyStart(rawText) : 0;
       nMatches = findMatchOffsets(rawText.slice(bodyStart), findQuery, caseSensitive).map((m) => ({
@@ -169,6 +178,10 @@ export function useDocumentSearch({
     [totalMatches],
   );
 
+  const bumpDocVersion = useCallback(() => {
+    setInternalDocVersion((v) => v + 1);
+  }, []);
+
   const openFindBar = useCallback(
     (withReplace: boolean) => {
       const view = viewRef.current;
@@ -182,6 +195,7 @@ export function useDocumentSearch({
           }
         }
       }
+      setInternalDocVersion((v) => v + 1);
       setFindOpen(true);
       if (withReplace) {
         setReplaceOpen(true);
@@ -236,6 +250,7 @@ export function useDocumentSearch({
     searchHighlight,
     openFindBar,
     closeFindBar,
+    bumpDocVersion,
     setFindQuery,
     setReplaceQuery,
     toggleReplace,

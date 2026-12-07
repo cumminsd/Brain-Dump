@@ -327,12 +327,11 @@ func (idx *Indexer) SearchSemantic(ctx context.Context, provider semantic.Embedd
 		if scanErr := rows.Scan(&p, &title, &snippet, &blob); scanErr != nil {
 			return nil, scanErr
 		}
-		vec, decErr := semantic.DecodeVector(blob)
+		score, decErr := semantic.CosineSimilarityBlob(qVec, blob)
 		if decErr != nil {
 			idx.logger().Warn("semantic search skipped corrupt vector", "path", p, "modelId", provider.ModelID(), "error", decErr)
 			continue
 		}
-		score := semantic.CosineSimilarity(qVec, vec)
 		if cur, exists := bestByPath[p]; !exists || score > cur.Score {
 			bestByPath[p] = semantic.SemanticHit{
 				Path:    p,

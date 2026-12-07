@@ -91,20 +91,19 @@ func TestBlobSyncAdapter_ObjectLifecycleAndDeduplication(t *testing.T) {
 	}
 
 	// Deduplication: re-putting identical key must not re-upload.
-	attrsBefore, err := bucket.Attributes(ctx, "mind-1/objects/"+key)
+	dupKey := "dedup-sentinel"
+	if err := bucket.WriteAll(ctx, "mind-1/objects/"+dupKey, []byte("existing-remote-bytes"), nil); err != nil {
+		t.Fatalf("bucket.WriteAll failed: %v", err)
+	}
+	if err := adapter.PutObject(ctx, dupKey, content); err != nil {
+		t.Fatalf("dedup PutObject failed: %v", err)
+	}
+	afterDup, err := bucket.ReadAll(ctx, "mind-1/objects/"+dupKey)
 	if err != nil {
-		t.Fatalf("bucket.Attributes failed: %v", err)
+		t.Fatalf("bucket.ReadAll after dedup PutObject failed: %v", err)
 	}
-	time.Sleep(5 * time.Millisecond)
-	if err := adapter.PutObject(ctx, key, content); err != nil {
-		t.Fatalf("second PutObject failed: %v", err)
-	}
-	attrsAfter, err := bucket.Attributes(ctx, "mind-1/objects/"+key)
-	if err != nil {
-		t.Fatalf("bucket.Attributes after second PutObject failed: %v", err)
-	}
-	if !attrsBefore.ModTime.Equal(attrsAfter.ModTime) {
-		t.Fatalf("expected ModTime unchanged on duplicate PutObject (before=%v, after=%v)", attrsBefore.ModTime, attrsAfter.ModTime)
+	if string(afterDup) != "existing-remote-bytes" {
+		t.Fatalf("expected PutObject to skip upload when key exists, got %q", afterDup)
 	}
 
 	// DeleteObject removes the object and is idempotent.

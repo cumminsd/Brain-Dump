@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"runtime"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -319,20 +321,31 @@ func TestListAndSwitchMinds_LifecycleAndEvents(t *testing.T) {
 	}
 }
 
-// slowRegistry widens the Load→Save window so unserialized read-modify-write cycles lose updates.
+// slowRegistry yields mid-Load and tracks concurrent Load calls to verify serialization
+// without relying on real-time sleep delays.
 type slowRegistry struct {
 	*MemoryRegistryStore
+	inFlight *atomic.Int32
+	overlap  *atomic.Bool
 }
 
 func (s slowRegistry) Load(ctx context.Context) (mind.RegistrySnapshot, error) {
+	if s.inFlight.Add(1) > 1 {
+		s.overlap.Store(true)
+	}
+	defer s.inFlight.Add(-1)
 	snap, err := s.MemoryRegistryStore.Load(ctx)
-	time.Sleep(2 * time.Millisecond)
+	runtime.Gosched()
 	return snap, err
 }
 
 func TestService_ConcurrentCreateMindDoesNotLoseRegistryEntries(t *testing.T) {
 	ctx := context.Background()
-	reg := slowRegistry{NewMemoryRegistryStore()}
+	reg := slowRegistry{
+		MemoryRegistryStore: NewMemoryRegistryStore(),
+		inFlight:            &atomic.Int32{},
+		overlap:             &atomic.Bool{},
+	}
 	svc, err := mind.NewService(mind.Dependencies{
 		Clock:           testkit.NewFixedClock(time.Date(2026, 11, 28, 14, 0, 0, 0, time.UTC)),
 		EventBus:        testkit.NewInMemoryEventBus(),
@@ -369,6 +382,9 @@ func TestService_ConcurrentCreateMindDoesNotLoseRegistryEntries(t *testing.T) {
 	}
 	if len(snap.Minds) != n {
 		t.Fatalf("registry has %d entries, want %d (lost updates)", len(snap.Minds), n)
+	}
+	if reg.overlap.Load() {
+		t.Fatalf("expected Registry.Load calls to be serialized without overlap")
 	}
 }
 

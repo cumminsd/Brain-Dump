@@ -66,6 +66,11 @@ type walManifest struct {
 	Entries map[string]string `json:"entries"` // entryKey -> cleanRelPath
 }
 
+type pathLockEntry struct {
+	mu   sync.Mutex
+	refs int
+}
+
 // Journal manages crash-safe uncommitted buffer records under .braindump/wal/.
 type Journal struct {
 	mu             sync.Mutex
@@ -73,6 +78,9 @@ type Journal struct {
 	clock          ports.Clock
 	manifestLoaded bool
 	active         map[string]string
+
+	pathMu    sync.Mutex
+	pathLocks map[string]*pathLockEntry
 }
 
 // NewJournal constructs a crash-recovery Journal with fail-fast dependency validation.
@@ -81,10 +89,36 @@ func NewJournal(fs ports.MindFS, clock ports.Clock) (*Journal, error) {
 		return nil, ErrInvalidDependency
 	}
 	return &Journal{
-		fs:     fs,
-		clock:  clock,
-		active: make(map[string]string),
+		fs:        fs,
+		clock:     clock,
+		active:    make(map[string]string),
+		pathLocks: make(map[string]*pathLockEntry),
 	}, nil
+}
+
+// lockPath acquires the per-key I/O lock and returns its release func, which evicts
+// the entry once no goroutine holds or awaits it.
+// Lock order: always acquire lockPath before j.mu.
+func (j *Journal) lockPath(key string) func() {
+	j.pathMu.Lock()
+	lk, ok := j.pathLocks[key]
+	if !ok {
+		lk = &pathLockEntry{}
+		j.pathLocks[key] = lk
+	}
+	lk.refs++
+	j.pathMu.Unlock()
+
+	lk.mu.Lock()
+	return func() {
+		lk.mu.Unlock()
+		j.pathMu.Lock()
+		lk.refs--
+		if lk.refs == 0 {
+			delete(j.pathLocks, key)
+		}
+		j.pathMu.Unlock()
+	}
 }
 
 // EntryStoragePath returns the deterministic .braindump/wal/entries/<key>.wal path for relPath.
@@ -247,21 +281,29 @@ func (j *Journal) RecordBuffer(ctx context.Context, relPath string, content []by
 	key := entryKey(cleanRel)
 	entryPath := entriesDir + "/" + key + ".wal"
 
-	j.mu.Lock()
-	defer j.mu.Unlock()
+	unlock := j.lockPath(key)
+	defer unlock()
 
-	if err := j.ensureManifestLoadedLocked(ctx); err != nil {
+	j.mu.Lock()
+	err = j.ensureManifestLoadedLocked(ctx)
+	j.mu.Unlock()
+	if err != nil {
 		return Entry{}, err
 	}
+
 	if err := j.fs.WriteFileAtomic(ctx, entryPath, encoded, ports.WriteScopeSystem); err != nil {
 		return Entry{}, err
 	}
+
+	j.mu.Lock()
 	if j.active[key] != cleanRel {
 		j.active[key] = cleanRel
 		if err := j.saveManifestLocked(ctx); err != nil {
+			j.mu.Unlock()
 			return Entry{}, err
 		}
 	}
+	j.mu.Unlock()
 
 	cp := make([]byte, len(content))
 	copy(cp, content)
@@ -283,8 +325,8 @@ func (j *Journal) ReadEntry(ctx context.Context, relPath string) (Entry, error) 
 	key := entryKey(cleanRel)
 	entryPath := entriesDir + "/" + key + ".wal"
 
-	j.mu.Lock()
-	defer j.mu.Unlock()
+	unlock := j.lockPath(key)
+	defer unlock()
 
 	raw, err := j.fs.ReadFile(ctx, entryPath)
 	if err != nil {
@@ -313,22 +355,28 @@ func (j *Journal) AckSaved(ctx context.Context, relPath string, savedSHA256 stri
 	key := entryKey(cleanRel)
 	entryPath := entriesDir + "/" + key + ".wal"
 
-	j.mu.Lock()
-	defer j.mu.Unlock()
+	unlock := j.lockPath(key)
+	defer unlock()
 
-	if err := j.ensureManifestLoadedLocked(ctx); err != nil {
+	j.mu.Lock()
+	err = j.ensureManifestLoadedLocked(ctx)
+	j.mu.Unlock()
+	if err != nil {
 		return false, err
 	}
 
 	raw, err := j.fs.ReadFile(ctx, entryPath)
 	if err != nil {
 		if errors.Is(err, ports.ErrFileNotFound) {
+			j.mu.Lock()
 			if _, ok := j.active[key]; ok {
 				delete(j.active, key)
 				if saveErr := j.saveManifestLocked(ctx); saveErr != nil {
+					j.mu.Unlock()
 					return false, saveErr
 				}
 			}
+			j.mu.Unlock()
 			return false, nil
 		}
 		return false, err
@@ -343,12 +391,15 @@ func (j *Journal) AckSaved(ctx context.Context, relPath string, savedSHA256 stri
 	if err := j.fs.Remove(ctx, entryPath, ports.WriteScopeSystem); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
 		return false, err
 	}
+	j.mu.Lock()
 	if _, ok := j.active[key]; ok {
 		delete(j.active, key)
 		if err := j.saveManifestLocked(ctx); err != nil {
+			j.mu.Unlock()
 			return false, err
 		}
 	}
+	j.mu.Unlock()
 	return true, nil
 }
 
@@ -356,38 +407,46 @@ func (j *Journal) AckSaved(ctx context.Context, relPath string, savedSHA256 stri
 // files on startup after an unexpected crash or power loss, isolating any corrupt records.
 func (j *Journal) RecoverUncommitted(ctx context.Context) (RecoveryReport, error) {
 	j.mu.Lock()
-	defer j.mu.Unlock()
-
 	j.manifestLoaded = false
 	if err := j.ensureManifestLoadedLocked(ctx); err != nil {
+		j.mu.Unlock()
 		return RecoveryReport{}, err
 	}
 	if len(j.active) == 0 {
+		j.mu.Unlock()
 		return RecoveryReport{}, nil
 	}
 
 	keys := make([]string, 0, len(j.active))
-	for k := range j.active {
+	manifestRels := make(map[string]string, len(j.active))
+	for k, v := range j.active {
 		keys = append(keys, k)
+		manifestRels[k] = v
 	}
+	j.mu.Unlock()
+
 	sort.Strings(keys)
 
 	var report RecoveryReport
 	manifestChanged := false
 
 	for _, key := range keys {
-		manifestRel := j.active[key]
+		manifestRel := manifestRels[key]
 		entryPath := entriesDir + "/" + key + ".wal"
 
+		unlock := j.lockPath(key)
 		raw, err := j.fs.ReadFile(ctx, entryPath)
 		if err != nil {
+			unlock()
 			if errors.Is(err, ports.ErrFileNotFound) {
 				report.Corrupted = append(report.Corrupted, CorruptEntry{
 					EntryPath: entryPath,
 					RelPath:   manifestRel,
 					Err:       fmt.Errorf("%w: missing wal record for %s", ErrCorruptRecord, manifestRel),
 				})
+				j.mu.Lock()
 				delete(j.active, key)
+				j.mu.Unlock()
 				manifestChanged = true
 				continue
 			}
@@ -402,7 +461,10 @@ func (j *Journal) RecoverUncommitted(ctx context.Context) (RecoveryReport, error
 				Err:       decErr,
 			})
 			_ = j.fs.Rename(ctx, entryPath, corruptDir+"/"+key+".wal", ports.WriteScopeSystem)
+			unlock()
+			j.mu.Lock()
 			delete(j.active, key)
+			j.mu.Unlock()
 			manifestChanged = true
 			continue
 		}
@@ -415,25 +477,36 @@ func (j *Journal) RecoverUncommitted(ctx context.Context) (RecoveryReport, error
 				Err:       fmt.Errorf("%w: invalid record path %q", ErrCorruptRecord, entry.RelPath),
 			})
 			_ = j.fs.Rename(ctx, entryPath, corruptDir+"/"+key+".wal", ports.WriteScopeSystem)
+			unlock()
+			j.mu.Lock()
 			delete(j.active, key)
+			j.mu.Unlock()
 			manifestChanged = true
 			continue
 		}
 
 		if err := j.fs.WriteFileAtomic(ctx, cleanRel, entry.Content, targetWriteScope(cleanRel)); err != nil {
+			unlock()
 			return report, err
 		}
 		if err := j.fs.Remove(ctx, entryPath, ports.WriteScopeSystem); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
+			unlock()
 			return report, err
 		}
+		unlock()
 
+		j.mu.Lock()
 		delete(j.active, key)
+		j.mu.Unlock()
 		manifestChanged = true
 		report.Recovered = append(report.Recovered, entry)
 	}
 
 	if manifestChanged {
-		if err := j.saveManifestLocked(ctx); err != nil {
+		j.mu.Lock()
+		err := j.saveManifestLocked(ctx)
+		j.mu.Unlock()
+		if err != nil {
 			return report, err
 		}
 	}

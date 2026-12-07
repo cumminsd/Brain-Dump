@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { normalizeDisplayPath } from "../../features/dateHelpers";
 import { ThemeIcon } from "../../theme";
 import type { ExplorerItem, ItemContextMenuTarget } from "./types";
 
@@ -10,7 +11,7 @@ interface TreeRow {
 function buildVisibleExplorerTree(files: ExplorerItem[], expandedFolders: string[]): TreeRow[] {
   const byPath = new Map<string, ExplorerItem>();
   for (const item of files) {
-    const clean = item.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const clean = normalizeDisplayPath(item.path).replace(/\/+$/, "");
     if (!clean) continue;
     if (item.isProtectedEvents || clean === "events" || clean.startsWith("events/")) {
       continue;
@@ -73,7 +74,7 @@ function filterExplorerFiles(
   const matched: ExplorerItem[] = [];
   const forcedSet = new Set<string>();
   for (const item of files) {
-    const clean = item.path.replace(/\\/g, "/").replace(/^\/+|\/+$/g, "");
+    const clean = normalizeDisplayPath(item.path).replace(/\/+$/, "");
     if (!clean || item.isProtectedEvents || clean === "events" || clean.startsWith("events/")) {
       continue;
     }

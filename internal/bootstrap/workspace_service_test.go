@@ -24,6 +24,7 @@ import (
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/recorder"
 	"github.com/darin/braindump/internal/session"
+	syncpkg "github.com/darin/braindump/internal/sync"
 	"github.com/darin/braindump/internal/sync/remote"
 	"github.com/darin/braindump/internal/testkit"
 	"github.com/darin/braindump/internal/transcriber"
@@ -708,8 +709,10 @@ func TestWorkspaceService_HybridSemanticSearch(t *testing.T) {
 }
 
 type recordingEmbedder struct {
-	mu     sync.Mutex
-	inputs []string
+	mu      sync.Mutex
+	inputs  []string
+	freshCh chan struct{}
+	once    sync.Once
 }
 
 func (r *recordingEmbedder) ModelID() string { return "fake-embed-v1" }
@@ -718,6 +721,9 @@ func (r *recordingEmbedder) Embed(ctx context.Context, text string) ([]float32, 
 	r.mu.Lock()
 	r.inputs = append(r.inputs, text)
 	r.mu.Unlock()
+	if r.freshCh != nil && strings.Contains(text, "Fresh") {
+		r.once.Do(func() { close(r.freshCh) })
+	}
 	return (fakeWorkspaceEmbedder{}).Embed(ctx, text)
 }
 
@@ -726,7 +732,7 @@ func TestWorkspaceService_ResumesEmbeddingSyncOnWorkspaceLoad(t *testing.T) {
 	ctx := context.Background()
 	container := newTestWorkspaceContainer(t)
 	ws := container.WorkspaceService
-	rec := &recordingEmbedder{}
+	rec := &recordingEmbedder{freshCh: make(chan struct{})}
 	// Simulate SetEmbeddingProvider called at startup before any Mind is opened (as in main.go).
 	ws.SetEmbeddingProvider(rec)
 
@@ -742,25 +748,10 @@ func TestWorkspaceService_ResumesEmbeddingSyncOnWorkspaceLoad(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Wait briefly for background embedding sync triggered by GetWorkspaceState.
-	deadline := time.Now().Add(2 * time.Second)
-	for {
-		rec.mu.Lock()
-		found := false
-		for _, in := range rec.inputs {
-			if strings.Contains(in, "Fresh") {
-				found = true
-				break
-			}
-		}
-		rec.mu.Unlock()
-		if found {
-			return
-		}
-		if time.Now().After(deadline) {
-			t.Fatalf("expected GetWorkspaceState to resume/trigger background embedding sync for FreshOnDisk.md")
-		}
-		time.Sleep(20 * time.Millisecond)
+	select {
+	case <-rec.freshCh:
+	case <-time.After(2 * time.Second):
+		t.Fatalf("expected GetWorkspaceState to resume/trigger background embedding sync for FreshOnDisk.md")
 	}
 }
 
@@ -949,40 +940,6 @@ func TestWorkspaceService_SaveSyncSettings_UnwrapsRemoteKeyOnSecondDevice(t *tes
 	}
 }
 
-func TestDefaultRemoteStoreFactory_S3Credentials(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-	cfg := mind.SyncConfig{
-		Enabled:  true,
-		Provider: mind.SyncProviderS3,
-		Target:   `{"bucketOrRepo":"other.darin","regionOrBranch":"us-west-2","prefix":"BrainDump/Work"}`,
-	}
-
-	// Partial credentials (Access Key without Secret Key) must fail fast.
-	onlyAccess := testkit.NewFakeSecretStore(map[string]string{
-		"braindump/mind/m1/sync_token": "AKIA-ONLY",
-	})
-	if _, _, err := bootstrap.DefaultRemoteStoreFactory(ctx, "m1", t.TempDir(), cfg, onlyAccess); err == nil {
-		t.Fatal("expected error when S3 Access Key ID is set without Secret Key")
-	}
-
-	// Both static credentials provided -> constructs RemoteStore cleanly.
-	both := testkit.NewFakeSecretStore(map[string]string{
-		"braindump/mind/m1/sync_token":  "AKIA-TEST",
-		"braindump/mind/m1/sync_secret": "SECRET-TEST",
-	})
-	store, closeFn, err := bootstrap.DefaultRemoteStoreFactory(ctx, "m1", t.TempDir(), cfg, both)
-	if err != nil {
-		t.Fatalf("DefaultRemoteStoreFactory with static S3 creds: %v", err)
-	}
-	if store == nil {
-		t.Fatal("expected non-nil RemoteStore")
-	}
-	if closeFn != nil {
-		_ = closeFn()
-	}
-}
-
 func TestDetectS3BucketRegion_ReadsHeaderAndFailsFast(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -1001,8 +958,30 @@ func TestDetectS3BucketRegion_ReadsHeaderAndFailsFast(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	ws := newTestWorkspaceContainer(t).WorkspaceService
-	ws.SetS3RegionEndpoint(srv.URL, srv.Client())
+	c := newTestWorkspaceContainer(t)
+	migrateSvc, err := migrate.NewService(c.EventService, c.Clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ws, err := bootstrap.NewWorkspaceServiceWithMedia(
+		c.MindService,
+		c.EventService,
+		c.RefactorService,
+		migrateSvc,
+		c.SecretStore,
+		nil,
+		c.Clock,
+		c.EventBus,
+		c.Config.DefaultMindsDir,
+		c.Logger,
+		bootstrap.MediaDeps{
+			S3RegionEndpoint: srv.URL,
+			S3RegionClient:   srv.Client(),
+		},
+	)
+	if err != nil {
+		t.Fatalf("NewWorkspaceServiceWithMedia: %v", err)
+	}
 
 	region, err := ws.DetectS3BucketRegion(ctx, "other.darin")
 	if err != nil {
@@ -1034,8 +1013,17 @@ func TestWorkspaceService_SyncsOnSwitchMindAndClose(t *testing.T) {
 		return adapter, nil, err
 	}
 
-	ws := newTestWorkspaceContainer(t).WorkspaceService
+	c := newTestWorkspaceContainer(t)
+	ws := c.WorkspaceService
 	ws.SetRemoteStoreFactory(factory)
+
+	syncDone := make(chan syncpkg.StatusEvent, 16)
+	unsub := c.EventBus.Subscribe("sync:status", func(payload any) {
+		if st, ok := payload.(syncpkg.StatusEvent); ok {
+			syncDone <- st
+		}
+	})
+	defer unsub()
 
 	stateA, err := ws.CreateMind(ctx, "MindA")
 	if err != nil {
@@ -1077,10 +1065,22 @@ func TestWorkspaceService_SyncsOnSwitchMindAndClose(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Switching away from MindB must sync MindB's changes to remote.
+	// Switching away from MindB must trigger MindB's sync asynchronously without blocking SwitchMind.
 	if _, err := ws.SwitchMind(ctx, mindAID); err != nil {
 		t.Fatalf("SwitchMind: %v", err)
 	}
+	deadline := time.After(3 * time.Second)
+	for {
+		select {
+		case st := <-syncDone:
+			if st.MindID == mindBID && st.State == syncpkg.StateSynced {
+				goto syncedB
+			}
+		case <-deadline:
+			t.Fatalf("timed out waiting for background pre-switch sync of %s", mindBID)
+		}
+	}
+syncedB:
 	storeB, _ := remote.NewBlobSyncAdapter(sharedBucket, "BrainDump/"+mindBID)
 	manifestB, _, err := storeB.GetManifest(ctx)
 	if err != nil {
@@ -1102,6 +1102,53 @@ func TestWorkspaceService_SyncsOnSwitchMindAndClose(t *testing.T) {
 	if _, ok := manifestA.Files["notes/from-a.md"]; !ok {
 		t.Fatalf("expected notes/from-a.md synced on Close, manifest=%+v", manifestA.Files)
 	}
+}
+
+func TestWorkspaceService_SwitchMind_NonBlocking(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	c := newTestWorkspaceContainer(t)
+	ws := c.WorkspaceService
+	syncEntered := make(chan struct{})
+	releaseSync := make(chan struct{})
+	ws.SetRemoteStoreFactory(func(_ context.Context, _ string, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		close(syncEntered)
+		<-releaseSync
+		return nil, nil, errors.New("aborted for test")
+	})
+
+	stateA, err := ws.CreateMind(ctx, "NonBlockA")
+	if err != nil {
+		t.Fatal(err)
+	}
+	stateB, err := ws.CreateMind(ctx, "NonBlockB")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:     "s3",
+		BucketOrRepo: "bucket-b",
+	}, bootstrap.SyncCredentialsDTO{AccessKeyOrToken: "AKIA", SecretKey: "SEC"}); err != nil {
+		t.Fatal(err)
+	}
+
+	// SwitchMind must return immediately even while background sync is blocked.
+	switched, err := ws.SwitchMind(ctx, stateA.ActiveMind.MindID)
+	if err != nil {
+		t.Fatalf("SwitchMind failed: %v", err)
+	}
+	if switched.ActiveMind.MindID != stateA.ActiveMind.MindID {
+		t.Fatalf("expected active mind %s, got %s", stateA.ActiveMind.MindID, switched.ActiveMind.MindID)
+	}
+	select {
+	case <-syncEntered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("expected background pre-switch sync to start")
+	}
+	_ = stateB
+	close(releaseSync)
+	_ = ws.Close(ctx)
 }
 
 func TestTestSyncConnection_UsesUnsavedCredentialsWithoutPersisting(t *testing.T) {
@@ -1148,40 +1195,6 @@ func TestTestSyncConnection_UsesUnsavedCredentialsWithoutPersisting(t *testing.T
 	}
 	if seenAccess != "AKIA-UNSAVED" || seenSecret != "SECRET-UNSAVED" {
 		t.Fatalf("expected unsaved creds passed to factory, got access=%q secret=%q", seenAccess, seenSecret)
-	}
-}
-
-func TestDefaultRemoteStoreFactory_AzureCredentials(t *testing.T) {
-	t.Parallel()
-	ctx := context.Background()
-
-	secrets := testkit.NewFakeSecretStore(map[string]string{
-		"braindump/mind/m1/sync_token": "dGVzdGtleQ==",
-	})
-	cfg := mind.SyncConfig{
-		Enabled:  true,
-		Provider: mind.SyncProviderAzure,
-		Target:   `{"bucketOrRepo":"braindump-sync","regionOrBranch":"mystorageaccount","prefix":"BrainDump/Work"}`,
-	}
-	store, closeFn, err := bootstrap.DefaultRemoteStoreFactory(ctx, "m1", t.TempDir(), cfg, secrets)
-	if err != nil {
-		t.Fatalf("DefaultRemoteStoreFactory azure: %v", err)
-	}
-	if store == nil {
-		t.Fatal("expected non-nil RemoteStore")
-	}
-	if closeFn != nil {
-		_ = closeFn()
-	}
-
-	// Missing storage account with explicit key must fail fast.
-	badCfg := mind.SyncConfig{
-		Enabled:  true,
-		Provider: mind.SyncProviderAzure,
-		Target:   `{"bucketOrRepo":"braindump-sync","regionOrBranch":"","prefix":"BrainDump/Work"}`,
-	}
-	if _, _, err := bootstrap.DefaultRemoteStoreFactory(ctx, "m1", t.TempDir(), badCfg, secrets); err == nil {
-		t.Fatal("expected error when Azure storage account is missing")
 	}
 }
 
@@ -1331,7 +1344,7 @@ func TestWorkspaceService_MediaDefaultsValidationAndShutdown(t *testing.T) {
 		c.RefactorService,
 		migrateSvc,
 		c.SecretStore,
-		bootstrap.DefaultRemoteStoreFactory,
+		nil,
 		c.Clock,
 		c.EventBus,
 		c.Config.DefaultMindsDir,
@@ -1851,7 +1864,9 @@ func TestWorkspaceService_EmitsSemanticIndexStatusEvents(t *testing.T) {
 	if _, err := ws.SearchNotes(ctx, "Note A"); err != nil {
 		t.Fatalf("SearchNotes failed: %v", err)
 	}
-	time.Sleep(50 * time.Millisecond)
+	if err := ws.Close(ctx); err != nil {
+		t.Fatalf("Close failed: %v", err)
+	}
 	mu.Lock()
 	defer mu.Unlock()
 	for _, st := range states {
@@ -2069,5 +2084,105 @@ func TestWorkspaceService_DirtyBuffers_TracksAndClearsDirtyNotes(t *testing.T) {
 	}
 	if len(cleared) != 0 {
 		t.Fatalf("expected 0 dirty buffers after clear, got %+v", cleared)
+	}
+}
+
+func TestWorkspaceService_ResolveSyncConflictsWithMerge(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	sharedBucket := memblob.OpenBucket(nil)
+	defer sharedBucket.Close()
+	factory := func(_ context.Context, mindID, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		adapter, err := remote.NewBlobSyncAdapter(sharedBucket, "BrainDump/"+mindID)
+		return adapter, nil, err
+	}
+
+	ws1 := newTestWorkspaceContainer(t).WorkspaceService
+	ws1.SetRemoteStoreFactory(factory)
+	ws2 := newTestWorkspaceContainer(t).WorkspaceService
+	ws2.SetRemoteStoreFactory(factory)
+
+	// Invalid resolution and missing merged content fail fast.
+	if _, err := ws1.ResolveSyncConflictsWithMerge(ctx, map[string]string{
+		"notes/a.md": "invalid_choice",
+	}, nil); err == nil {
+		t.Fatal("expected error for invalid conflict resolution")
+	}
+	if _, err := ws1.ResolveSyncConflictsWithMerge(ctx, map[string]string{
+		"notes/a.md": "use_merged",
+	}, nil); err == nil {
+		t.Fatal("expected error when use_merged is missing merged content")
+	}
+
+	// Create a real conflict between two workspaces sharing the same MindID/remote prefix.
+	st1, err := ws1.CreateMind(ctx, "MergeMind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws1.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:     "s3",
+		BucketOrRepo: "bucket-merge",
+		Prefix:       "BrainDump/shared-merge",
+	}, bootstrap.SyncCredentialsDTO{AccessKeyOrToken: "AKIA", SecretKey: "SEC"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws1.CreateNote(ctx, "notes/conflict.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws1.SaveNote(ctx, "notes/conflict.md", "# Shared\nRemote version\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws1.TriggerSync(ctx); err != nil {
+		t.Fatalf("ws1 TriggerSync: %v", err)
+	}
+
+	// Second workspace uses the same remote prefix via a different MindID? No, use the same MindID?
+	// SyncSettings on ws2 with same prefix/bucket works when ws2 has its own MindID if factory ignores MindID:
+	ws2.SetRemoteStoreFactory(func(_ context.Context, _, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		adapter, err := remote.NewBlobSyncAdapter(sharedBucket, "BrainDump/"+st1.ActiveMind.MindID)
+		return adapter, nil, err
+	})
+	if _, err := ws2.CreateMind(ctx, "MergeMind2"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws2.SaveSyncSettings(ctx, bootstrap.SyncSettingsDTO{
+		Provider:     "s3",
+		BucketOrRepo: "bucket-merge",
+		Prefix:       "BrainDump/" + st1.ActiveMind.MindID,
+	}, bootstrap.SyncCredentialsDTO{AccessKeyOrToken: "AKIA", SecretKey: "SEC"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws2.CreateNote(ctx, "notes/conflict.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws2.SaveNote(ctx, "notes/conflict.md", "# Shared\nLocal version\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	conflictRes, err := ws2.TriggerSync(ctx)
+	if err != nil {
+		t.Fatalf("ws2 TriggerSync: %v", err)
+	}
+	if len(conflictRes.Conflicts) != 1 || conflictRes.Conflicts[0].Path != "notes/conflict.md" {
+		t.Fatalf("expected 1 conflict on notes/conflict.md, got %+v", conflictRes)
+	}
+
+	resolved, err := ws2.ResolveSyncConflictsWithMerge(ctx,
+		map[string]string{"notes/conflict.md": "use_merged"},
+		map[string]string{"notes/conflict.md": "# Shared\nMerged both\n"},
+	)
+	if err != nil {
+		t.Fatalf("ResolveSyncConflictsWithMerge failed: %v", err)
+	}
+	if resolved.Status.State != string(syncpkg.StateSynced) || resolved.Uploaded != 1 {
+		t.Fatalf("unexpected resolved result: %+v", resolved)
+	}
+	noteContent, err := ws2.ReadNote(ctx, "notes/conflict.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if noteContent.Content != "# Shared\nMerged both\n" {
+		t.Fatalf("unexpected merged note content: %q", noteContent.Content)
 	}
 }

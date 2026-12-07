@@ -77,6 +77,8 @@ type MediaDeps struct {
 	WebFetcher         weblinks.PageFetcher
 	TranscriberFactory TranscriberFactory
 	AIProviderFactory  AIProviderFactory
+	S3RegionEndpoint   string
+	S3RegionClient     *http.Client
 }
 
 // WorkspaceService exposes Mind, Note, Event, Daily Note, Todo, and Search operations to Wails.
@@ -107,6 +109,9 @@ type WorkspaceService struct {
 	aiProviderFactory   AIProviderFactory
 	s3RegionEndpoint    string
 	s3RegionClient      *http.Client
+	syncLocksMu         stdsync.Mutex
+	syncLocks           map[string]*stdsync.Mutex
+	bgSyncWg            stdsync.WaitGroup
 }
 
 // NewWorkspaceService constructs a WorkspaceService from wired domain services with default media adapters.
@@ -166,9 +171,6 @@ func NewWorkspaceServiceWithMedia(
 	if secrets == nil {
 		return nil, errors.New("secrets dependency is required")
 	}
-	if remoteFactory == nil {
-		return nil, errors.New("remoteFactory dependency is required")
-	}
 	if clock == nil {
 		return nil, errors.New("clock dependency is required")
 	}
@@ -191,6 +193,10 @@ func NewWorkspaceServiceWithMedia(
 		media.HTTPClient = &http.Client{Timeout: defaultMediaHTTPTimeout}
 	}
 	searchDel := newSearchDelegate(clock, bus, logger)
+	s3RegionClient := media.S3RegionClient
+	if s3RegionClient == nil {
+		s3RegionClient = newSafeS3RegionClient()
+	}
 	svc := &WorkspaceService{
 		mindSvc:             mindSvc,
 		eventSvc:            eventSvc,
@@ -207,12 +213,14 @@ func NewWorkspaceServiceWithMedia(
 		httpClient:          media.HTTPClient,
 		webFetcher:          media.WebFetcher,
 		transcriberServices: make(map[string]*transcriber.Service),
-		plugins:             newPluginDelegate(clock, bus, logger),
+		plugins:             newPluginDelegate(clock, bus, logger, searchDel),
 		search:              searchDel,
 		migration:           newMigrationDelegate(migrateSvc, mindSvc, clock, bus, logger),
 		transcriberFactory:  media.TranscriberFactory,
 		aiProviderFactory:   media.AIProviderFactory,
-		s3RegionClient:      newSafeS3RegionClient(),
+		s3RegionEndpoint:    strings.TrimRight(strings.TrimSpace(media.S3RegionEndpoint), "/"),
+		s3RegionClient:      s3RegionClient,
+		syncLocks:           make(map[string]*stdsync.Mutex),
 	}
 	svc.assets = newAssetDelegate(clock, bus, logger, searchDel, svc)
 	return svc, nil
@@ -330,7 +338,7 @@ func (s *WorkspaceService) createMindRecord(ctx context.Context, name string) (*
 func (s *WorkspaceService) SwitchMind(ctx context.Context, mindID string) (WorkspaceState, error) {
 	trimmedID := strings.TrimSpace(mindID)
 	if active := s.mindSvc.ActiveMind(); active != nil && active.Manifest.MindID != trimmedID {
-		s.syncActiveMindIfEnabled(ctx)
+		s.syncMindAsync(ctx, active)
 	}
 	if _, err := s.mindSvc.SwitchMindByID(ctx, trimmedID); err != nil {
 		return WorkspaceState{}, err
@@ -367,6 +375,7 @@ func (s *WorkspaceService) DeleteMind(ctx context.Context, mindID string) (Works
 		return WorkspaceState{}, err
 	}
 	s.search.closeIndexer(trimmedID)
+	s.deleteMindSyncLock(trimmedID)
 	if targetRoot != "" {
 		if rmErr := os.RemoveAll(targetRoot); rmErr != nil {
 			s.logger.Warn("failed removing deleted mind directory", "mindId", trimmedID, "rootDir", targetRoot, "err", rmErr)

@@ -3,10 +3,12 @@
 package recorder
 
 import (
+	"bytes"
 	"context"
 	"encoding/binary"
 	"errors"
 	"io"
+	"os"
 	"reflect"
 	"sync"
 	"testing"
@@ -218,5 +220,131 @@ func TestStopProcess_TimeoutEscalatesToKill(t *testing.T) {
 	}
 	if !proc.interrupted || !proc.killed {
 		t.Fatalf("expected both interrupted=%v and killed=%v", proc.interrupted, proc.killed)
+	}
+}
+
+func TestStreamDualChannelWAV_MatchesEncodeAndUpdatesSizes(t *testing.T) {
+	// Span multiple 64 KiB chunks with unequal channel lengths.
+	const micSamples = 50000 // 100 KiB
+	const spkSamples = 35000 // 70 KiB
+	micPCM := make([]int16, micSamples)
+	spkPCM := make([]int16, spkSamples)
+	micRaw := make([]byte, micSamples*2)
+	spkRaw := make([]byte, spkSamples*2)
+	for i := range micSamples {
+		v := int16((i * 13) % 30000)
+		micPCM[i] = v
+		binary.LittleEndian.PutUint16(micRaw[i*2:], uint16(v))
+	}
+	for i := range spkSamples {
+		v := int16(-((i * 7) % 25000))
+		spkPCM[i] = v
+		binary.LittleEndian.PutUint16(spkRaw[i*2:], uint16(v))
+	}
+
+	wantWAV, err := EncodeDualChannelWAV(micPCM, spkPCM, 16000)
+	if err != nil {
+		t.Fatalf("EncodeDualChannelWAV: %v", err)
+	}
+
+	tmp, err := os.CreateTemp("", "stream-wav-test-*.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+
+	samples, sizeBytes, err := StreamDualChannelWAV(tmp, bytes.NewReader(micRaw), bytes.NewReader(spkRaw), 16000)
+	if err != nil {
+		t.Fatalf("StreamDualChannelWAV: %v", err)
+	}
+	if samples != micSamples {
+		t.Fatalf("sampleCount = %d, want %d", samples, micSamples)
+	}
+	if sizeBytes != len(wantWAV) {
+		t.Fatalf("sizeBytes = %d, want %d", sizeBytes, len(wantWAV))
+	}
+
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	gotWAV, err := io.ReadAll(tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(gotWAV, wantWAV) {
+		t.Fatalf("streamed WAV differs from EncodeDualChannelWAV (len %d vs %d)", len(gotWAV), len(wantWAV))
+	}
+}
+
+func TestOSCaptureDriver_StopToWAV_StreamsLargeCapture(t *testing.T) {
+	const micSamples = 45000 // > 64 KiB
+	const spkSamples = 45000
+	micRaw := make([]byte, micSamples*2)
+	spkRaw := make([]byte, spkSamples*2)
+	for i := range micSamples {
+		binary.LittleEndian.PutUint16(micRaw[i*2:], uint16(i%1000))
+		binary.LittleEndian.PutUint16(spkRaw[i*2:], uint16(-(i % 1000)))
+	}
+
+	callIdx := 0
+	driver := newOSCaptureDriverForTest(
+		func(file string) (string, error) { return "/usr/bin/parec", nil },
+		func(_ context.Context, _ string, _ []string, stdout, stderr io.Writer) captureProcess {
+			p := &fakeCaptureProcess{stdout: stdout, stderr: stderr}
+			if callIdx == 0 {
+				p.stdoutData = micRaw
+			} else {
+				p.stdoutData = spkRaw
+			}
+			callIdx++
+			return p
+		},
+		100*time.Millisecond,
+	)
+
+	session, err := driver.StartCapture(context.Background(), 16000)
+	if err != nil {
+		t.Fatalf("StartCapture: %v", err)
+	}
+	sc, ok := session.(StreamingCaptureSession)
+	if !ok {
+		t.Fatalf("expected linuxCaptureSession to implement StreamingCaptureSession")
+	}
+
+	tmp, err := os.CreateTemp("", "capture-stream-wav-*.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+
+	samples, sizeBytes, err := sc.StopToWAV(tmp, 16000)
+	if err != nil {
+		t.Fatalf("StopToWAV: %v", err)
+	}
+	wantSize := wavHeaderSize + micSamples*wavBytesPerFrame
+	if samples != micSamples || sizeBytes != wantSize {
+		t.Fatalf("got samples=%d sizeBytes=%d, want %d %d", samples, sizeBytes, micSamples, wantSize)
+	}
+
+	if _, err := tmp.Seek(0, io.SeekStart); err != nil {
+		t.Fatal(err)
+	}
+	hdr := make([]byte, wavHeaderSize)
+	if _, err := io.ReadFull(tmp, hdr); err != nil {
+		t.Fatal(err)
+	}
+	if string(hdr[0:4]) != "RIFF" || string(hdr[8:12]) != "WAVE" || string(hdr[36:40]) != "data" {
+		t.Fatalf("invalid WAV header: %q", hdr)
+	}
+	gotRIFF := binary.LittleEndian.Uint32(hdr[4:8])
+	gotData := binary.LittleEndian.Uint32(hdr[40:44])
+	if gotData != uint32(micSamples*wavBytesPerFrame) || gotRIFF != 36+gotData {
+		t.Fatalf("header sizes mismatch: riff=%d data=%d", gotRIFF, gotData)
 	}
 }
