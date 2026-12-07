@@ -412,7 +412,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     const banner = propsBtn.parentElement as HTMLElement;
     const dropTarget = container.querySelector('[data-file-drop-target="true"]') as HTMLElement;
 
-    const scroller = container.querySelector(".cm-scroller") as HTMLElement;
+    const scroller = container.querySelector(".bd-editor-scroller") as HTMLElement;
 
     expect(banner.contains(sourceBtn)).toBe(true);
     expect(banner.style.paddingRight).toBe("29px");
@@ -451,7 +451,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(screen.queryByRole("button", { name: /Jump to Events/i })).toBeNull();
   });
 
-  it("restores initialScrollTop on .cm-scroller on mount and reports scroll position via onScrollChange", () => {
+  it("restores initialScrollTop on .bd-editor-scroller on mount and reports scroll position via onScrollChange", () => {
     const onScrollChange = vi.fn();
     const { container } = render(
       <MarkdownLiveEditor
@@ -460,7 +460,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
         onScrollChange={onScrollChange}
       />,
     );
-    const scroller = container.querySelector(".cm-scroller") as HTMLElement;
+    const scroller = container.querySelector(".bd-editor-scroller") as HTMLElement;
     expect(scroller).not.toBeNull();
     expect(scroller.scrollTop).toBe(240);
 
@@ -478,7 +478,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
         onScrollChange={onScrollChange}
       />,
     );
-    const scroller = container.querySelector(".cm-scroller") as HTMLElement;
+    const scroller = container.querySelector(".bd-editor-scroller") as HTMLElement;
     Object.defineProperty(scroller, "scrollHeight", { value: 100, configurable: true });
     Object.defineProperty(scroller, "clientHeight", { value: 100, configurable: true });
     scroller.scrollTop = 0;
@@ -547,7 +547,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     });
   });
 
-  it("reuses rendered NoteEventsFooter DOM without re-mounting when toggling sourceMode off and back on", async () => {
+  it("preserves prefetched NoteEventsFooter cache without re-fetching when toggling sourceMode off and back on", async () => {
     const loadEventCard = vi.fn().mockResolvedValue({
       id: "ev-1",
       path: "events/2026-12-01T09-00.md",
@@ -561,7 +561,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     );
 
     expect(await screen.findByText(/Cached DOM body/i)).toBeInTheDocument();
-    const firstFooterEl = screen.getByLabelText("Linked Events Footer");
+    expect(screen.getByLabelText("Linked Events Footer")).toBeInTheDocument();
 
     rerender(
       <MarkdownLiveEditor value={md} isEvent={false} sourceMode={true} loadEventCard={loadEventCard} />,
@@ -571,8 +571,8 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     rerender(
       <MarkdownLiveEditor value={md} isEvent={false} sourceMode={false} loadEventCard={loadEventCard} />,
     );
-    const secondFooterEl = await screen.findByLabelText("Linked Events Footer");
-    expect(secondFooterEl).toBe(firstFooterEl);
+    expect(await screen.findByLabelText("Linked Events Footer")).toBeInTheDocument();
+    expect(await screen.findByText(/Cached DOM body/i)).toBeInTheDocument();
     expect(loadEventCard).toHaveBeenCalledTimes(1);
   });
 
@@ -588,5 +588,246 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
       <MarkdownLiveEditor value="# Hello\n\nBody text." isEvent={false} sourceMode={true} />,
     );
     expect(getComputedStyle(content!).fontFamily).toContain("monospace");
+  });
+
+  it("supports Ctrl+F Find & Replace across both note body and linked event cards", async () => {
+    const onChange = vi.fn();
+    const rawNote = [
+      "# Project Plan",
+      "",
+      "First sprint planning and second sprint review.",
+      "",
+      "<!-- braindump:events:start -->",
+      "## Events",
+      "",
+      "- [[events/2026-12-06T09-00|2026-12-06 09:00 — Sprint Kickoff]]",
+      "<!-- braindump:events:end -->",
+    ].join("\n");
+
+    const { container } = render(
+      <MarkdownLiveEditor
+        value={rawNote}
+        isEvent={false}
+        sourceMode={false}
+        onChange={onChange}
+        onOpenOrCreateWikiLink={vi.fn()}
+        loadEventCard={async () => ({
+          id: "events/2026-12-06T09-00.md",
+          path: "events/2026-12-06T09-00.md",
+          title: "Sprint Kickoff",
+          createdAt: "2026-12-06T09:00:00",
+          body: "Discuss sprint backlog items.",
+        })}
+      />,
+    );
+
+    await screen.findByText(/Discuss sprint backlog items/i);
+
+    fireEvent.keyDown(container.firstElementChild!, { key: "f", ctrlKey: true });
+    const findInput = await screen.findByLabelText(/Find in document/i);
+    fireEvent.change(findInput, { target: { value: "sprint" } });
+
+    // 2 matches in note + 2 matches in event card (title + body) = 4 total
+    expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 4");
+    expect(container.querySelectorAll(".cm-bd-search-match").length).toBe(2);
+    expect(container.querySelectorAll("mark.bd-search-match").length).toBe(2);
+
+    // Cycle next match
+    fireEvent.click(screen.getByRole("button", { name: /Next match/i }));
+    expect(screen.getByTestId("doc-find-count")).toHaveTextContent("2 / 4");
+
+    // Replace all in note
+    fireEvent.click(screen.getByRole("button", { name: /Toggle Replace/i }));
+    const replaceInput = screen.getByLabelText(/Replace with/i);
+    fireEvent.change(replaceInput, { target: { value: "cycle" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Replace All$/i }));
+
+    await waitFor(() => {
+      expect(onChange).toHaveBeenCalled();
+      const updated = onChange.mock.calls[onChange.mock.calls.length - 1][0] as string;
+      expect(updated).toContain("First cycle planning and second cycle review.");
+    });
+  });
+
+  it("scrolls to event card, enables event scrolling, marks active match, and clears highlights on close", async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      const rawNote = [
+        "# Paul Kartchner",
+        "",
+        "Regular note text without the search term.",
+        "",
+        "<!-- braindump:events:start -->",
+        "## Events",
+        "",
+        "- [[events/2026-12-06T09-00|2026-12-06 09:00 — Team Sync]]",
+        "<!-- braindump:events:end -->",
+      ].join("\n");
+
+      const { container } = render(
+        <MarkdownLiveEditor
+          value={rawNote}
+          isEvent={false}
+          sourceMode={false}
+          onChange={vi.fn()}
+          onOpenOrCreateWikiLink={vi.fn()}
+          loadEventCard={async () => ({
+            id: "events/2026-12-06T09-00.md",
+            path: "events/2026-12-06T09-00.md",
+            title: "Team Sync",
+            createdAt: "2026-12-06T09:00:00",
+            body: "Met with peer group and another peer reviewer.",
+          })}
+        />,
+      );
+
+      await screen.findByText(/Met with peer group/i);
+
+      fireEvent.keyDown(container.firstElementChild!, { key: "f", ctrlKey: true });
+      const findInput = await screen.findByLabelText(/Find in document/i);
+      fireEvent.change(findInput, { target: { value: "peer" } });
+
+      expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 2");
+      await waitFor(() => {
+        expect(container.querySelectorAll("mark.bd-search-match-active")).toHaveLength(1);
+        expect(scrollIntoViewMock).toHaveBeenCalled();
+      });
+      const eventBody = container.querySelector(".bd-event-card-body") as HTMLElement;
+      expect(eventBody.style.overflowY).toBe("auto");
+
+      // Closing search clears all highlights immediately
+      fireEvent.click(screen.getByRole("button", { name: /Close Find/i }));
+      await waitFor(() => {
+        expect(container.querySelectorAll("mark.bd-search-match")).toHaveLength(0);
+        expect(container.querySelectorAll(".cm-bd-search-match")).toHaveLength(0);
+      });
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
+  });
+
+  it("finds matches in prefetched events even when ## Events is far below the top", async () => {
+    const paddingLines = Array.from({ length: 120 }, (_, i) => `Line ${i + 1} filler text`).join("\n");
+    const rawNote = [
+      "# Long Note",
+      "",
+      paddingLines,
+      "",
+      "<!-- braindump:events:start -->",
+      "## Events",
+      "",
+      "- [[events/2026-12-06T09-00|2026-12-06 09:00 — Deep Event]]",
+      "<!-- braindump:events:end -->",
+    ].join("\n");
+
+    const loadEventCard = vi.fn().mockResolvedValue({
+      id: "events/2026-12-06T09-00.md",
+      path: "events/2026-12-06T09-00.md",
+      title: "Deep Event",
+      createdAt: "2026-12-06T09:00:00",
+      body: "Hidden deep peer review notes.",
+    });
+
+    const { container } = render(
+      <MarkdownLiveEditor
+        value={rawNote}
+        isEvent={false}
+        sourceMode={false}
+        onChange={vi.fn()}
+        onOpenOrCreateWikiLink={vi.fn()}
+        loadEventCard={loadEventCard}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(loadEventCard).toHaveBeenCalledTimes(1);
+    });
+
+    fireEvent.keyDown(container.firstElementChild!, { key: "f", ctrlKey: true });
+    const findInput = await screen.findByLabelText(/Find in document/i);
+    fireEvent.change(findInput, { target: { value: "peer" } });
+
+    expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 1");
+  });
+
+  it("does not open HighlightToolbar when typing in the search field", async () => {
+    const { container } = render(
+      <MarkdownLiveEditor
+        value={"# Meeting\n\nDiscuss alpha roadmap and beta milestones."}
+        isEvent={false}
+        sourceMode={false}
+        onChange={vi.fn()}
+        onOpenOrCreateWikiLink={vi.fn()}
+      />,
+    );
+
+    fireEvent.keyDown(container.firstElementChild!, { key: "f", ctrlKey: true });
+    const findInput = await screen.findByLabelText(/Find in document/i);
+    fireEvent.change(findInput, { target: { value: "alpha" } });
+
+    expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 1");
+    expect(screen.queryByRole("toolbar", { name: /Highlight Color/i })).toBeNull();
+  });
+
+  it("scrolls .bd-editor-scroller directly without calling native scrollIntoView when stepping through event matches", async () => {
+    const scrollIntoViewMock = vi.fn();
+    const origScrollIntoView = Element.prototype.scrollIntoView;
+    Element.prototype.scrollIntoView = scrollIntoViewMock;
+
+    try {
+      const rawNote = [
+        "# Paul",
+        "",
+        "<!-- braindump:events:start -->",
+        "## Events",
+        "",
+        "- [[events/2026-12-06T09-00|2026-12-06 09:00 — Recent]]",
+        "- [[events/2024-01-01T09-00|2024-01-01 09:00 — Old]]",
+        "<!-- braindump:events:end -->",
+      ].join("\n");
+
+      const { container } = render(
+        <MarkdownLiveEditor
+          value={rawNote}
+          isEvent={false}
+          sourceMode={false}
+          onChange={vi.fn()}
+          onOpenOrCreateWikiLink={vi.fn()}
+          loadEventCard={async (path) => ({
+            id: path,
+            path,
+            title: path.includes("2026") ? "Recent" : "Old",
+            createdAt: path.includes("2026") ? "2026-12-06T09:00:00" : "2024-01-01T09:00:00",
+            body: "Okta migration notes.",
+          })}
+        />,
+      );
+
+      await screen.findByText("Recent");
+      await screen.findByText("Old");
+
+      const scroller = container.querySelector(".bd-editor-scroller") as HTMLElement;
+      Object.defineProperty(scroller, "clientHeight", { value: 600, configurable: true });
+      scroller.getBoundingClientRect = () =>
+        ({ top: 0, bottom: 600, height: 600, left: 0, right: 800, width: 800, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+      fireEvent.keyDown(container.firstElementChild!, { key: "f", ctrlKey: true });
+      const findInput = await screen.findByLabelText(/Find in document/i);
+      fireEvent.change(findInput, { target: { value: "Okta" } });
+
+      expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 2");
+      await waitFor(() => {
+        expect(container.querySelectorAll("mark.bd-search-match-active")).toHaveLength(1);
+      });
+
+      // Wait a frame so any rAF scroll runs
+      await new Promise((r) => setTimeout(r, 30));
+      expect(scrollIntoViewMock).not.toHaveBeenCalled();
+    } finally {
+      Element.prototype.scrollIntoView = origScrollIntoView;
+    }
   });
 });

@@ -224,8 +224,12 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       fireEvent.click(eventItems[0]);
       expect(onOpenUri).toHaveBeenCalledWith("events/2026-12-15T09-30-00.md", "2026-12-15T09-30-00.md");
 
-      // Clicking Daily Note button opens daily:// for the selected day
-      fireEvent.click(screen.getByRole("button", { name: /Open Daily Note \(2026-12-15\)/i }));
+      // Clicking Daily Note button opens daily:// for the selected day and sits above the events list
+      const dailyBtn = screen.getByRole("button", { name: /Open Daily Note \(2026-12-15\)/i });
+      expect(
+        dailyBtn.compareDocumentPosition(eventItems[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
+      ).not.toBe(0);
+      fireEvent.click(dailyBtn);
       expect(onOpenUri).toHaveBeenCalledWith("daily://2026-12-15", "2026-12-15");
 
       // Month navigation & big jumps via Month/Year selectors

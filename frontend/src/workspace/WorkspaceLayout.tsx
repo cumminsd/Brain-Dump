@@ -242,7 +242,7 @@ function PaneBody({
         }
         scrollPositionsRef.current[activeTabId] = currentTop;
       }}
-      style={{ flex: 1, padding: "4px 0 0 16px", overflowY: "auto", minHeight: 0 }}
+      style={{ flex: 1, padding: "4px 0 0 0", overflowY: "auto", minHeight: 0 }}
     >
       {children}
     </div>

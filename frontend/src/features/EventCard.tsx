@@ -1,6 +1,7 @@
-import { memo, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import { ThemeIcon } from "../theme";
 import { formatDisplayTimestamp, formatShortTime } from "./dateHelpers";
+import { findMatchOffsets, renderHighlightedText } from "./highlightText";
 import type { DailyEventEntry, LinkedEventEntry } from "./types";
 
 export interface EventCardProps {
@@ -10,6 +11,9 @@ export interface EventCardProps {
   isCompleted: (todoId: string, initialCompleted: boolean) => boolean;
   onToggleTodo: (todoId: string, completed: boolean) => void | Promise<void>;
   onOpenEvent: (eventPath: string) => void;
+  searchQuery?: string;
+  searchCaseSensitive?: boolean;
+  activeSearchMatchInCard?: number | null;
 }
 
 const PREVIEW_BODY_MAX_CHARS = 4000;
@@ -30,6 +34,34 @@ function truncatePreviewBody(body: string): string {
   return end < body.length ? body.slice(0, end) : body;
 }
 
+function scrollElementIntoContainer(container: HTMLElement, target: HTMLElement) {
+  const cRect = container.getBoundingClientRect();
+  const tRect = target.getBoundingClientRect();
+  const targetCenter = tRect.top + tRect.height / 2;
+  const containerCenter = cRect.top + cRect.height / 2;
+  const nextTop = container.scrollTop + (targetCenter - containerCenter);
+  const maxTop = Math.max(0, container.scrollHeight - container.clientHeight);
+  container.scrollTop = Math.max(0, Math.min(maxTop, nextTop));
+}
+
+function findOuterScrollableAncestor(el: HTMLElement): HTMLElement | null {
+  const editorScroller = (el.closest(".bd-editor-scroller") ?? el.closest(".cm-scroller")) as HTMLElement | null;
+  if (editorScroller && editorScroller.clientHeight > 0) {
+    return editorScroller;
+  }
+  let parent = el.parentElement;
+  while (parent && parent !== document.body && parent !== document.documentElement) {
+    if (parent.clientHeight > 0 && parent.scrollHeight > parent.clientHeight) {
+      const overflowY = window.getComputedStyle(parent).overflowY;
+      if (overflowY === "auto" || overflowY === "scroll") {
+        return parent;
+      }
+    }
+    parent = parent.parentElement;
+  }
+  return null;
+}
+
 /**
  * Shared event card used by both DailyNoteView and NoteEventsFooter so
  * event rendering stays identical across both views.
@@ -41,16 +73,106 @@ export const EventCard = memo(function EventCard({
   isCompleted,
   onToggleTodo,
   onOpenEvent,
+  searchQuery = "",
+  searchCaseSensitive = false,
+  activeSearchMatchInCard = null,
 }: EventCardProps) {
-  const [bodyScrollable, setBodyScrollable] = useState(false);
+  const cardRef = useRef<HTMLElement>(null);
+  const [bodyScrollable, setBodyScrollable] = useState(activeSearchMatchInCard !== null);
+
+  useEffect(() => {
+    if (activeSearchMatchInCard === null) {
+      return;
+    }
+    if (!bodyScrollable) {
+      setBodyScrollable(true);
+      return;
+    }
+    const scrollToActive = (onlyIfOutOfView: boolean) => {
+      const card = cardRef.current;
+      if (!card) return;
+      const activeMark = card.querySelector("mark.bd-search-match-active") as HTMLElement | null;
+      const target = activeMark ?? card;
+      const bodyEl = card.querySelector(".bd-event-card-body") as HTMLElement | null;
+      if (
+        bodyEl &&
+        activeMark &&
+        bodyEl.contains(activeMark) &&
+        bodyEl.clientHeight > 0 &&
+        bodyEl.scrollHeight > bodyEl.clientHeight
+      ) {
+        if (!onlyIfOutOfView) {
+          scrollElementIntoContainer(bodyEl, activeMark);
+        } else {
+          const bRect = bodyEl.getBoundingClientRect();
+          const mRect = activeMark.getBoundingClientRect();
+          if (mRect.top < bRect.top || mRect.bottom > bRect.bottom) {
+            scrollElementIntoContainer(bodyEl, activeMark);
+          }
+        }
+      }
+      const outerScroller = findOuterScrollableAncestor(card);
+      if (outerScroller) {
+        if (!onlyIfOutOfView) {
+          scrollElementIntoContainer(outerScroller, target);
+        } else {
+          const cRect = outerScroller.getBoundingClientRect();
+          const tRect = target.getBoundingClientRect();
+          if (tRect.top < cRect.top + 8 || tRect.bottom > cRect.bottom - 8) {
+            scrollElementIntoContainer(outerScroller, target);
+          }
+        }
+      } else if (!onlyIfOutOfView) {
+        target.scrollIntoView?.({ block: "center" });
+      }
+    };
+
+    const raf = window.requestAnimationFrame(() => scrollToActive(false));
+    const footerEl = cardRef.current?.closest(".bd-note-events-footer") ?? null;
+    const outerForDisconnect = cardRef.current ? findOuterScrollableAncestor(cardRef.current) : null;
+    let footerObserver: ResizeObserver | undefined;
+    const stopObserving = () => {
+      footerObserver?.disconnect();
+      footerObserver = undefined;
+    };
+    if (footerEl && typeof ResizeObserver !== "undefined") {
+      footerObserver = new ResizeObserver(() => scrollToActive(true));
+      footerObserver.observe(footerEl);
+    }
+    outerForDisconnect?.addEventListener("wheel", stopObserving, { passive: true, once: true });
+    outerForDisconnect?.addEventListener("pointerdown", stopObserving, { passive: true, once: true });
+    const settleTimer = window.setTimeout(() => {
+      scrollToActive(true);
+      stopObserving();
+    }, 600);
+    return () => {
+      window.cancelAnimationFrame(raf);
+      window.clearTimeout(settleTimer);
+      outerForDisconnect?.removeEventListener("wheel", stopObserving);
+      outerForDisconnect?.removeEventListener("pointerdown", stopObserving);
+      stopObserving();
+    };
+  }, [activeSearchMatchInCard, bodyScrollable, event.body, event.title, searchQuery, searchCaseSensitive]);
+
   const displayedBody = event.body
     ? bodyScrollable
       ? event.body
       : truncatePreviewBody(event.body)
     : "";
+  const titleMatchCount = searchQuery
+    ? findMatchOffsets(event.title, searchQuery, searchCaseSensitive).length
+    : 0;
+  const activeTitleMatch =
+    activeSearchMatchInCard !== null && activeSearchMatchInCard < titleMatchCount
+      ? activeSearchMatchInCard
+      : null;
+  const activeBodyMatch =
+    activeSearchMatchInCard !== null && activeSearchMatchInCard >= titleMatchCount
+      ? activeSearchMatchInCard - titleMatchCount
+      : null;
 
   return (
-    <article className="bd-daily-card" data-testid={testId}>
+    <article ref={cardRef} className="bd-daily-card" data-testid={testId}>
       <div className="bd-daily-card-header">
         <button
           type="button"
@@ -58,7 +180,11 @@ export const EventCard = memo(function EventCard({
           style={{ fontSize: "15px" }}
           onClick={() => onOpenEvent(event.path)}
         >
-          <strong>{event.title}</strong>
+          <strong>
+            {searchQuery
+              ? renderHighlightedText(event.title, searchQuery, searchCaseSensitive, activeTitleMatch)
+              : event.title}
+          </strong>
         </button>
         <button
           type="button"
@@ -108,15 +234,19 @@ export const EventCard = memo(function EventCard({
           maxHeight: "calc(var(--bd-event-card-max-lines, 20) * 1.5em)",
           overflowY: bodyScrollable ? "auto" : "hidden",
           outline: "none",
-          display: "flex",
-          flexDirection: "column",
-          gap: "8px",
+          display: "block",
         }}
       >
-        {displayedBody ? <p style={{ whiteSpace: "pre-wrap", margin: 0 }}>{displayedBody}</p> : null}
+        {displayedBody ? (
+          <p style={{ whiteSpace: "pre-wrap", margin: 0 }}>
+            {searchQuery
+              ? renderHighlightedText(displayedBody, searchQuery, searchCaseSensitive, activeBodyMatch)
+              : displayedBody}
+          </p>
+        ) : null}
 
         {event.links && event.links.length > 0 ? (
-          <div className="bd-feature-controls">
+          <div className="bd-feature-controls" style={{ marginTop: displayedBody ? "8px" : undefined }}>
             {event.links.map((link) => (
               <span key={link} className="bd-pill">
                 {link}
@@ -126,7 +256,10 @@ export const EventCard = memo(function EventCard({
         ) : null}
 
         {event.todos && event.todos.length > 0 ? (
-          <div className="bd-todo-group">
+          <div
+            className="bd-todo-group"
+            style={{ marginTop: displayedBody || (event.links && event.links.length > 0) ? "8px" : undefined }}
+          >
             {event.todos.map((todo) => {
               const completed = isCompleted(todo.id, todo.completed);
               return (

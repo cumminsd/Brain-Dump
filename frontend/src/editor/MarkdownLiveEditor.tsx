@@ -2,8 +2,8 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, Text } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, WidgetType, dropCursor, keymap, lineNumbers } from "@codemirror/view";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField } from "@codemirror/state";
+import { Decoration, type DecorationSet, EditorView, dropCursor, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -37,9 +37,13 @@ import {
   type TodoToggleEvent,
 } from "./todoPillExtension";
 import { wikiLinkExtension, type EmbedDescriptor } from "./wikiLinkExtension";
-import { formatEventDisplayName, type TimeFormat } from "../features/dateHelpers";
+import type { TimeFormat } from "../features/dateHelpers";
 import { NoteEventsFooter } from "../features/NoteEventsFooter";
-import type { DailyEventEntry, LinkedEventEntry } from "../features/types";
+import type { DailyEventEntry } from "../features/types";
+import { DocumentFindBar } from "./DocumentFindBar";
+import { findProtectedEventsFooterSpan } from "./eventsFooterParser";
+import { docSearchHighlightField, useDocumentSearch } from "./useDocumentSearch";
+import { useEventFooterPrefetch } from "./useEventFooterPrefetch";
 
 export interface MarkdownLiveEditorHandle {
   getView: () => EditorView | null;
@@ -101,17 +105,11 @@ function buildEditorTheme(isDark: boolean, isSource = false) {
       "&": {
         color: "var(--bd-text, #dcdfe4)",
         backgroundColor: "transparent",
-        flex: "1",
-        display: "flex",
-        flexDirection: "column",
-        height: "100%",
+        height: "auto",
         minHeight: "100%",
       },
       ".cm-scroller": {
-        flex: "1",
-        overflowY: "auto",
-        overflowAnchor: "none",
-        overscrollBehavior: "contain",
+        overflow: "visible",
         fontFamily,
       },
       ".cm-content": {
@@ -132,6 +130,7 @@ function buildEditorTheme(isDark: boolean, isSource = false) {
         backgroundColor: "var(--bd-bg-app, #181a1f)",
         color: "var(--bd-text-faint, #5c6370)",
         borderRight: "1px solid var(--bd-border, #282c34)",
+        paddingLeft: "16px",
       },
       ".cm-lineNumbers .cm-gutterElement": {
         display: "flex",
@@ -177,320 +176,18 @@ const editorLightSourceTheme = buildEditorTheme(false, true);
 
 const externalValue = Annotation.define<boolean>();
 
-function findProtectedEventsFooterSpan(doc: EditorState["doc"]): { from: number; to: number } | null {
-  let inFence = false;
-  let fenceChar = "";
-  let fenceLen = 0;
-  let markerStartLine = -1;
-  let headingStartLine = -1;
-
-  for (let n = 1; n <= doc.lines; n += 1) {
-    const text = doc.line(n).text;
-    const fenceOpen = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(text);
-    if (fenceOpen) {
-      const ch = fenceOpen[1][0];
-      const len = fenceOpen[1].length;
-      if (!inFence && !(ch === "`" && fenceOpen[2].includes("`"))) {
-        inFence = true;
-        fenceChar = ch;
-        fenceLen = len;
-        continue;
-      }
-      if (inFence && ch === fenceChar && len >= fenceLen && text.trim().split("").every((c) => c === fenceChar)) {
-        inFence = false;
-        continue;
-      }
-    }
-    if (inFence) continue;
-    const trimmed = text.trim();
-    if (markerStartLine < 0 && trimmed === "<!-- braindump:events:start -->") {
-      markerStartLine = n;
-    } else if (markerStartLine >= 0 && trimmed === "<!-- braindump:events:end -->") {
-      return { from: doc.line(markerStartLine).from, to: doc.line(n).to };
-    } else if (markerStartLine < 0 && headingStartLine < 0 && trimmed === "## Events") {
-      headingStartLine = n;
-    }
-  }
-
-  if (headingStartLine < 0) {
-    return null;
-  }
-
-  let startLine = headingStartLine;
-  for (let j = headingStartLine - 1; j >= 1; j -= 1) {
-    const t = doc.line(j).text.trim();
-    if (t === "") continue;
-    if (t === "---") {
-      startLine = j;
-    }
-    break;
-  }
-
-  let endLine = doc.lines;
-  let inTailFence = false;
-  let tailChar = "";
-  let tailLen = 0;
-  for (let j = headingStartLine + 1; j <= doc.lines; j += 1) {
-    const text = doc.line(j).text;
-    const fenceOpen = /^\s{0,3}(`{3,}|~{3,})(.*)$/.exec(text);
-    if (fenceOpen) {
-      const ch = fenceOpen[1][0];
-      const len = fenceOpen[1].length;
-      if (!inTailFence && !(ch === "`" && fenceOpen[2].includes("`"))) {
-        inTailFence = true;
-        tailChar = ch;
-        tailLen = len;
-        continue;
-      }
-      if (inTailFence && ch === tailChar && len >= tailLen && text.trim().split("").every((c) => c === tailChar)) {
-        inTailFence = false;
-        continue;
-      }
-    }
-    if (inTailFence) continue;
-    if (/^\s*#{1,6}[ \t]/.test(text)) {
-      endLine = j - 1;
-      break;
-    }
-  }
-
-  return { from: doc.line(startLine).from, to: doc.line(endLine).to };
-}
-
-function parseFooterLinkedEvents(rawFooter: string): LinkedEventEntry[] {
-  const entries: LinkedEventEntry[] = [];
-  for (const line of rawFooter.split(/\r?\n/)) {
-    const match = /^\s*[-*]\s+\[\[([^\]|]+)(?:\|([^\]]+))?\]\]/.exec(line);
-    if (!match) continue;
-    const rawTarget = match[1].trim();
-    const path = rawTarget.endsWith(".md") ? rawTarget : `${rawTarget}.md`;
-    const alias = match[2]?.trim() ?? "";
-    const tsMatch = /events\/(\d{4}-\d{2}-\d{2})T(\d{2})-(\d{2})(?:-(\d{2}))?/.exec(path);
-    const createdAt = tsMatch ? `${tsMatch[1]}T${tsMatch[2]}:${tsMatch[3]}:${tsMatch[4] ?? "00"}` : "";
-    const dashIndex = alias.indexOf(" — ");
-    const title = dashIndex >= 0 ? alias.slice(dashIndex + 3).trim() : alias || formatEventDisplayName(path);
-    entries.push({
-      id: path,
-      path,
-      title,
-      createdAt,
-    });
-  }
-  return entries;
-}
-
-interface NoteEventsFooterCallbacks {
-  loadEventCard?: (eventPath: string) => Promise<DailyEventEntry | null>;
-  getCachedCard?: (eventPath: string) => DailyEventEntry | undefined;
-  isPrefetching?: () => boolean;
-  onOpenEvent: (eventPath: string) => void;
-  onToggleTodo?: (todoId: string, completed: boolean) => Promise<void> | void;
-  subscribeRefresh?: (cb: () => void) => () => void;
-  onLoadingChange?: (loading: boolean) => void;
-}
-
-function NoteEventsFooterHost({
-  initialEvents,
-  getCallbacks,
-}: {
-  initialEvents: LinkedEventEntry[];
-  getCallbacks: () => NoteEventsFooterCallbacks;
-}) {
-  const [events, setEvents] = useState<LinkedEventEntry[]>(initialEvents);
-  const [loadingEvents, setLoadingEvents] = useState(false);
-  const [refreshTick, setRefreshTick] = useState(0);
-  const getCallbacksRef = useRef(getCallbacks);
-  getCallbacksRef.current = getCallbacks;
-  const mergedCacheRef = useRef(
-    new Map<string, { base: LinkedEventEntry; cached: DailyEventEntry; merged: LinkedEventEntry }>(),
-  );
-
-  const handleOpenEvent = useCallback((eventPath: string) => {
-    getCallbacksRef.current().onOpenEvent(eventPath);
-  }, []);
-
-  const handleToggleTodo = useCallback((todoId: string, completed: boolean) => {
-    return getCallbacksRef.current().onToggleTodo?.(todoId, completed);
-  }, []);
-
-  useEffect(() => {
-    getCallbacks().onLoadingChange?.(loadingEvents);
-  }, [getCallbacks, loadingEvents]);
-
-  useEffect(() => {
-    return () => {
-      getCallbacks().onLoadingChange?.(false);
-    };
-  }, [getCallbacks]);
-
-  useEffect(() => {
-    const sub = getCallbacks().subscribeRefresh;
-    if (!sub) return;
-    return sub(() => setRefreshTick((t) => t + 1));
-  }, [getCallbacks]);
-
-  useEffect(() => {
-    const callbacks = getCallbacks();
-    if (callbacks.getCachedCard) {
-      const mergeCached = () =>
-        initialEvents.map((ev) => {
-          const cached = callbacks.getCachedCard?.(ev.path);
-          if (!cached) return ev;
-          const prev = mergedCacheRef.current.get(ev.path);
-          if (prev && prev.base === ev && prev.cached === cached) {
-            return prev.merged;
-          }
-          const merged = { ...ev, ...cached, id: ev.id, path: ev.path };
-          mergedCacheRef.current.set(ev.path, { base: ev, cached, merged });
-          return merged;
-        });
-      setEvents(mergeCached());
-      setLoadingEvents(Boolean(callbacks.isPrefetching?.()));
-      return;
-    }
-
-    const load = callbacks.loadEventCard;
-    if (!load || initialEvents.length === 0) {
-      setEvents(initialEvents);
-      setLoadingEvents(false);
-      return;
-    }
-    let cancelled = false;
-    setLoadingEvents(true);
-    setEvents(initialEvents);
-
-    const runBatches = async () => {
-      const BATCH_SIZE = 6;
-      const accumulated = [...initialEvents];
-      try {
-        for (let i = 0; i < initialEvents.length; i += BATCH_SIZE) {
-          if (cancelled) return;
-          const slice = initialEvents.slice(i, i + BATCH_SIZE);
-          const resolved = await Promise.all(
-            slice.map(async (ev) => {
-              try {
-                const enriched = await load(ev.path);
-                return enriched ? { ...ev, ...enriched, id: ev.id, path: ev.path } : ev;
-              } catch {
-                return ev;
-              }
-            }),
-          );
-          if (cancelled) return;
-          for (let j = 0; j < resolved.length; j++) {
-            accumulated[i + j] = resolved[j];
-          }
-          setEvents([...accumulated]);
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingEvents(false);
-        }
-      }
-    };
-
-    void runBatches();
-    return () => {
-      cancelled = true;
-    };
-  }, [initialEvents, getCallbacks, refreshTick]);
-
-  return (
-    <NoteEventsFooter
-      events={events}
-      onOpenEvent={handleOpenEvent}
-      onToggleTodo={handleToggleTodo}
-      isLoadingEvents={loadingEvents}
-    />
-  );
-}
-
-const footerWidgetRoots = new WeakMap<HTMLElement, ReturnType<typeof createRoot>>();
-
-type FooterDomCache = Map<string, { dom: HTMLElement; root: ReturnType<typeof createRoot> }>;
-
-class NoteEventsFooterWidget extends WidgetType {
-  constructor(
-    readonly rawFooter: string,
-    readonly getCallbacks: () => NoteEventsFooterCallbacks,
-    readonly domCache?: FooterDomCache,
-  ) {
-    super();
-  }
-
-  override get estimatedHeight(): number {
-    const count = parseFooterLinkedEvents(this.rawFooter).length;
-    return Math.max(80, count * 140);
-  }
-
-  override eq(other: WidgetType): boolean {
-    return other instanceof NoteEventsFooterWidget && other.rawFooter === this.rawFooter;
-  }
-
-  override toDOM(): HTMLElement {
-    const cached = this.domCache?.get(this.rawFooter);
-    if (cached) {
-      return cached.dom;
-    }
-    const dom = document.createElement("div");
-    dom.className = "cm-note-events-footer-widget";
-    dom.contentEditable = "false";
-    dom.style.contain = "layout style";
-    const root = createRoot(dom);
-    const initialEvents = parseFooterLinkedEvents(this.rawFooter);
-    root.render(<NoteEventsFooterHost initialEvents={initialEvents} getCallbacks={this.getCallbacks} />);
-    if (this.domCache) {
-      for (const [key, entry] of this.domCache.entries()) {
-        if (key !== this.rawFooter) {
-          this.domCache.delete(key);
-          queueMicrotask(() => entry.root.unmount());
-        }
-      }
-      this.domCache.set(this.rawFooter, { dom, root });
-    } else {
-      footerWidgetRoots.set(dom, root);
-    }
-    return dom;
-  }
-
-  override destroy(dom: HTMLElement): void {
-    if (this.domCache) {
-      return;
-    }
-    const root = footerWidgetRoots.get(dom);
-    if (root) {
-      footerWidgetRoots.delete(dom);
-      queueMicrotask(() => root.unmount());
-    }
-  }
-
-  override ignoreEvent(): boolean {
-    return true;
-  }
-}
-
-function createNoteEventsFooterField(
-  getCallbacks: () => NoteEventsFooterCallbacks,
-  domCache?: FooterDomCache,
-) {
-  const buildDecos = (doc: EditorState["doc"]): DecorationSet => {
-    const span = findProtectedEventsFooterSpan(doc);
-    if (!span) return Decoration.none;
-    const rawFooter = doc.sliceString(span.from, span.to);
-    const widget = new NoteEventsFooterWidget(rawFooter, getCallbacks, domCache);
-    return Decoration.set([Decoration.replace({ widget, block: true }).range(span.from, span.to)]);
-  };
-  return StateField.define<DecorationSet>({
-    create(state) {
-      return buildDecos(state.doc);
-    },
-    update(deco, tr) {
-      if (!tr.docChanged) return deco;
-      return buildDecos(tr.state.doc);
-    },
-    provide: (f) => EditorView.decorations.from(f),
-  });
-}
+const hiddenEventsFooterField = StateField.define<DecorationSet>({
+  create(state) {
+    const span = findProtectedEventsFooterSpan(state.doc);
+    return span ? Decoration.set([Decoration.replace({ block: true }).range(span.from, span.to)]) : Decoration.none;
+  },
+  update(deco, tr) {
+    if (!tr.docChanged) return deco;
+    const span = findProtectedEventsFooterSpan(tr.state.doc);
+    return span ? Decoration.set([Decoration.replace({ block: true }).range(span.from, span.to)]) : Decoration.none;
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
 
 function findFrontmatterEndOffset(state: EditorState): number {
   if (state.doc.length < 7) return 0;
@@ -534,6 +231,8 @@ const fallbackCodeBlockRegistry = createDefaultCodeBlockRegistry();
 
 export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownLiveEditorProps>(
   function MarkdownLiveEditor(props, ref) {
+    const dropTargetRef = useRef<HTMLDivElement>(null);
+    const scrollerRef = useRef<HTMLDivElement>(null);
     const containerRef = useRef<HTMLDivElement>(null);
     const viewRef = useRef<EditorView | null>(null);
     const initialScrollTopRef = useRef(props.initialScrollTop ?? 0);
@@ -542,7 +241,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const lastScrollAtRef = useRef(0);
     const onScrollChangeRef = useRef(props.onScrollChange);
     onScrollChangeRef.current = props.onScrollChange;
-    const [eventsLoading, setEventsLoading] = useState(false);
+    const [docVersion, setDocVersion] = useState(0);
     const lineNumbersCompartmentRef = useRef(new Compartment());
     const frontmatterCompartmentRef = useRef(new Compartment());
     const themeCompartmentRef = useRef(new Compartment());
@@ -552,10 +251,6 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const todoPillCompartmentRef = useRef(new Compartment());
     const sourceModeCompartmentRef = useRef(new Compartment());
     const noteEventsCompartmentRef = useRef(new Compartment());
-    const footerRefreshListenersRef = useRef(new Set<() => void>());
-    const footerDomCacheRef = useRef<FooterDomCache>(new Map());
-    const prefetchedCardsRef = useRef<Record<string, DailyEventEntry>>({});
-    const prefetchInFlightRef = useRef(false);
     const propsRef = useRef(props);
     // Last text the editor itself reported; lets the value effect skip re-serializing on echo.
     const lastEmittedRef = useRef<string | null>(null);
@@ -566,8 +261,29 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       activeColor: null,
     });
 
-    // Assigned during render so event handlers never see stale callbacks.
     propsRef.current = props;
+
+    const { hasFooter, footerEvents, eventsLoading } = useEventFooterPrefetch({
+      value: props.value,
+      isEvent: Boolean(props.isEvent),
+      isSourceMode,
+      loadEventCard: props.loadEventCard,
+      lastScrollAtRef,
+    });
+
+    const cancelScrollRestore = useCallback(() => {
+      restoringScrollRef.current = false;
+      userScrolledRef.current = true;
+    }, []);
+
+    const search = useDocumentSearch({
+      viewRef,
+      docVersion,
+      isSourceMode,
+      isEvent: Boolean(props.isEvent),
+      footerEvents,
+      onBeforeSearchScroll: cancelScrollRestore,
+    });
 
     useImperativeHandle(ref, () => ({ getView: () => viewRef.current }), []);
 
@@ -676,28 +392,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                   }),
             ),
             noteEventsCompartmentRef.current.of(
-              !initial.sourceMode && !initial.isEvent
-                ? createNoteEventsFooterField(
-                    () => ({
-                      loadEventCard: latest().loadEventCard,
-                      getCachedCard: (eventPath) => prefetchedCardsRef.current[eventPath],
-                      isPrefetching: () => prefetchInFlightRef.current,
-                      onOpenEvent: (eventPath) =>
-                        latest().onOpenOrCreateWikiLink?.(eventPath, { newTab: true }),
-                      onToggleTodo: (todoId, completed) =>
-                        latest().onToggleEventTodo?.(todoId, completed),
-                      subscribeRefresh: (cb) => {
-                        footerRefreshListenersRef.current.add(cb);
-                        return () => {
-                          footerRefreshListenersRef.current.delete(cb);
-                        };
-                      },
-                      onLoadingChange: setEventsLoading,
-                    }),
-                    footerDomCacheRef.current,
-                  )
-                : [],
+              !initial.sourceMode && !initial.isEvent ? hiddenEventsFooterField : [],
             ),
+            docSearchHighlightField,
             EditorState.changeFilter.of((tr) => {
               if (latest().isEvent || tr.annotation(externalValue)) {
                 return true;
@@ -795,6 +492,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 : undefined,
             }),
             EditorView.updateListener.of((update) => {
+              if (update.docChanged) {
+                setDocVersion((v) => v + 1);
+              }
               if (update.docChanged && !update.transactions.some((t) => t.annotation(externalValue))) {
                 const text = update.state.doc.toString();
                 lastEmittedRef.current = text;
@@ -830,14 +530,11 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         });
         view.focus();
       };
-      parent.addEventListener("braindump:files-dropped", onNativeFilesDropped);
+      const dropTargetEl = dropTargetRef.current ?? parent;
+      dropTargetEl.addEventListener("braindump:files-dropped", onNativeFilesDropped);
       return () => {
-        parent.removeEventListener("braindump:files-dropped", onNativeFilesDropped);
+        dropTargetEl.removeEventListener("braindump:files-dropped", onNativeFilesDropped);
         view.destroy();
-        for (const entry of footerDomCacheRef.current.values()) {
-          queueMicrotask(() => entry.root.unmount());
-        }
-        footerDomCacheRef.current.clear();
         viewRef.current = null;
       };
     }, []);
@@ -926,168 +623,14 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 }),
           ),
           noteEventsCompartmentRef.current.reconfigure(
-            !isSource && !props.isEvent
-              ? createNoteEventsFooterField(
-                  () => ({
-                    loadEventCard: propsRef.current.loadEventCard,
-                    getCachedCard: (eventPath) => prefetchedCardsRef.current[eventPath],
-                    isPrefetching: () => prefetchInFlightRef.current,
-                    onOpenEvent: (eventPath) =>
-                      propsRef.current.onOpenOrCreateWikiLink?.(eventPath, { newTab: true }),
-                    onToggleTodo: (todoId, completed) =>
-                      propsRef.current.onToggleEventTodo?.(todoId, completed),
-                    subscribeRefresh: (cb) => {
-                      footerRefreshListenersRef.current.add(cb);
-                      return () => {
-                        footerRefreshListenersRef.current.delete(cb);
-                      };
-                    },
-                    onLoadingChange: setEventsLoading,
-                  }),
-                  footerDomCacheRef.current,
-                )
-              : [],
+            !isSource && !props.isEvent ? hiddenEventsFooterField : [],
           ),
         ],
       });
     }, [isSourceMode, props.isEvent, props.themeMode, props.timeFormat]);
 
-    const footerRawForPrefetch = (() => {
-      if (isSourceMode || props.isEvent || !props.loadEventCard) return "";
-      const markerIdx = props.value.lastIndexOf("<!-- braindump:events:start -->");
-      if (markerIdx >= 0) return props.value.slice(markerIdx);
-      const headingIdx = props.value.lastIndexOf("\n## Events");
-      if (headingIdx >= 0) return props.value.slice(headingIdx);
-      if (props.value.startsWith("## Events")) return props.value;
-      return "";
-    })();
-
     useEffect(() => {
-      const notifyFooter = () => {
-        for (const cb of footerRefreshListenersRef.current) {
-          cb();
-        }
-      };
-
-      const load = props.loadEventCard;
-      if (isSourceMode || props.isEvent || !load) {
-        prefetchInFlightRef.current = false;
-        setEventsLoading(false);
-        notifyFooter();
-        return;
-      }
-
-      if (!footerRawForPrefetch) {
-        prefetchInFlightRef.current = false;
-        setEventsLoading(false);
-        return;
-      }
-
-      const doc = Text.of(footerRawForPrefetch.split(/\r?\n/));
-      const span = findProtectedEventsFooterSpan(doc);
-      if (!span) {
-        prefetchInFlightRef.current = false;
-        setEventsLoading(false);
-        return;
-      }
-
-      const footerEvents = parseFooterLinkedEvents(doc.sliceString(span.from, span.to));
-      const missing = footerEvents.filter((ev) => !prefetchedCardsRef.current[ev.path]);
-      if (missing.length === 0) {
-        prefetchInFlightRef.current = false;
-        setEventsLoading(false);
-        notifyFooter();
-        return;
-      }
-
-      let cancelled = false;
-      let notifyTimer: number | undefined;
-      let batchYieldTimer: number | undefined;
-      const SCROLL_IDLE_MS = 350;
-      const notifyFooterWhenIdle = () => {
-        if (cancelled) return;
-        const elapsed = Date.now() - lastScrollAtRef.current;
-        if (elapsed < SCROLL_IDLE_MS) {
-          if (notifyTimer !== undefined) {
-            window.clearTimeout(notifyTimer);
-          }
-          notifyTimer = window.setTimeout(() => {
-            notifyTimer = undefined;
-            notifyFooterWhenIdle();
-          }, SCROLL_IDLE_MS - elapsed);
-          return;
-        }
-        notifyFooter();
-      };
-
-      const yieldBetweenBatches = () =>
-        new Promise<void>((resolve) => {
-          const elapsed = Date.now() - lastScrollAtRef.current;
-          const delay = elapsed < SCROLL_IDLE_MS ? SCROLL_IDLE_MS - elapsed : 30;
-          batchYieldTimer = window.setTimeout(() => {
-            batchYieldTimer = undefined;
-            resolve();
-          }, delay);
-        });
-
-      prefetchInFlightRef.current = true;
-      setEventsLoading(true);
-      notifyFooter();
-
-      const runPrefetch = async () => {
-        const BATCH_SIZE = 6;
-        const NOTIFY_EVERY_BATCHES = 8;
-        try {
-          for (let i = 0, batchIdx = 0; i < missing.length; i += BATCH_SIZE, batchIdx++) {
-            if (cancelled) return;
-            if (batchIdx > 0) {
-              await yieldBetweenBatches();
-              if (cancelled) return;
-            }
-            const slice = missing.slice(i, i + BATCH_SIZE);
-            const resolved = await Promise.all(
-              slice.map(async (ev) => {
-                try {
-                  const card = await load(ev.path);
-                  return { path: ev.path, card };
-                } catch {
-                  return { path: ev.path, card: null };
-                }
-              }),
-            );
-            if (cancelled) return;
-            for (const item of resolved) {
-              if (item.card) {
-                prefetchedCardsRef.current[item.path] = item.card;
-              }
-            }
-            if ((batchIdx + 1) % NOTIFY_EVERY_BATCHES === 0) {
-              notifyFooterWhenIdle();
-            }
-          }
-        } finally {
-          if (!cancelled) {
-            prefetchInFlightRef.current = false;
-            setEventsLoading(false);
-            notifyFooterWhenIdle();
-          }
-        }
-      };
-
-      void runPrefetch();
-      return () => {
-        cancelled = true;
-        if (notifyTimer !== undefined) {
-          window.clearTimeout(notifyTimer);
-        }
-        if (batchYieldTimer !== undefined) {
-          window.clearTimeout(batchYieldTimer);
-        }
-      };
-    }, [footerRawForPrefetch, props.loadEventCard, isSourceMode, props.isEvent]);
-
-    useEffect(() => {
-      const scroller = viewRef.current?.scrollDOM;
+      const scroller = scrollerRef.current;
       if (!scroller) return;
       const target = initialScrollTopRef.current;
 
@@ -1173,14 +716,40 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       };
     }, []);
 
-    const runCommand = (command: (view: EditorView) => boolean) => {
+    const handleOpenEvent = useCallback((eventPath: string) => {
+      propsRef.current.onOpenOrCreateWikiLink?.(eventPath, { newTab: true });
+    }, []);
+
+    const handleToggleEventTodo = useCallback((todoId: string, completed: boolean) => {
+      return propsRef.current.onToggleEventTodo?.(todoId, completed);
+    }, []);
+
+    const runCommand = (cmd: (view: EditorView) => boolean) => {
       const view = viewRef.current;
-      if (view) command(view);
+      if (!view) return;
+      cmd(view);
+      view.focus();
     };
 
     return (
       <div
         className="bd-markdown-editor"
+        onKeyDown={(e) => {
+          if (e.key === "Escape" && search.findOpen) {
+            e.preventDefault();
+            e.stopPropagation();
+            search.closeFindBar();
+            return;
+          }
+          const isMod = e.ctrlKey || e.metaKey;
+          if (!isMod) return;
+          const lower = e.key.toLowerCase();
+          if (lower === "f" || lower === "h") {
+            e.preventDefault();
+            e.stopPropagation();
+            search.openFindBar(lower === "h");
+          }
+        }}
         style={{
           position: "relative",
           display: "flex",
@@ -1243,11 +812,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                   });
                   view.focus();
                 }
-                const footerEl = containerRef.current
-                  ?.closest(".bd-markdown-editor")
-                  ?.querySelector(".bd-note-events-footer");
-                if (footerEl && typeof footerEl.scrollIntoView === "function") {
-                  footerEl.scrollIntoView({ behavior: "smooth", block: "start" });
+                const footerEl = scrollerRef.current?.querySelector(".bd-note-events-footer") as HTMLElement | null;
+                if (footerEl && scrollerRef.current) {
+                  scrollerRef.current.scrollTop = Math.max(0, footerEl.offsetTop - 12);
                 }
               }}
               style={{
@@ -1306,6 +873,27 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             <ThemeIcon name="sourceMode" size={14} />
           </button>
         </div>
+        {search.findOpen && (
+          <DocumentFindBar
+            findInputRef={search.findInputRef}
+            findQuery={search.findQuery}
+            replaceQuery={search.replaceQuery}
+            replaceOpen={search.replaceOpen}
+            caseSensitive={search.caseSensitive}
+            totalMatches={search.totalMatches}
+            clampedMatchIdx={search.clampedMatchIdx}
+            noteMatchCount={search.noteMatches.length}
+            readOnly={Boolean(viewRef.current?.state.readOnly)}
+            onFindQueryChange={search.setFindQuery}
+            onReplaceQueryChange={search.setReplaceQuery}
+            onToggleReplace={search.toggleReplace}
+            onToggleCaseSensitive={search.toggleCaseSensitive}
+            onStepMatch={search.stepMatch}
+            onReplaceCurrent={search.handleReplaceCurrent}
+            onReplaceAll={search.handleReplaceAll}
+            onClose={search.closeFindBar}
+          />
+        )}
         {selection.hasSelection && (
           <HighlightToolbar
             activeColor={selection.activeColor}
@@ -1314,7 +902,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           />
         )}
         <div
-          ref={containerRef}
+          ref={dropTargetRef}
           data-file-drop-target="true"
           style={{
             flex: 1,
@@ -1323,7 +911,34 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             minHeight: 0,
             overflow: "hidden",
           }}
-        />
+        >
+          <div
+            ref={scrollerRef}
+            className="bd-editor-scroller"
+            style={{
+              flex: 1,
+              minHeight: 0,
+              overflowY: "auto",
+              overflowAnchor: "none",
+              overscrollBehavior: "contain",
+              display: "flex",
+              flexDirection: "column",
+            }}
+          >
+            <div ref={containerRef} style={{ flex: hasFooter && !isSourceMode && !props.isEvent ? "0 0 auto" : "1 0 auto" }} />
+            {hasFooter && !isSourceMode && !props.isEvent && (
+              <div style={{ padding: "0 16px 24px 56px" }}>
+                <NoteEventsFooter
+                  events={footerEvents}
+                  onOpenEvent={handleOpenEvent}
+                  onToggleTodo={handleToggleEventTodo}
+                  isLoadingEvents={eventsLoading}
+                  searchHighlight={search.searchHighlight}
+                />
+              </div>
+            )}
+          </div>
+        </div>
       </div>
     );
   },

@@ -79,12 +79,20 @@ export interface LinkedEventEntry {
   todos?: DailyEventTodo[];
 }
 
+export interface SearchHighlightState {
+  query: string;
+  caseSensitive: boolean;
+  activeEventId?: string;
+  activeMatchInCard?: number;
+}
+
 export interface NoteEventsFooterProps {
   events: LinkedEventEntry[];
   onOpenEvent: (eventPath: string) => void;
   onToggleTodo?: (todoId: string, completed: boolean) => Promise<void> | void;
   isLiveUpdating?: boolean;
   isLoadingEvents?: boolean;
+  searchHighlight?: SearchHighlightState;
 }
 
 export type QuickCaptureMode = "event" | "todo";

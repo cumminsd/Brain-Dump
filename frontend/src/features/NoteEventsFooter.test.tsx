@@ -238,4 +238,167 @@ describe("NoteEventsFooter", () => {
     fireEvent.click(bodyContainer);
     expect(bodyContainer.querySelector("p")!.textContent).toBe(hugeBody);
   });
+
+  it("keeps the active search card mounted even when IntersectionObserver reports isIntersecting: false", () => {
+    const callbacks = new Map<Element, IntersectionObserverCallback>();
+    class MockIntersectionObserver {
+      private cb: IntersectionObserverCallback;
+      constructor(cb: IntersectionObserverCallback) {
+        this.cb = cb;
+      }
+      observe(el: Element) {
+        callbacks.set(el, this.cb);
+      }
+      unobserve(el: Element) {
+        callbacks.delete(el);
+      }
+      disconnect() {
+        callbacks.clear();
+      }
+    }
+
+    vi.stubGlobal("IntersectionObserver", MockIntersectionObserver);
+    try {
+      const manyEvents: LinkedEventEntry[] = Array.from({ length: 20 }, (_, i) => ({
+        id: `evt-${i}`,
+        path: `events/2024-01-${String(20 - i).padStart(2, "0")}T10-00-00.md`,
+        title: `Event ${i + 1}`,
+        createdAt: `2024-01-${String(20 - i).padStart(2, "0")}T10:00:00`,
+        body: i === 19 ? "Old event mentioning Okta SSO." : `Regular event ${i + 1}`,
+      }));
+
+      const { container } = render(
+        <NoteEventsFooter
+          events={manyEvents}
+          onOpenEvent={vi.fn()}
+          searchHighlight={{
+            query: "Okta",
+            caseSensitive: false,
+            activeEventId: "evt-19",
+            activeMatchInCard: 0,
+          }}
+        />,
+      );
+
+      const activeMark = container.querySelector("mark.bd-search-match-active");
+      expect(activeMark).not.toBeNull();
+      const activeSlot = activeMark!.closest("[data-testid='note-footer-event']")!.parentElement!;
+      const cb = callbacks.get(activeSlot);
+      expect(cb).toBeDefined();
+
+      // Simulate IntersectionObserver firing false while the card is off-screen
+      act(() => {
+        cb!(
+          [{ target: activeSlot, isIntersecting: false } as unknown as IntersectionObserverEntry],
+          {} as IntersectionObserver,
+        );
+      });
+
+      expect(container.querySelector("mark.bd-search-match-active")).not.toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("scrolls .bd-event-card-body to active match when match is past the 60-line collapsed preview", async () => {
+    const longLines = Array.from({ length: 70 }, (_, i) =>
+      i === 68 ? "Line 69: Okta SSO cutover" : `Line ${i + 1}: regular meeting notes`,
+    ).join("\n");
+    const events: LinkedEventEntry[] = [
+      {
+        id: "evt-deep",
+        path: "events/2024-06-01T10-00-00.md",
+        title: "Deep Event",
+        createdAt: "2024-06-01T10:00:00",
+        body: longLines,
+      },
+    ];
+
+    const { container } = render(
+      <NoteEventsFooter
+        events={events}
+        onOpenEvent={vi.fn()}
+        searchHighlight={{
+          query: "Okta",
+          caseSensitive: false,
+          activeEventId: "evt-deep",
+          activeMatchInCard: 0,
+        }}
+      />,
+    );
+
+    const bodyEl = container.querySelector(".bd-event-card-body") as HTMLElement;
+    Object.defineProperty(bodyEl, "clientHeight", { value: 300, configurable: true });
+    Object.defineProperty(bodyEl, "scrollHeight", { value: 1500, configurable: true });
+    bodyEl.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 300, height: 300, left: 0, right: 500, width: 500, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    await waitFor(() => {
+      const activeMark = container.querySelector("mark.bd-search-match-active") as HTMLElement | null;
+      expect(activeMark).not.toBeNull();
+      activeMark!.getBoundingClientRect = () =>
+        ({ top: 900, bottom: 920, height: 20, left: 0, right: 50, width: 50, x: 0, y: 900, toJSON: () => ({}) }) as DOMRect;
+    });
+
+    await waitFor(() => {
+      expect(bodyEl.scrollTop).toBeGreaterThan(0);
+    });
+  });
+
+  it("scrolls .bd-event-card-body when event.body arrives after initial mount with activeSearchMatchInCard", async () => {
+    const baseEvents: LinkedEventEntry[] = [
+      {
+        id: "evt-async",
+        path: "events/2024-10-15T10-00-00.md",
+        title: "Async Event",
+        createdAt: "2024-10-15T10:00:00",
+      },
+    ];
+    const longLines = Array.from({ length: 70 }, (_, i) =>
+      i === 68 ? "Line 69: Okta SSO cutover" : `Line ${i + 1}: regular meeting notes`,
+    ).join("\n");
+
+    const { container, rerender } = render(
+      <NoteEventsFooter
+        events={baseEvents}
+        onOpenEvent={vi.fn()}
+        searchHighlight={{
+          query: "Okta",
+          caseSensitive: false,
+          activeEventId: "evt-async",
+          activeMatchInCard: 0,
+        }}
+      />,
+    );
+
+    const bodyEl = container.querySelector(".bd-event-card-body") as HTMLElement;
+    Object.defineProperty(bodyEl, "clientHeight", { value: 300, configurable: true });
+    Object.defineProperty(bodyEl, "scrollHeight", { value: 1500, configurable: true });
+    bodyEl.getBoundingClientRect = () =>
+      ({ top: 0, bottom: 300, height: 300, left: 0, right: 500, width: 500, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    rerender(
+      <NoteEventsFooter
+        events={[{ ...baseEvents[0], body: longLines }]}
+        onOpenEvent={vi.fn()}
+        searchHighlight={{
+          query: "Okta",
+          caseSensitive: false,
+          activeEventId: "evt-async",
+          activeMatchInCard: 0,
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      const activeMark = container.querySelector("mark.bd-search-match-active") as HTMLElement | null;
+      expect(activeMark).not.toBeNull();
+      activeMark!.getBoundingClientRect = () =>
+        ({ top: 900, bottom: 920, height: 20, left: 0, right: 50, width: 50, x: 0, y: 900, toJSON: () => ({}) }) as DOMRect;
+    });
+
+    await waitFor(() => {
+      expect(bodyEl.scrollTop).toBeGreaterThan(0);
+    });
+  });
 });

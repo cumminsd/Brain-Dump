@@ -1256,6 +1256,25 @@ export function LeftToolPanel({
                 >
                   {selectedDayEvents.length > 0 ? `Events · ${selectedDate}` : `No events · ${selectedDate}`}
                 </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    onOpenUri?.(`daily://${selectedDate}`, selectedDate);
+                  }}
+                  style={{
+                    flexShrink: 0,
+                    marginRight: "16px",
+                    background: "var(--bd-bg-active, #2c313c)",
+                    color: "var(--bd-link-color, #61afef)",
+                    border: "1px solid var(--bd-border, #282c34)",
+                    padding: "6px 10px",
+                    borderRadius: "4px",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Open Daily Note ({selectedDate})
+                </button>
                 <div
                   style={{
                     flex: 1,
@@ -1323,25 +1342,6 @@ export function LeftToolPanel({
                 ))}
                 </div>
               </div>
-
-              <button
-                type="button"
-                onClick={() => {
-                  onOpenUri?.(`daily://${selectedDate}`, selectedDate);
-                }}
-                style={{
-                  flexShrink: 0,
-                  background: "var(--bd-bg-active, #2c313c)",
-                  color: "var(--bd-link-color, #61afef)",
-                  border: "1px solid var(--bd-border, #282c34)",
-                  padding: "6px 10px",
-                  borderRadius: "4px",
-                  cursor: "pointer",
-                  fontSize: "inherit",
-                }}
-              >
-                Open Daily Note ({selectedDate})
-              </button>
             </div>
           )}
 

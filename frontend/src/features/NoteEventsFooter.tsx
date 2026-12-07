@@ -14,6 +14,9 @@ interface VirtualizedEventSlotProps {
   isCompleted: (todoId: string, initialCompleted: boolean) => boolean;
   onToggleTodo: (todoId: string, completed: boolean) => void | Promise<void>;
   onOpenEvent: (eventPath: string) => void;
+  searchQuery: string;
+  searchCaseSensitive: boolean;
+  activeSearchMatchInCard: number | null;
 }
 
 const VirtualizedEventSlot = memo(function VirtualizedEventSlot({
@@ -24,9 +27,20 @@ const VirtualizedEventSlot = memo(function VirtualizedEventSlot({
   isCompleted,
   onToggleTodo,
   onOpenEvent,
+  searchQuery,
+  searchCaseSensitive,
+  activeSearchMatchInCard,
 }: VirtualizedEventSlotProps) {
   const slotRef = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(initiallyVisible);
+  const isSearchActiveCard = activeSearchMatchInCard !== null;
+  const effectiveVisible = visible || isSearchActiveCard;
+
+  useEffect(() => {
+    if (isSearchActiveCard) {
+      setVisible(true);
+    }
+  }, [isSearchActiveCard]);
 
   useEffect(() => {
     const el = slotRef.current;
@@ -37,7 +51,7 @@ const VirtualizedEventSlot = memo(function VirtualizedEventSlot({
   }, [observeSlot]);
 
   useEffect(() => {
-    if (!visible) return;
+    if (!effectiveVisible) return;
     const raf = window.requestAnimationFrame(() => {
       if (slotRef.current) {
         const measured = slotRef.current.offsetHeight;
@@ -47,13 +61,13 @@ const VirtualizedEventSlot = memo(function VirtualizedEventSlot({
       }
     });
     return () => window.cancelAnimationFrame(raf);
-  }, [visible, event, heightCache]);
+  }, [effectiveVisible, event, heightCache]);
 
   const placeholderHeight = heightCache.get(event.id) ?? DEFAULT_CARD_HEIGHT_PX;
 
   return (
     <div ref={slotRef}>
-      {visible ? (
+      {effectiveVisible ? (
         <EventCard
           event={event}
           showDate={true}
@@ -61,6 +75,9 @@ const VirtualizedEventSlot = memo(function VirtualizedEventSlot({
           isCompleted={isCompleted}
           onToggleTodo={onToggleTodo}
           onOpenEvent={onOpenEvent}
+          searchQuery={searchQuery}
+          searchCaseSensitive={searchCaseSensitive}
+          activeSearchMatchInCard={activeSearchMatchInCard}
         />
       ) : (
         <div
@@ -79,6 +96,7 @@ export function NoteEventsFooter({
   onToggleTodo,
   isLiveUpdating = true,
   isLoadingEvents = false,
+  searchHighlight,
 }: NoteEventsFooterProps) {
   const { isCompleted, toggleError, handleToggle } = useOptimisticTodoToggle(onToggleTodo);
 
@@ -105,7 +123,10 @@ export function NoteEventsFooter({
 
   useEffect(() => {
     if (!supportsIntersectionObserver) return;
-    const scrollRoot = sectionRef.current?.closest(".cm-scroller") ?? null;
+    const scrollRoot =
+      sectionRef.current?.closest(".bd-editor-scroller") ??
+      sectionRef.current?.closest(".cm-scroller") ??
+      null;
     const observer = new IntersectionObserver(
       (entries) => {
         for (const entry of entries) {
@@ -240,6 +261,13 @@ export function NoteEventsFooter({
             isCompleted={isCompleted}
             onToggleTodo={handleToggle}
             onOpenEvent={onOpenEvent}
+            searchQuery={searchHighlight?.query ?? ""}
+            searchCaseSensitive={Boolean(searchHighlight?.caseSensitive)}
+            activeSearchMatchInCard={
+              searchHighlight?.activeEventId === event.id
+                ? (searchHighlight.activeMatchInCard ?? null)
+                : null
+            }
           />
         ))
       ) : (
@@ -252,6 +280,13 @@ export function NoteEventsFooter({
             isCompleted={isCompleted}
             onToggleTodo={handleToggle}
             onOpenEvent={onOpenEvent}
+            searchQuery={searchHighlight?.query ?? ""}
+            searchCaseSensitive={Boolean(searchHighlight?.caseSensitive)}
+            activeSearchMatchInCard={
+              searchHighlight?.activeEventId === event.id
+                ? (searchHighlight.activeMatchInCard ?? null)
+                : null
+            }
           />
         ))
       )}

@@ -905,4 +905,44 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(screen.getByRole("menuitem", { name: /Toggle History Drawer/i })).toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: /Undock to New Window/i })).toBeInTheDocument();
   });
+
+  it("removes left padding on the pane scroll container so there is no dead scroll margin next to gutters", () => {
+    render(
+      <WorkspaceLayout
+        mindName="Test"
+        mindPath="/tmp/test"
+        files={[{ path: "notes/a.md", name: "a.md" }]}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "notes/a.md",
+                title: "a",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        renderTabContent={() => <div data-testid="editor-slot">Editor</div>}
+      />,
+    );
+
+    const scrollHost = screen.getByTestId("editor-slot").parentElement!;
+    expect(scrollHost.style.paddingLeft).toBe("0px");
+  });
 });
