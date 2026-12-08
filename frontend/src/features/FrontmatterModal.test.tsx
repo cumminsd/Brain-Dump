@@ -72,4 +72,49 @@ describe("FrontmatterModal", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
     expect(onSave).toHaveBeenCalledWith("---\nexclude_todos: true\n---\n# Example\n- [ ] Sample checkbox\n");
   });
+
+  it("serializes multiple comma-separated aliases as a YAML flow list", () => {
+    const md = "---\ntitle: Person\n---\n\nBody\n";
+    const updated = applyFrontmatter(md, [
+      { key: "title", value: "Person" },
+      { key: "aliases", value: "Alice, Al, A. Smith" },
+    ]);
+    expect(updated).toBe("---\ntitle: Person\naliases: [Alice, Al, A. Smith]\n---\n\nBody\n");
+
+    const single = applyFrontmatter(md, [{ key: "aliases", value: "Alice" }]);
+    expect(single).toBe("---\naliases: Alice\n---\n\nBody\n");
+  });
+
+  it("toggles Show YAML to display and edit the actual YAML frontmatter", () => {
+    const onSave = vi.fn();
+    const onClose = vi.fn();
+    render(
+      <FrontmatterModal
+        isOpen={true}
+        title="notes/Person.md"
+        markdown={"---\ntitle: Person\naliases:\n  - Alice\n  - Al\n---\n\nBody"}
+        onSave={onSave}
+        onClose={onClose}
+      />,
+    );
+
+    const toggle = screen.getByLabelText(/Show YAML/i) as HTMLInputElement;
+    expect(toggle.checked).toBe(false);
+    fireEvent.click(toggle);
+    expect(toggle.checked).toBe(true);
+
+    const yamlTextarea = screen.getByLabelText(/Raw YAML frontmatter/i) as HTMLTextAreaElement;
+    expect(yamlTextarea.value).toContain("title: Person");
+    expect(yamlTextarea.value).toContain("aliases:");
+
+    fireEvent.change(yamlTextarea, {
+      target: { value: "---\ntitle: Person\naliases: [Alice, Al, Ally]\n---" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /^Save$/i }));
+
+    expect(onSave).toHaveBeenCalledWith(
+      "---\ntitle: Person\naliases: [Alice, Al, Ally]\n---\n\nBody",
+    );
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });
