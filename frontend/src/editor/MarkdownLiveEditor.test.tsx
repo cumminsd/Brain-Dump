@@ -631,7 +631,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     // 2 matches in note + 2 matches in event card (title + body) = 4 total
     expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 4");
     expect(container.querySelectorAll(".cm-bd-search-match").length).toBe(2);
-    expect(container.querySelectorAll("mark.bd-search-match").length).toBe(2);
+    expect(container.querySelectorAll(".bd-search-match").length).toBe(2);
 
     // Cycle next match
     fireEvent.click(screen.getByRole("button", { name: /Next match/i }));
@@ -693,7 +693,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
 
       expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 2");
       await waitFor(() => {
-        expect(container.querySelectorAll("mark.bd-search-match-active")).toHaveLength(1);
+        expect(container.querySelectorAll(".bd-search-match-active")).toHaveLength(1);
         expect(scrollIntoViewMock).toHaveBeenCalled();
       });
       const eventBody = container.querySelector(".bd-event-card-body") as HTMLElement;
@@ -827,7 +827,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
 
       expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 2");
       await waitFor(() => {
-        expect(container.querySelectorAll("mark.bd-search-match-active")).toHaveLength(1);
+        expect(container.querySelectorAll(".bd-search-match-active")).toHaveLength(1);
       });
 
       // Flush any scheduled rAF scroll callbacks deterministically

@@ -1627,8 +1627,8 @@ describe("Brain Dump Workspace Shell", () => {
       />,
     );
 
-    expect(await screen.findByText(/Initial daily notes/i)).toBeInTheDocument();
-    const cmContent = document.querySelector(".cm-content") as HTMLElement;
+    expect((await screen.findAllByText(/Initial daily notes/i)).length).toBeGreaterThanOrEqual(1);
+    const cmContent = document.querySelector(".bd-markdown-editor .cm-content") as HTMLElement;
     const eventEditorView = EditorView.findFromDOM(cmContent);
     expect(eventEditorView).not.toBeNull();
     act(() => {

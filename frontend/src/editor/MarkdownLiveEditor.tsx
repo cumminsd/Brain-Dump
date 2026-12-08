@@ -2,7 +2,16 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, Text } from "@codemirror/state";
+import {
+  Annotation,
+  Compartment,
+  EditorSelection,
+  EditorState,
+  Prec,
+  type StateEffect,
+  StateField,
+  Text,
+} from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, dropCursor, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
@@ -38,11 +47,17 @@ import {
 } from "./todoPillExtension";
 import { wikiLinkExtension, type EmbedDescriptor } from "./wikiLinkExtension";
 import type { TimeFormat } from "../features/dateHelpers";
+import { findMatchOffsets } from "../features/highlightText";
+import { MarkdownPreviewProvider } from "../features/MarkdownPreviewContext";
 import { NoteEventsFooter } from "../features/NoteEventsFooter";
 import type { DailyEventEntry } from "../features/types";
 import { DocumentFindBar } from "./DocumentFindBar";
 import { protectedEventsFooterSpanField } from "./eventsFooterParser";
-import { docSearchHighlightField, useDocumentSearch } from "./useDocumentSearch";
+import {
+  docSearchHighlightField,
+  setDocSearchHighlightsEffect,
+  useDocumentSearch,
+} from "./useDocumentSearch";
 import { useEventFooterPrefetch } from "./useEventFooterPrefetch";
 
 export interface MarkdownLiveEditorHandle {
@@ -88,6 +103,14 @@ export interface MarkdownLiveEditorProps {
     insertText: string;
     onExecute?: () => void;
   }>;
+  /** Render in non-editable live-preview mode without editor chrome/toolbar. */
+  readOnly?: boolean;
+  /** Highlight search matches when used in readOnly preview mode. */
+  externalSearch?: {
+    query: string;
+    caseSensitive: boolean;
+    activeMatchIndex: number | null;
+  };
 }
 
 const SYSTEM_UI_FONT_FAMILY = '-apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif';
@@ -252,6 +275,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const todoPillCompartmentRef = useRef(new Compartment());
     const sourceModeCompartmentRef = useRef(new Compartment());
     const noteEventsCompartmentRef = useRef(new Compartment());
+    const readOnlyCompartmentRef = useRef(new Compartment());
     const propsRef = useRef(props);
     // Last text the editor itself reported; lets the value effect skip re-serializing on echo.
     const lastEmittedRef = useRef<string | null>(null);
@@ -346,6 +370,10 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             keymap.of([...defaultKeymap, ...historyKeymap]),
             dropCursor(),
             EditorView.lineWrapping,
+            readOnlyCompartmentRef.current.of([
+              EditorState.readOnly.of(Boolean(initial.readOnly)),
+              EditorView.editable.of(!initial.readOnly),
+            ]),
             themeCompartmentRef.current.of(
               getEditorTheme(initial.themeMode === "light", Boolean(initial.sourceMode)),
             ),
@@ -586,11 +614,91 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       const view = viewRef.current;
       if (!view) return;
       view.dispatch({
+        effects: readOnlyCompartmentRef.current.reconfigure([
+          EditorState.readOnly.of(Boolean(props.readOnly)),
+          EditorView.editable.of(!props.readOnly),
+        ]),
+      });
+    }, [props.readOnly]);
+
+    useEffect(() => {
+      const view = viewRef.current;
+      if (!view || !props.readOnly) return;
+      const ext = props.externalSearch;
+      if (!ext || !ext.query) {
+        view.dispatch({ effects: setDocSearchHighlightsEffect.of(Decoration.none) });
+        return;
+      }
+      const docText = view.state.doc.toString();
+      const offsets = findMatchOffsets(docText, ext.query, ext.caseSensitive);
+      const ranges = offsets.map((m, idx) =>
+        Decoration.mark({
+          class:
+            ext.activeMatchIndex === idx
+              ? "bd-search-match bd-search-match-active"
+              : "bd-search-match",
+        }).range(m.from, m.to),
+      );
+      const effects: StateEffect<unknown>[] = [
+        setDocSearchHighlightsEffect.of(Decoration.set(ranges, true)),
+      ];
+      if (ext.activeMatchIndex !== null && offsets[ext.activeMatchIndex]) {
+        effects.push(
+          EditorView.scrollIntoView(offsets[ext.activeMatchIndex].from, { y: "center" }),
+        );
+      }
+      view.dispatch({ effects });
+    }, [props.readOnly, props.externalSearch, props.value]);
+
+    useEffect(() => {
+      const view = viewRef.current;
+      if (!view) return;
+      view.dispatch({
         effects: lineNumbersCompartmentRef.current.reconfigure(
           props.showLineNumbers ? lineNumbers() : [],
         ),
       });
     }, [props.showLineNumbers]);
+
+    useEffect(() => {
+      const view = viewRef.current;
+      if (!view) return;
+      view.dispatch({
+        effects: readOnlyCompartmentRef.current.reconfigure([
+          EditorState.readOnly.of(Boolean(props.readOnly)),
+          EditorView.editable.of(!props.readOnly),
+        ]),
+      });
+    }, [props.readOnly]);
+
+    useEffect(() => {
+      const view = viewRef.current;
+      if (!view || !props.readOnly) return;
+      const ext = props.externalSearch;
+      if (!ext || !ext.query) {
+        view.dispatch({ effects: setDocSearchHighlightsEffect.of(Decoration.none) });
+        return;
+      }
+      const docText = view.state.doc.toString();
+      const offsets = findMatchOffsets(docText, ext.query, ext.caseSensitive);
+      const ranges = offsets.map((m, idx) =>
+        Decoration.mark({
+          class:
+            ext.activeMatchIndex === idx
+              ? "bd-search-match bd-search-match-active"
+              : "bd-search-match",
+        }).range(m.from, m.to),
+      );
+      const effects: StateEffect<unknown>[] = [
+        setDocSearchHighlightsEffect.of(Decoration.set(ranges, true)),
+      ];
+      if (ext.activeMatchIndex !== null && offsets[ext.activeMatchIndex]) {
+        effects.push(
+          EditorView.scrollIntoView(offsets[ext.activeMatchIndex].from, { y: "center" }),
+        );
+      }
+      view.dispatch({ effects });
+    }, [props.readOnly, props.externalSearch, props.value]);
 
     useEffect(() => {
       const view = viewRef.current;
@@ -762,6 +870,10 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       cmd(view);
       view.focus();
     };
+
+    if (props.readOnly) {
+      return <div ref={containerRef} className="bd-markdown-readonly" />;
+    }
 
     return (
       <div
@@ -960,13 +1072,26 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             <div ref={containerRef} style={{ flex: hasFooter && !isSourceMode && !props.isEvent ? "0 0 auto" : "1 0 auto" }} />
             {hasFooter && !isSourceMode && !props.isEvent && (
               <div style={{ padding: "0 16px 24px 56px" }}>
-                <NoteEventsFooter
-                  events={footerEvents}
-                  onOpenEvent={handleOpenEvent}
-                  onToggleTodo={handleToggleEventTodo}
-                  isLoadingEvents={eventsLoading}
-                  searchHighlight={search.searchHighlight}
-                />
+                <MarkdownPreviewProvider
+                  value={{
+                    onOpenOrCreateWikiLink: props.onOpenOrCreateWikiLink,
+                    onOpenExternalUrl: props.onOpenExternalUrl,
+                    renderEmbedWidget: props.renderEmbedWidget,
+                    themeMode: props.themeMode,
+                    timeFormat: props.timeFormat,
+                    codeBlockRegistry: props.codeBlockRegistry,
+                    availableWikiTargets: props.availableWikiTargets,
+                    availableTodoCategories: props.availableTodoCategories,
+                  }}
+                >
+                  <NoteEventsFooter
+                    events={footerEvents}
+                    onOpenEvent={handleOpenEvent}
+                    onToggleTodo={handleToggleEventTodo}
+                    isLoadingEvents={eventsLoading}
+                    searchHighlight={search.searchHighlight}
+                  />
+                </MarkdownPreviewProvider>
               </div>
             )}
           </div>

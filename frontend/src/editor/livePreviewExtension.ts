@@ -143,6 +143,7 @@ class CodeLangBadgeWidget extends WidgetType {
 const FENCE_OPEN = /^\s{0,3}(`{3,}|~{3,})(.*)$/;
 
 function selectionTouchesLine(view: EditorView, from: number, to: number): boolean {
+  if (view.state.readOnly) return false;
   for (const r of view.state.selection.ranges) {
     if (r.from <= to && r.to >= from) return true;
   }

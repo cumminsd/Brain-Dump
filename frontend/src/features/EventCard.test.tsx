@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { fireEvent, render, screen } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import { EventCard } from "./EventCard";
@@ -90,18 +91,19 @@ describe("EventCard", () => {
 
     const bodyEl = container.querySelector(".bd-event-card-body") as HTMLElement;
     expect(bodyEl).toHaveStyle({ overflowY: "hidden" });
-    expect(bodyEl.textContent).toContain("Line 60");
-    expect(bodyEl.textContent).not.toContain("Line 61");
+    const getBodyDoc = () => EditorView.findFromDOM(bodyEl.querySelector(".cm-content")!)!.state.doc.toString();
+    expect(getBodyDoc()).toContain("Line 60");
+    expect(getBodyDoc()).not.toContain("Line 61");
 
     // Expand on click
     fireEvent.click(bodyEl);
     expect(bodyEl).toHaveStyle({ overflowY: "auto" });
-    expect(bodyEl.textContent).toContain("Line 70");
+    expect(getBodyDoc()).toContain("Line 70");
 
     // Collapse on second click
     fireEvent.click(bodyEl);
     expect(bodyEl).toHaveStyle({ overflowY: "hidden" });
-    expect(bodyEl.textContent).not.toContain("Line 70");
+    expect(getBodyDoc()).not.toContain("Line 70");
 
     // Re-expand and collapse on blur leaving the body container
     fireEvent.click(bodyEl);
@@ -143,10 +145,35 @@ describe("EventCard", () => {
       />,
     );
 
-    const marks = Array.from(container.querySelectorAll("mark"));
+    const marks = Array.from(container.querySelectorAll(".bd-search-match"));
     expect(marks).toHaveLength(3);
     expect(marks[0]).not.toHaveClass("bd-search-match-active");
     expect(marks[1]).toHaveClass("bd-search-match-active");
     expect(marks[2]).not.toHaveClass("bd-search-match-active");
+  });
+
+  it("renders event body using read-only live-preview editor instead of raw markdown text", () => {
+    const event = makeEvent({
+      body: "# Standup Heading\n\nFollow up with **Alex**",
+      todos: [],
+      links: [],
+    });
+    const { container } = render(
+      <EventCard
+        event={event}
+        isCompleted={(_id, initial) => initial}
+        onToggleTodo={() => undefined}
+        onOpenEvent={() => undefined}
+      />,
+    );
+
+    const cmEditor = container.querySelector(".bd-event-card-body .cm-editor");
+    expect(cmEditor).not.toBeNull();
+    const contentEl = cmEditor?.querySelector(".cm-content");
+    expect(contentEl?.getAttribute("contenteditable")).toBe("false");
+    // Live preview hides raw markdown tokens even on line 1 when read-only
+    expect(container.querySelector(".cm-bd-h1")?.textContent).toBe("Standup Heading");
+    expect(contentEl?.textContent).toContain("Follow up with Alex");
+    expect(contentEl?.textContent).not.toContain("**Alex**");
   });
 });

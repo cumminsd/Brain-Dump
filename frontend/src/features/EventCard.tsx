@@ -1,7 +1,9 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { MarkdownLiveEditor } from "../editor/MarkdownLiveEditor";
 import { ThemeIcon } from "../theme";
 import { formatDisplayTimestamp, formatShortTime } from "./dateHelpers";
 import { findMatchOffsets, renderHighlightedText } from "./highlightText";
+import { useMarkdownPreviewContext } from "./MarkdownPreviewContext";
 import type { DailyEventEntry, LinkedEventEntry } from "./types";
 
 export interface EventCardProps {
@@ -79,6 +81,18 @@ export const EventCard = memo(function EventCard({
 }: EventCardProps) {
   const cardRef = useRef<HTMLElement>(null);
   const [bodyScrollable, setBodyScrollable] = useState(activeSearchMatchInCard !== null);
+  const previewCtx = useMarkdownPreviewContext();
+  const externalSearch = useMemo(
+    () =>
+      searchQuery
+        ? {
+            query: searchQuery,
+            caseSensitive: searchCaseSensitive,
+            activeMatchIndex: activeSearchMatchInCard === null ? null : undefined,
+          }
+        : undefined,
+    [searchQuery, searchCaseSensitive, activeSearchMatchInCard],
+  );
 
   useEffect(() => {
     if (activeSearchMatchInCard === null) {
@@ -91,7 +105,7 @@ export const EventCard = memo(function EventCard({
     const scrollToActive = (onlyIfOutOfView: boolean) => {
       const card = cardRef.current;
       if (!card) return;
-      const activeMark = card.querySelector("mark.bd-search-match-active") as HTMLElement | null;
+      const activeMark = card.querySelector(".bd-search-match-active") as HTMLElement | null;
       const target = activeMark ?? card;
       const bodyEl = card.querySelector(".bd-event-card-body") as HTMLElement | null;
       if (
@@ -170,6 +184,16 @@ export const EventCard = memo(function EventCard({
     activeSearchMatchInCard !== null && activeSearchMatchInCard >= titleMatchCount
       ? activeSearchMatchInCard - titleMatchCount
       : null;
+  const resolvedExternalSearch = useMemo(
+    () =>
+      externalSearch
+        ? {
+            ...externalSearch,
+            activeMatchIndex: activeBodyMatch,
+          }
+        : undefined,
+    [externalSearch, activeBodyMatch],
+  );
 
   return (
     <article ref={cardRef} className="bd-daily-card" data-testid={testId}>
@@ -213,7 +237,10 @@ export const EventCard = memo(function EventCard({
         className="bd-event-card-body"
         tabIndex={-1}
         onClick={(e) => {
-          if (e.target !== e.currentTarget && (e.target as HTMLElement).closest("input, button, a, label")) {
+          if (
+            e.target !== e.currentTarget &&
+            (e.target as HTMLElement).closest("input, button, a, label, .bd-wikilink, [data-wikilink]")
+          ) {
             return;
           }
           if (bodyScrollable) {
@@ -238,11 +265,20 @@ export const EventCard = memo(function EventCard({
         }}
       >
         {displayedBody ? (
-          <p style={{ whiteSpace: "pre-wrap", margin: 0 }}>
-            {searchQuery
-              ? renderHighlightedText(displayedBody, searchQuery, searchCaseSensitive, activeBodyMatch)
-              : displayedBody}
-          </p>
+          <MarkdownLiveEditor
+            readOnly
+            isEvent
+            value={displayedBody}
+            themeMode={previewCtx.themeMode}
+            timeFormat={previewCtx.timeFormat}
+            codeBlockRegistry={previewCtx.codeBlockRegistry}
+            renderEmbedWidget={previewCtx.renderEmbedWidget}
+            availableWikiTargets={previewCtx.availableWikiTargets}
+            availableTodoCategories={previewCtx.availableTodoCategories}
+            onOpenOrCreateWikiLink={previewCtx.onOpenOrCreateWikiLink}
+            onOpenExternalUrl={previewCtx.onOpenExternalUrl}
+            externalSearch={resolvedExternalSearch}
+          />
         ) : null}
 
         {event.links && event.links.length > 0 ? (

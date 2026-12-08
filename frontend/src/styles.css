@@ -38,14 +38,14 @@ textarea::placeholder {
 }
 
 .cm-bd-search-match,
-mark.bd-search-match {
+.bd-search-match {
   background: rgba(229, 192, 123, 0.3);
   color: inherit;
   border-radius: 2px;
 }
 
 .cm-bd-search-match-active,
-mark.bd-search-match-active {
+.bd-search-match-active {
   background: rgba(97, 175, 239, 0.55);
   outline: 1px solid var(--bd-link-color, #61afef);
   color: inherit;

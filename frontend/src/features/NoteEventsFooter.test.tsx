@@ -1,3 +1,4 @@
+import { EditorView } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { NoteEventsFooter } from "./NoteEventsFooter";
@@ -232,11 +233,12 @@ describe("NoteEventsFooter", () => {
 
     render(<NoteEventsFooter events={events} onOpenEvent={vi.fn()} />);
     const bodyContainer = document.querySelector(".bd-event-card-body") as HTMLElement;
-    const p = bodyContainer.querySelector("p")!;
-    expect(p.textContent!.length).toBeLessThan(5000);
+    const getBodyDoc = () =>
+      EditorView.findFromDOM(bodyContainer.querySelector(".cm-content")!)!.state.doc.toString();
+    expect(getBodyDoc().length).toBeLessThan(5000);
 
     fireEvent.click(bodyContainer);
-    expect(bodyContainer.querySelector("p")!.textContent).toBe(hugeBody);
+    expect(getBodyDoc()).toBe(hugeBody);
   });
 
   it("keeps the active search card mounted even when IntersectionObserver reports isIntersecting: false", () => {
@@ -280,7 +282,7 @@ describe("NoteEventsFooter", () => {
         />,
       );
 
-      const activeMark = container.querySelector("mark.bd-search-match-active");
+      const activeMark = container.querySelector(".bd-search-match-active");
       expect(activeMark).not.toBeNull();
       const activeSlot = activeMark!.closest("[data-testid='note-footer-event']")!.parentElement!;
       const cb = callbacks.get(activeSlot);
@@ -294,7 +296,7 @@ describe("NoteEventsFooter", () => {
         );
       });
 
-      expect(container.querySelector("mark.bd-search-match-active")).not.toBeNull();
+      expect(container.querySelector(".bd-search-match-active")).not.toBeNull();
     } finally {
       vi.unstubAllGlobals();
     }
@@ -334,7 +336,7 @@ describe("NoteEventsFooter", () => {
       ({ top: 0, bottom: 300, height: 300, left: 0, right: 500, width: 500, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
 
     await waitFor(() => {
-      const activeMark = container.querySelector("mark.bd-search-match-active") as HTMLElement | null;
+      const activeMark = container.querySelector(".bd-search-match-active") as HTMLElement | null;
       expect(activeMark).not.toBeNull();
       activeMark!.getBoundingClientRect = () =>
         ({ top: 900, bottom: 920, height: 20, left: 0, right: 50, width: 50, x: 0, y: 900, toJSON: () => ({}) }) as DOMRect;
@@ -391,7 +393,7 @@ describe("NoteEventsFooter", () => {
     );
 
     await waitFor(() => {
-      const activeMark = container.querySelector("mark.bd-search-match-active") as HTMLElement | null;
+      const activeMark = container.querySelector(".bd-search-match-active") as HTMLElement | null;
       expect(activeMark).not.toBeNull();
       activeMark!.getBoundingClientRect = () =>
         ({ top: 900, bottom: 920, height: 20, left: 0, right: 50, width: 50, x: 0, y: 900, toJSON: () => ({}) }) as DOMRect;

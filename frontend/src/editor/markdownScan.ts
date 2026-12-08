@@ -33,6 +33,7 @@ export function fencedLineNumbers(doc: Text): Set<number> {
 
 /** 1-based line numbers touched by any selection range. */
 export function activeLineNumbers(state: EditorState): Set<number> {
+  if (state.readOnly) return new Set<number>();
   const active = new Set<number>();
   for (const range of state.selection.ranges) {
     const first = state.doc.lineAt(range.from).number;

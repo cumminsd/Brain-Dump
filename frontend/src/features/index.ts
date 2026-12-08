@@ -2,6 +2,7 @@ import "./features.css";
 
 export { TodoBoardView } from "./TodoBoardView";
 export { DailyNoteView } from "./DailyNoteView";
+export { MarkdownPreviewProvider } from "./MarkdownPreviewContext";
 export { EventHeaderBar } from "./EventHeaderBar";
 export {
   FrontmatterModal,

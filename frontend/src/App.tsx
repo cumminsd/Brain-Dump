@@ -6,6 +6,7 @@ import {
   ConflictResolutionModal,
   DailyNoteView,
   FrontmatterModal,
+  MarkdownPreviewProvider,
   MigrationWizardModal,
   MindManagerModal,
   PreferencesModal,
@@ -1947,13 +1948,25 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           };
         });
   return (
-          <DailyNoteView
-            date={date}
-            events={liveDailyEvents}
-            onNavigateDate={(nextDate) => openUri(`daily://${nextDate}`, nextDate)}
-            onOpenEvent={(eventPath) => openUri(eventPath, eventPath.split("/").pop())}
-            onToggleTodo={handleToggleTodo}
-          />
+          <MarkdownPreviewProvider
+            value={{
+              onOpenOrCreateWikiLink: (target) => void handleOpenWikiLink(target),
+              renderEmbedWidget: workspaceGateway ? renderInlineEmbed : undefined,
+              themeMode: effectiveTheme,
+              timeFormat: preferences.timeFormat,
+              codeBlockRegistry,
+              availableWikiTargets,
+              availableTodoCategories,
+            }}
+          >
+            <DailyNoteView
+              date={date}
+              events={liveDailyEvents}
+              onNavigateDate={(nextDate) => openUri(`daily://${nextDate}`, nextDate)}
+              onOpenEvent={(eventPath) => openUri(eventPath, eventPath.split("/").pop())}
+              onToggleTodo={handleToggleTodo}
+            />
+          </MarkdownPreviewProvider>
         );
       }
       if (tab.uri === "todos://board" || tab.uri === "todos://") {
