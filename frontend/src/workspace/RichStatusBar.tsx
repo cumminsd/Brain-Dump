@@ -15,6 +15,7 @@ export interface SignedUpdateBadge {
 
 export interface RichStatusBarProps {
   mindName: string;
+  isDetachedWindow?: boolean;
   onOpenMindManager?: () => void;
   saveState: "saved" | "saving" | "unsaved";
   walActive?: boolean;
@@ -37,6 +38,7 @@ export interface RichStatusBarProps {
 
 export function RichStatusBar({
   mindName,
+  isDetachedWindow = false,
   onOpenMindManager,
   saveState,
   walActive = true,
@@ -64,6 +66,55 @@ export function RichStatusBar({
       : saveState === "saving"
         ? "Saving..."
         : "Unsaved Changes";
+
+  if (isDetachedWindow) {
+    return (
+      <footer
+        aria-label="Secondary Window Status Bar"
+        style={{
+          background: "var(--bd-bg-rail, #111317)",
+          borderTop: "1px solid var(--bd-border, #282c34)",
+          padding: "4px 12px",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          fontSize: "var(--bd-font-size-status, 11px)",
+          color: "var(--bd-text-muted, #9da5b4)",
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: "flex", gap: "12px", alignItems: "center" }}>
+          <span
+            data-testid="secondary-window-status"
+            style={{
+              color: "var(--bd-pill-text, #e5c07b)",
+              fontWeight: 600,
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "5px",
+            }}
+          >
+            <ThemeIcon name="appWindow" size={12} /> Secondary Window • {mindName}
+          </span>
+          <span
+            style={{
+              color: saveState === "saved" ? "var(--bd-success-text, #98c379)" : "var(--bd-pill-text, #e5c07b)",
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+            }}
+          >
+            <ThemeIcon name="save" size={12} /> {saveLabel}
+          </span>
+        </div>
+        {appVersion ? (
+          <span data-testid="status-app-version" style={{ opacity: 0.85 }}>
+            {appVersion.startsWith("v") ? appVersion : `v${appVersion}`}
+          </span>
+        ) : null}
+      </footer>
+    );
+  }
 
   return (
     <footer

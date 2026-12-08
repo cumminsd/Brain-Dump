@@ -285,4 +285,50 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     expect(fallback.paneOrder).toEqual(["pane-1", "pane-2"]);
     expect(fallback.activePaneId).toBe("pane-1");
   });
+
+  it("removes pinned and unpinned tabs on UNDOCK_PANE and merges tabs on MERGE_REDOCKED_LAYOUT", () => {
+    let state = createInitialTabModelState();
+    const leftPane = state.activePaneId;
+    state = openOrFocusTab(state, { uri: "notes/a.md", title: "a" });
+    state = tabReducer(state, {
+      type: "SPLIT_PANE",
+      sourcePaneId: leftPane,
+      newPaneId: "pane-right",
+      initialUri: "notes/b.md",
+      initialTitle: "b",
+      direction: "horizontal",
+    });
+    const bTabId = state.panes["pane-right"].tabs[0].tabId;
+    state = tabReducer(state, { type: "PIN_TAB", paneId: "pane-right", tabId: bTabId });
+
+    // Undocking pane-right must remove even pinned tabs and collapse the split pane
+    state = tabReducer(state, { type: "UNDOCK_PANE", paneId: "pane-right" });
+    expect(state.panes["pane-right"]).toBeUndefined();
+    expect(state.paneOrder).toEqual([leftPane]);
+
+    // Merging redocked layout brings notes/b.md back into leftPane
+    state = tabReducer(state, {
+      type: "MERGE_REDOCKED_LAYOUT",
+      panes: [
+        {
+          paneId: leftPane,
+          tabs: [
+            {
+              tabId: bTabId,
+              uri: "notes/b.md",
+              title: "b",
+              pinned: true,
+              isActive: true,
+              cursor: { line: 2, column: 3 },
+              scrollTop: 0,
+              foldedRanges: [],
+              viewer: {},
+            },
+            ...state.panes[leftPane].tabs.map((t) => ({ ...t, isActive: false })),
+          ],
+        },
+      ],
+    });
+    expect(state.panes[leftPane].tabs.map((t) => t.uri)).toEqual(["notes/b.md", "notes/a.md"]);
+  });
 });

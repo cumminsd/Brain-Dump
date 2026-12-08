@@ -85,7 +85,9 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     // Undock active pane to new window
     fireEvent.contextMenu(screen.getByTestId("workspace-tab-Coworkers/Sara-Chen.md"));
     fireEvent.click(screen.getByRole("menuitem", { name: /Undock to New Window/i }));
-    expect(gateway.undockPaneToNewWindow).toHaveBeenCalledTimes(1);
+    await waitFor(() => {
+      expect(gateway.undockPaneToNewWindow).toHaveBeenCalledTimes(1);
+    });
   });
 
   it("renders Dock Back to Main Window banner on detached windows and triggers redock", () => {
@@ -129,10 +131,137 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       />,
     );
 
-    const redockBtn = screen.getByRole("button", { name: /Dock Back to Main Window/i });
+    const redockBtn = screen.getByRole("button", { name: /Move to Main Window/i });
     expect(redockBtn).toBeInTheDocument();
+    expect(redockBtn.textContent?.trim()).toBe("");
+    expect(screen.getByTestId("secondary-window-banner")).toHaveTextContent(/Secondary Window/i);
     fireEvent.click(redockBtn);
     expect(gateway.redockWindowToMain).toHaveBeenCalledWith("undock-notes");
+  });
+
+  it("supports merging into another secondary window, moving a single tab, hiding Undock on a lone detached tab, and rendering menu separators", async () => {
+    let redockListener: Parameters<NonNullable<WorkspaceSessionGateway["subscribeWindowRedocked"]>>[0] | null =
+      null;
+
+    const gateway: WorkspaceSessionGateway = {
+      undockPaneToNewWindow: vi.fn().mockResolvedValue({ windowId: "undock-3" }),
+      redockWindowToMain: vi.fn().mockResolvedValue(undefined),
+      mergeWindows: vi.fn().mockResolvedValue(undefined),
+      moveTabToWindow: vi.fn().mockResolvedValue(undefined),
+      listOpenWindows: vi.fn().mockResolvedValue([
+        { windowId: "main", isPrimary: true, activeTabTitle: "Main Note", tabCount: 1 },
+        { windowId: "undock-1", isPrimary: false, activeTabTitle: "Alpha", tabCount: 1 },
+        { windowId: "undock-2", isPrimary: false, activeTabTitle: "Beta", tabCount: 1 },
+      ]),
+      subscribeWindowRedocked: (cb) => {
+        redockListener = cb;
+        return () => {
+          redockListener = null;
+        };
+      },
+    };
+
+    render(
+      <WorkspaceLayout
+        windowId="undock-1"
+        mindName="Brain Dump"
+        mindPath="/minds/demo"
+        files={[
+          { path: "Alpha.md", name: "Alpha.md" },
+          { path: "Beta.md", name: "Beta.md" },
+        ]}
+        initialPanes={[
+          {
+            paneId: "pane-left",
+            tabs: [
+              {
+                tabId: "tab-alpha",
+                uri: "Alpha.md",
+                title: "Alpha",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          syncStatus: { state: "disabled", label: "Local Only" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        gateway={gateway}
+      />,
+    );
+
+    // 1. Merge into Window button appears in detached banner and lists undock-2 ("Beta")
+    const mergeBtn = await screen.findByRole("button", { name: /Merge into Window/i });
+    fireEvent.click(mergeBtn);
+    const mergeTarget = await screen.findByRole("menuitem", { name: /Beta/i });
+    fireEvent.click(mergeTarget);
+    expect(gateway.mergeWindows).toHaveBeenCalledWith("undock-1", "undock-2");
+
+    // 2. Lone detached tab hides "Undock to New Window" and renders menu separators + Move to Window items
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-Alpha.md"));
+    expect(screen.queryByRole("menuitem", { name: /Undock to New Window/i })).not.toBeInTheDocument();
+    expect(screen.getAllByRole("separator").length).toBeGreaterThanOrEqual(2);
+    const moveToBeta = screen.getByRole("menuitem", { name: /Move to Beta/i });
+    fireEvent.click(moveToBeta);
+    expect(gateway.moveTabToWindow).toHaveBeenCalledWith("undock-1", "pane-left", "tab-alpha", "undock-2");
+    await waitFor(() => {
+      expect(screen.queryByTestId("workspace-tab-Alpha.md")).not.toBeInTheDocument();
+    });
+
+    // 3. Secondary window receives live workspace.window.redocked targeted at undock-1
+    act(() => {
+      redockListener?.({
+        closedWindowId: "undock-2",
+        targetWindowId: "undock-1",
+        mainLayout: {
+          windowId: "undock-1",
+          panes: [
+            {
+              paneId: "pane-left",
+              tabs: [
+                {
+                  tabId: "tab-alpha",
+                  uri: "Alpha.md",
+                  title: "Alpha",
+                  pinned: false,
+                  isActive: false,
+                  cursor: { line: 1, column: 1 },
+                  scrollTop: 0,
+                  foldedRanges: [],
+                  viewer: {},
+                },
+                {
+                  tabId: "tab-beta",
+                  uri: "Beta.md",
+                  title: "Beta",
+                  pinned: false,
+                  isActive: true,
+                  cursor: { line: 1, column: 1 },
+                  scrollTop: 0,
+                  foldedRanges: [],
+                  viewer: {},
+                },
+              ],
+            },
+          ],
+        },
+      });
+    });
+
+    expect(await screen.findByTestId("workspace-tab-Beta.md")).toBeInTheDocument();
+
+    // 4. Now with 2 tabs in the detached window, "Undock to New Window" IS shown in the tab menu
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-Beta.md"));
+    expect(screen.getByRole("menuitem", { name: /Undock to New Window/i })).toBeInTheDocument();
   });
 
   describe("window operation failures", () => {
@@ -165,7 +294,7 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
         redockWindowToMain: vi.fn().mockRejectedValue(new Error("main window gone")),
       };
       render(<WorkspaceLayout isDetachedWindow windowId="w1" mindName="M" mindPath="/m" statusBar={statusBar} gateway={gateway} />);
-      fireEvent.click(screen.getByRole("button", { name: /Dock Back to Main Window/i }));
+      fireEvent.click(screen.getByRole("button", { name: /Move to Main Window/i }));
       expect(await screen.findByRole("alertdialog")).toHaveTextContent(/dock.*main window gone/i);
       fireEvent.click(screen.getByRole("button", { name: /Dismiss/i }));
       expect(screen.queryByRole("alertdialog")).toBeNull();
@@ -1073,5 +1202,262 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(saveWorkspaceSession).toHaveBeenCalled();
     const lastCall = saveWorkspaceSession.mock.calls[saveWorkspaceSession.mock.calls.length - 1][0];
     expect(lastCall.panes[0].tabs[0].scrollTop).toBe(420);
+  });
+
+  it("flushes pending saves before undock and merges live workspace.window.redocked tabs", async () => {
+    let redockListener:
+      | ((ev: { closedWindowId: string; mainLayout: { windowId: string; panes: import("./tabModel").PaneTabState[] } }) => void)
+      | null = null;
+    const callOrder: string[] = [];
+    const saveWorkspaceSession = vi.fn(async () => {
+      callOrder.push("save");
+    });
+    const undockPaneToNewWindow = vi.fn(async () => {
+      callOrder.push("undock");
+      return { windowId: "undock-1" };
+    });
+
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Multi"
+        mindPath="/tmp/multi"
+        files={[
+          { path: "a.md", name: "a.md", isDir: false },
+          { path: "b.md", name: "b.md", isDir: false },
+        ]}
+        gateway={{
+          saveWorkspaceSession,
+          undockPaneToNewWindow,
+          redockWindowToMain: vi.fn().mockResolvedValue(undefined),
+          subscribeWindowRedocked: (cb) => {
+            redockListener = cb;
+            return () => {
+              redockListener = null;
+            };
+          },
+        }}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(await screen.findByRole("button", { name: /a\.md/i }));
+    fireEvent.contextMenu(await screen.findByTestId("workspace-tab-a.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Undock to New Window/i }));
+
+    await waitFor(() => {
+      expect(undockPaneToNewWindow).toHaveBeenCalled();
+    });
+    expect(callOrder.slice(0, 2)).toEqual(["save", "undock"]);
+
+    // Simulate redock event from backend bringing b.md back into main
+    act(() => {
+      redockListener?.({
+        closedWindowId: "undock-1",
+        mainLayout: {
+          windowId: "main",
+          panes: [
+            {
+              paneId: "pane-1",
+              tabs: [
+                {
+                  tabId: "tab-redocked-b",
+                  uri: "b.md",
+                  title: "b",
+                  pinned: false,
+                  isActive: true,
+                  cursor: { line: 4, column: 2 },
+                  scrollTop: 50,
+                  foldedRanges: [],
+                  viewer: {},
+                },
+              ],
+            },
+          ],
+        },
+      });
+    });
+
+    expect(await screen.findByTestId("workspace-tab-b.md")).toBeInTheDocument();
+  });
+
+  it("splits on the first tab drop even when pane-split-1 already exists and avoids dragleave flicker", () => {
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Split"
+        mindPath="/tmp/split"
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "a.md",
+                title: "a",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "t2",
+                uri: "b.md",
+                title: "b",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+          {
+            paneId: "pane-split-1",
+            tabs: [
+              {
+                tabId: "t3",
+                uri: "c.md",
+                title: "c",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    const dropTarget = screen.getByTestId("pane-drop-target-pane-main");
+    vi.spyOn(dropTarget, "getBoundingClientRect").mockReturnValue({
+      left: 0,
+      top: 0,
+      right: 400,
+      bottom: 400,
+      width: 400,
+      height: 400,
+      x: 0,
+      y: 0,
+      toJSON: () => ({}),
+    });
+
+    const fireDragAt = (el: Element, type: string, clientX: number, clientY: number) => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "clientX", { value: clientX });
+      Object.defineProperty(ev, "clientY", { value: clientY });
+      fireEvent(el, ev);
+    };
+
+    const tabB = screen.getByTestId("workspace-tab-b.md");
+    fireEvent.dragStart(tabB, { dataTransfer: { effectAllowed: "move", setData: vi.fn() } });
+    fireDragAt(dropTarget, "dragover", 380, 200);
+    expect(screen.getByTestId("pane-drop-overlay")).toBeInTheDocument();
+
+    // DragLeave with relatedTarget=null inside bounds must NOT clear the drop preview
+    const dragLeaveEv = new Event("dragleave", { bubbles: true, cancelable: true });
+    Object.defineProperties(dragLeaveEv, {
+      relatedTarget: { value: null },
+      clientX: { value: 360 },
+      clientY: { value: 200 },
+    });
+    fireEvent(dropTarget, dragLeaveEv);
+    expect(screen.getByTestId("pane-drop-overlay")).toBeInTheDocument();
+
+    // First drop creates pane-split-2 cleanly instead of colliding with pane-split-1
+    fireDragAt(dropTarget, "drop", 380, 200);
+    fireEvent.dragEnd(tabB);
+    expect(screen.getByTestId("workspace-pane-pane-split-2")).toBeInTheDocument();
+  });
+
+  it("closes the tab context menu when clicking another tab and undocks only the selected tab", async () => {
+    const undockPaneToNewWindow = vi.fn().mockResolvedValue({ windowId: "undock-1" });
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Multi"
+        mindPath="/tmp/multi"
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-1",
+                uri: "a.md",
+                title: "a",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "tab-2",
+                uri: "b.md",
+                title: "b",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        gateway={{
+          undockPaneToNewWindow,
+          redockWindowToMain: vi.fn().mockResolvedValue(undefined),
+        }}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    // Right-click a.md, then click b.md tab button (which calls stopPropagation) -> menu closes
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-a.md"));
+    expect(screen.getByRole("menu", { name: /Tab actions/i })).toBeInTheDocument();
+    fireEvent.pointerDown(screen.getByRole("button", { name: /^b$/i }));
+    expect(screen.queryByRole("menu", { name: /Tab actions/i })).not.toBeInTheDocument();
+
+    // Right-click b.md -> Undock to New Window -> moves ONLY b.md, leaving a.md in pane-1
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-b.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Undock to New Window/i }));
+
+    await waitFor(() => {
+      expect(undockPaneToNewWindow).toHaveBeenCalledTimes(1);
+    });
+    expect(undockPaneToNewWindow.mock.calls[0][0].tabs.map((t: { tabId: string }) => t.tabId)).toEqual(["tab-2"]);
+    expect(screen.getByTestId("workspace-tab-a.md")).toBeInTheDocument();
+    expect(screen.queryByTestId("workspace-tab-b.md")).not.toBeInTheDocument();
   });
 });

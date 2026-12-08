@@ -50,10 +50,19 @@ type WindowUndockedEvent struct {
 	SourceWindowID string            `json:"sourceWindowId"`
 }
 
-// WindowRedockedEvent is broadcast when a detached OS window is merged back into main.
+// WindowRedockedEvent is broadcast when a detached OS window or tab is merged into another window.
 type WindowRedockedEvent struct {
 	ClosedWindowID string            `json:"closedWindowId"`
+	TargetWindowID string            `json:"targetWindowId"`
 	MainLayout     WindowLayoutState `json:"mainLayout"`
+}
+
+// OpenWindowSummary describes an open application window for multi-window merge/move pickers.
+type OpenWindowSummary struct {
+	WindowID       string `json:"windowId"`
+	IsPrimary      bool   `json:"isPrimary"`
+	ActiveTabTitle string `json:"activeTabTitle"`
+	TabCount       int    `json:"tabCount"`
 }
 
 // WorkspaceTabsUpdatedEvent is broadcast to all open windows when refactor.moved updates open tab paths.
@@ -151,6 +160,31 @@ func (c *WindowCoordinator) Bootstrap(ctx context.Context) (RestoredSession, err
 		return RestoredSession{}, err
 	}
 
+	// Prune any orphaned or empty detached windows before spawning native OS windows.
+	validWindows := make([]WindowGeometry, 0, len(restored.Global.Windows))
+	for _, win := range restored.Global.Windows {
+		if win.IsPrimary || win.WindowID == PrimaryWindowID {
+			validWindows = append(validWindows, win)
+			continue
+		}
+		layout, hasLayout := restored.Workspace.Windows[win.WindowID]
+		hasTabs := false
+		if hasLayout {
+			for _, p := range layout.Panes {
+				if len(p.Tabs) > 0 {
+					hasTabs = true
+					break
+				}
+			}
+		}
+		if hasTabs {
+			validWindows = append(validWindows, win)
+		} else {
+			delete(restored.Workspace.Windows, win.WindowID)
+		}
+	}
+	restored.Global.Windows = validWindows
+
 	for _, win := range restored.Global.Windows {
 		title := "Brain Dump"
 		if !win.IsPrimary {
@@ -223,8 +257,8 @@ type undockPlan struct {
 
 // UndockGroupToNewWindow tears a pane or tab selection out of source window into a new native OS window.
 //
-// c.mu is held only to plan and to commit; the native SpawnWindow call and disk persist run unlocked so a
-// driver that calls back into the coordinator cannot deadlock.
+// State is committed and persisted before spawning the native window so the newly loaded WebView
+// immediately reads its tabs via LoadWorkspaceSession; if SpawnWindow fails, state is rolled back.
 func (c *WindowCoordinator) UndockGroupToNewWindow(ctx context.Context, req UndockRequest) (WindowGeometry, WindowLayoutState, error) {
 	displays, err := c.driver.ListDisplays(ctx)
 	if err != nil {
@@ -236,25 +270,26 @@ func (c *WindowCoordinator) UndockGroupToNewWindow(ctx context.Context, req Undo
 		return WindowGeometry{}, WindowLayoutState{}, err
 	}
 
+	prevGlobal, prevWS := c.Snapshot()
+	layout, err := c.commitUndock(req, plan)
+	if err != nil {
+		return WindowGeometry{}, WindowLayoutState{}, err
+	}
+	if err := c.persist(ctx); err != nil {
+		c.restoreSnapshot(prevGlobal, prevWS)
+		return WindowGeometry{}, WindowLayoutState{}, err
+	}
+
 	if err := c.driver.SpawnWindow(ctx, SpawnWindowOptions{
 		Geometry: plan.geometry,
 		Title:    detachedWindowTitle,
 		URL:      windowURL(plan.targetWindowID),
 	}); err != nil {
-		return WindowGeometry{}, WindowLayoutState{}, fmt.Errorf("spawn detached window: %w", err)
-	}
-
-	layout, err := c.commitUndock(req, plan)
-	if err != nil {
-		// State changed while the window was being spawned; do not leak the orphan window.
-		if closeErr := c.driver.CloseWindow(ctx, plan.targetWindowID); closeErr != nil {
-			c.emitError("close window", closeErr)
+		c.restoreSnapshot(prevGlobal, prevWS)
+		if rbErr := c.persist(ctx); rbErr != nil {
+			c.emitError("rollback undock persist", rbErr)
 		}
-		return WindowGeometry{}, WindowLayoutState{}, err
-	}
-
-	if err := c.persist(ctx); err != nil {
-		return WindowGeometry{}, WindowLayoutState{}, err
+		return WindowGeometry{}, WindowLayoutState{}, fmt.Errorf("spawn detached window: %w", err)
 	}
 
 	c.bus.Emit(TopicWindowUndocked, WindowUndockedEvent{
@@ -262,7 +297,15 @@ func (c *WindowCoordinator) UndockGroupToNewWindow(ctx context.Context, req Undo
 		WindowLayout:   layout,
 		SourceWindowID: plan.srcWindowID,
 	})
+	c.emitWindowsChanged()
 	return plan.geometry, cloneWindowLayout(layout), nil
+}
+
+func (c *WindowCoordinator) restoreSnapshot(global UISession, ws MindWorkspace) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.global = cloneUISession(global)
+	c.workspace = cloneMindWorkspace(ws)
 }
 
 func (c *WindowCoordinator) planUndock(req UndockRequest, displays []DisplayBounds) (undockPlan, error) {
@@ -281,6 +324,9 @@ func (c *WindowCoordinator) planUndock(req UndockRequest, displays []DisplayBoun
 	}
 
 	geom := req.Geometry
+	if geom.Width <= 0 && geom.Height <= 0 && geom.X == 0 && geom.Y == 0 {
+		geom = c.centeredGeometryForWindowLocked(src.windowID, displays)
+	}
 	geom.WindowID = targetWindowID
 	geom.IsPrimary = false
 	geom.ZOrder = len(c.global.Windows)
@@ -289,6 +335,25 @@ func (c *WindowCoordinator) planUndock(req UndockRequest, displays []DisplayBoun
 		targetWindowID: targetWindowID,
 		geometry:       ClampWindowGeometry(geom, displays),
 	}, nil
+}
+
+func (c *WindowCoordinator) centeredGeometryForWindowLocked(srcWindowID string, displays []DisplayBounds) WindowGeometry {
+	geom := WindowGeometry{
+		Width:  DefaultWindowWidth,
+		Height: DefaultWindowHeight,
+	}
+	if len(displays) == 0 {
+		return geom
+	}
+	var srcGeom WindowGeometry
+	if idx, ok := c.findWindowGeometryIndexLocked(srcWindowID); ok {
+		srcGeom = c.global.Windows[idx]
+	}
+	target := selectTargetDisplay(srcGeom, displays)
+	geom.X = target.X + maxInt(0, (target.Width-geom.Width)/2)
+	geom.Y = target.Y + maxInt(0, (target.Height-geom.Height)/2)
+	geom.MonitorID = target.ID
+	return geom
 }
 
 // commitUndock re-validates the source against current state and applies the tear-out.
@@ -366,23 +431,24 @@ func (c *WindowCoordinator) locateUndockSourceLocked(req UndockRequest) (undockS
 
 // RedockWindowToMain merges all open tabs from an undocked OS window back into the primary window and closes it.
 func (c *WindowCoordinator) RedockWindowToMain(ctx context.Context, undockedWindowID string, targetPaneID string) (WindowLayoutState, error) {
-	trimmedID := strings.TrimSpace(undockedWindowID)
-	if trimmedID == "" || trimmedID == PrimaryWindowID {
+	return c.MergeWindows(ctx, undockedWindowID, PrimaryWindowID, targetPaneID)
+}
+
+// MergeWindows merges all open tabs from sourceWindowID into targetWindowID and closes sourceWindowID.
+func (c *WindowCoordinator) MergeWindows(ctx context.Context, sourceWindowID, targetWindowID, targetPaneID string) (WindowLayoutState, error) {
+	sourceID := strings.TrimSpace(sourceWindowID)
+	if sourceID == "" || sourceID == PrimaryWindowID {
 		return WindowLayoutState{}, ErrCannotRedockMain
 	}
-
-	if !c.hasWindowLayout(trimmedID) {
-		return WindowLayoutState{}, fmt.Errorf("%w: %s", ErrWindowNotFound, trimmedID)
+	targetID := strings.TrimSpace(targetWindowID)
+	if targetID == "" {
+		targetID = PrimaryWindowID
+	}
+	if sourceID == targetID {
+		return WindowLayoutState{}, fmt.Errorf("cannot merge window %q into itself", sourceID)
 	}
 
-	if err := c.driver.CloseWindow(ctx, trimmedID); err != nil {
-		return WindowLayoutState{}, fmt.Errorf("close undocked window %q: %w", trimmedID, err)
-	}
-	if err := c.driver.FocusWindow(ctx, PrimaryWindowID); err != nil {
-		c.emitError("focus window", err)
-	}
-
-	mainCopy, err := c.commitRedock(trimmedID, targetPaneID)
+	targetCopy, err := c.commitMerge(sourceID, targetID, targetPaneID)
 	if err != nil {
 		return WindowLayoutState{}, err
 	}
@@ -391,10 +457,137 @@ func (c *WindowCoordinator) RedockWindowToMain(ctx context.Context, undockedWind
 	}
 
 	c.bus.Emit(TopicWindowRedocked, WindowRedockedEvent{
-		ClosedWindowID: trimmedID,
-		MainLayout:     mainCopy,
+		ClosedWindowID: sourceID,
+		TargetWindowID: targetID,
+		MainLayout:     targetCopy,
 	})
-	return mainCopy, nil
+	c.emitWindowsChanged()
+
+	if err := c.driver.CloseWindow(ctx, sourceID); err != nil {
+		c.emitError("close window", err)
+	}
+	if err := c.driver.FocusWindow(ctx, targetID); err != nil {
+		c.emitError("focus window", err)
+	}
+
+	return targetCopy, nil
+}
+
+// MoveTabToWindow moves a single tab from sourceWindowID into targetWindowID, closing sourceWindowID if it was a detached window with no remaining tabs.
+func (c *WindowCoordinator) MoveTabToWindow(ctx context.Context, sourceWindowID, sourcePaneID, tabID, targetWindowID string) error {
+	sourceID := strings.TrimSpace(sourceWindowID)
+	targetID := strings.TrimSpace(targetWindowID)
+	trimmedTabID := strings.TrimSpace(tabID)
+	if sourceID == "" || targetID == "" || trimmedTabID == "" {
+		return fmt.Errorf("%w: sourceWindowId, tabId, and targetWindowId are required", ErrInvalidConfig)
+	}
+	if sourceID == targetID {
+		return fmt.Errorf("cannot move tab %q within the same window %q", trimmedTabID, sourceID)
+	}
+
+	targetCopy, closeSource, err := c.commitMoveTab(sourceID, strings.TrimSpace(sourcePaneID), trimmedTabID, targetID)
+	if err != nil {
+		return err
+	}
+	if err := c.persist(ctx); err != nil {
+		return err
+	}
+
+	closedID := ""
+	if closeSource {
+		closedID = sourceID
+	}
+	c.bus.Emit(TopicWindowRedocked, WindowRedockedEvent{
+		ClosedWindowID: closedID,
+		TargetWindowID: targetID,
+		MainLayout:     targetCopy,
+	})
+	c.emitWindowsChanged()
+
+	if closeSource {
+		if err := c.driver.CloseWindow(ctx, sourceID); err != nil {
+			c.emitError("close window", err)
+		}
+	}
+	if err := c.driver.FocusWindow(ctx, targetID); err != nil {
+		c.emitError("focus window", err)
+	}
+	return nil
+}
+
+// ListOpenWindows returns summaries of all currently open windows in deterministic order.
+func (c *WindowCoordinator) ListOpenWindows() []OpenWindowSummary {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.listOpenWindowsLocked()
+}
+
+func (c *WindowCoordinator) listOpenWindowsLocked() []OpenWindowSummary {
+	out := make([]OpenWindowSummary, 0, len(c.global.Windows))
+	for _, g := range c.global.Windows {
+		layout := c.workspace.Windows[g.WindowID]
+		activeTitle := ""
+		tabCount := 0
+		for _, p := range layout.Panes {
+			tabCount += len(p.Tabs)
+			for _, t := range p.Tabs {
+				if t.IsActive && activeTitle == "" {
+					activeTitle = t.Title
+				}
+			}
+		}
+		if activeTitle == "" {
+			for _, p := range layout.Panes {
+				if len(p.Tabs) > 0 {
+					activeTitle = p.Tabs[0].Title
+					break
+				}
+			}
+		}
+		out = append(out, OpenWindowSummary{
+			WindowID:       g.WindowID,
+			IsPrimary:      g.IsPrimary || g.WindowID == PrimaryWindowID,
+			ActiveTabTitle: activeTitle,
+			TabCount:       tabCount,
+		})
+	}
+	return out
+}
+
+func (c *WindowCoordinator) emitWindowsChanged() {
+	c.bus.Emit(TopicWindowsChanged, c.ListOpenWindows())
+}
+
+// CloseDetachedWindow removes a user-closed secondary window from global and Mind workspace state.
+func (c *WindowCoordinator) CloseDetachedWindow(ctx context.Context, windowID string) error {
+	trimmedID := strings.TrimSpace(windowID)
+	if trimmedID == "" || trimmedID == PrimaryWindowID {
+		return nil
+	}
+	c.mu.Lock()
+	_, hasGeom := c.findWindowGeometryIndexLocked(trimmedID)
+	_, hasLayout := c.workspace.Windows[trimmedID]
+	if !hasGeom && !hasLayout {
+		c.mu.Unlock()
+		return nil
+	}
+	c.removeWindowGeometryLocked(trimmedID)
+	delete(c.workspace.Windows, trimmedID)
+	c.mu.Unlock()
+	if err := c.persist(ctx); err != nil {
+		return err
+	}
+	c.emitWindowsChanged()
+	return nil
+}
+
+func (c *WindowCoordinator) findWindowGeometryIndexLocked(windowID string) (int, bool) {
+	for i, w := range c.global.Windows {
+		if w.WindowID == windowID {
+			return i, true
+		}
+	}
+	return -1, false
 }
 
 func (c *WindowCoordinator) hasWindowLayout(windowID string) bool {
@@ -404,29 +597,32 @@ func (c *WindowCoordinator) hasWindowLayout(windowID string) bool {
 	return ok
 }
 
-func (c *WindowCoordinator) commitRedock(detachedID, targetPaneID string) (WindowLayoutState, error) {
+func (c *WindowCoordinator) commitMerge(sourceID, targetID, targetPaneID string) (WindowLayoutState, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 
-	detachedLayout, ok := c.workspace.Windows[detachedID]
+	sourceLayout, ok := c.workspace.Windows[sourceID]
 	if !ok {
-		return WindowLayoutState{}, fmt.Errorf("%w: %s", ErrWindowNotFound, detachedID)
+		return WindowLayoutState{}, fmt.Errorf("%w: %s", ErrWindowNotFound, sourceID)
 	}
-	mainLayout, ok := c.workspace.Windows[PrimaryWindowID]
+	targetLayout, ok := c.workspace.Windows[targetID]
 	if !ok {
-		mainLayout = WindowLayoutState{
+		if targetID != PrimaryWindowID {
+			return WindowLayoutState{}, fmt.Errorf("%w: %s", ErrWindowNotFound, targetID)
+		}
+		targetLayout = WindowLayoutState{
 			WindowID: PrimaryWindowID,
 			Panes:    []PaneState{{PaneID: "pane-main", Tabs: []TabState{}}},
 		}
 	}
-	updatedMain := cloneWindowLayout(mainLayout)
-	if len(updatedMain.Panes) == 0 {
-		updatedMain.Panes = []PaneState{{PaneID: "pane-main", Tabs: []TabState{}}}
+	updatedTarget := cloneWindowLayout(targetLayout)
+	if len(updatedTarget.Panes) == 0 {
+		updatedTarget.Panes = []PaneState{{PaneID: "pane-main", Tabs: []TabState{}}}
 	}
 
 	destIdx := 0
 	if targetPaneID != "" {
-		for i, p := range updatedMain.Panes {
+		for i, p := range updatedTarget.Panes {
 			if p.PaneID == targetPaneID {
 				destIdx = i
 				break
@@ -434,14 +630,86 @@ func (c *WindowCoordinator) commitRedock(detachedID, targetPaneID string) (Windo
 		}
 	}
 
-	mergedTabs := mergeTabsPreservingPinnedLeft(updatedMain.Panes[destIdx].Tabs, collectAllTabs(detachedLayout.Panes))
+	mergedTabs := mergeTabsPreservingPinnedLeft(updatedTarget.Panes[destIdx].Tabs, collectAllTabs(sourceLayout.Panes))
 	ensureActiveTab(mergedTabs)
-	updatedMain.Panes[destIdx].Tabs = mergedTabs
+	updatedTarget.Panes[destIdx].Tabs = mergedTabs
 
-	c.workspace.Windows[PrimaryWindowID] = updatedMain
-	delete(c.workspace.Windows, detachedID)
-	c.removeWindowGeometryLocked(detachedID)
-	return cloneWindowLayout(updatedMain), nil
+	c.workspace.Windows[targetID] = updatedTarget
+	delete(c.workspace.Windows, sourceID)
+	c.removeWindowGeometryLocked(sourceID)
+	return cloneWindowLayout(updatedTarget), nil
+}
+
+func (c *WindowCoordinator) commitMoveTab(sourceID, sourcePaneID, tabID, targetID string) (WindowLayoutState, bool, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	sourceLayout, ok := c.workspace.Windows[sourceID]
+	if !ok {
+		return WindowLayoutState{}, false, fmt.Errorf("%w: %s", ErrWindowNotFound, sourceID)
+	}
+	targetLayout, ok := c.workspace.Windows[targetID]
+	if !ok {
+		if targetID != PrimaryWindowID {
+			return WindowLayoutState{}, false, fmt.Errorf("%w: %s", ErrWindowNotFound, targetID)
+		}
+		targetLayout = WindowLayoutState{
+			WindowID: PrimaryWindowID,
+			Panes:    []PaneState{{PaneID: "pane-main", Tabs: []TabState{}}},
+		}
+	}
+
+	updatedSource := cloneWindowLayout(sourceLayout)
+	var movedTab *TabState
+	foundPaneIdx := -1
+	for i := range updatedSource.Panes {
+		if sourcePaneID != "" && updatedSource.Panes[i].PaneID != sourcePaneID {
+			continue
+		}
+		for j, t := range updatedSource.Panes[i].Tabs {
+			if t.TabID == tabID {
+				copied := t
+				movedTab = &copied
+				foundPaneIdx = i
+				updatedSource.Panes[i].Tabs = append(updatedSource.Panes[i].Tabs[:j], updatedSource.Panes[i].Tabs[j+1:]...)
+				break
+			}
+		}
+		if movedTab != nil {
+			break
+		}
+	}
+	if movedTab == nil {
+		return WindowLayoutState{}, false, fmt.Errorf("tab %q not found in window %q", tabID, sourceID)
+	}
+
+	remainingTabs := 0
+	for _, p := range updatedSource.Panes {
+		remainingTabs += len(p.Tabs)
+	}
+	closeSource := sourceID != PrimaryWindowID && remainingTabs == 0
+	if closeSource {
+		delete(c.workspace.Windows, sourceID)
+		c.removeWindowGeometryLocked(sourceID)
+	} else {
+		if len(updatedSource.Panes[foundPaneIdx].Tabs) == 0 && len(updatedSource.Panes) > 1 {
+			updatedSource.Panes = append(updatedSource.Panes[:foundPaneIdx], updatedSource.Panes[foundPaneIdx+1:]...)
+		} else {
+			ensureActiveTab(updatedSource.Panes[foundPaneIdx].Tabs)
+		}
+		c.workspace.Windows[sourceID] = updatedSource
+	}
+
+	updatedTarget := cloneWindowLayout(targetLayout)
+	if len(updatedTarget.Panes) == 0 {
+		updatedTarget.Panes = []PaneState{{PaneID: "pane-main", Tabs: []TabState{}}}
+	}
+	mergedTabs := mergeTabsPreservingPinnedLeft(updatedTarget.Panes[0].Tabs, []TabState{*movedTab})
+	ensureActiveTab(mergedTabs)
+	updatedTarget.Panes[0].Tabs = mergedTabs
+	c.workspace.Windows[targetID] = updatedTarget
+
+	return cloneWindowLayout(updatedTarget), closeSource, nil
 }
 
 // ApplyFileMove updates open tab URIs and titles across main and all undocked windows when files/folders move.
@@ -630,7 +898,7 @@ func (c *WindowCoordinator) UpdateWindowGeometry(_ context.Context, geom WindowG
 	if geom.WindowID == "" {
 		return fmt.Errorf("windowId is required")
 	}
-	if geom.Width <= 0 || geom.Height <= 0 {
+	if geom.Width < MinWindowWidth || geom.Height < MinWindowHeight {
 		return nil
 	}
 	c.mu.Lock()

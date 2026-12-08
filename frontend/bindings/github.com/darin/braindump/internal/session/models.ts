@@ -31,6 +31,16 @@ export interface LineRange {
 }
 
 /**
+ * OpenWindowSummary describes an open application window for multi-window merge/move pickers.
+ */
+export interface OpenWindowSummary {
+    "windowId": string;
+    "isPrimary": boolean;
+    "activeTabTitle": string;
+    "tabCount": number;
+}
+
+/**
  * PaneState lists open tabs inside a single Dockview group/pane.
  */
 export interface PaneState {

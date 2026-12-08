@@ -1,6 +1,7 @@
 import {
   AlertTriangle,
   AppWindow,
+  ArrowLeftToLine,
   Brain,
   Calendar,
   CalendarPlus,
@@ -12,6 +13,7 @@ import {
   Cloud,
   CloudOff,
   Columns2,
+  Combine,
   Copy,
   Eraser,
   ExternalLink,
@@ -73,6 +75,8 @@ export type AppIconName =
   | "closeUnpinned"
   | "link"
   | "undock"
+  | "redock"
+  | "mergeWindows"
   | "appWindow"
   | "brain"
   | "save"
@@ -119,6 +123,8 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   closeUnpinned: Eraser,
   link: Link2,
   undock: ExternalLink,
+  redock: ArrowLeftToLine,
+  mergeWindows: Combine,
   appWindow: AppWindow,
   brain: Brain,
   save: Save,

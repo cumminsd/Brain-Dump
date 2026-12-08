@@ -192,4 +192,25 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     );
     expect(screen.getByTestId("status-semantic-index")).toHaveTextContent(/^Indexing$/);
   });
+
+  it("renders a minimal Secondary Window footer when isDetachedWindow is true", () => {
+    render(
+      <RichStatusBar
+        mindName="Work Mind"
+        isDetachedWindow={true}
+        saveState="saved"
+        syncStatus={{ state: "synced", label: "Synced" }}
+        openTodoCount={7}
+        assetTrashSummary="Assets: 2 trashed"
+        formatStatus={{ ok: true, message: "Format OK" }}
+        appVersion="0.2.2"
+      />,
+    );
+
+    expect(screen.getByTestId("secondary-window-status")).toHaveTextContent("Secondary Window • Work Mind");
+    expect(screen.queryByText(/7 Todos/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Assets: 2 trashed/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/Format OK/i)).not.toBeInTheDocument();
+    expect(screen.getByTestId("status-app-version")).toHaveTextContent("v0.2.2");
+  });
 });

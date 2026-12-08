@@ -53,10 +53,14 @@ describe("Brain Dump Workspace Shell", () => {
       }),
     };
 
-    render(<App gateway={fakeGateway} />);
-
-    expect(await screen.findByText(/Detached Workspace Window \(detached-2\)/i)).toBeInTheDocument();
-    window.history.replaceState({}, "", "/");
+    try {
+      render(<App gateway={fakeGateway} />);
+      expect(await screen.findByTestId("secondary-window-banner")).toHaveTextContent(
+        /Secondary Window.*\(detached-2\)/i,
+      );
+    } finally {
+      window.history.replaceState({}, "", "/");
+    }
   });
 
   it("routes daily:// and todos://board tabs to DailyNoteView and TodoBoardView", async () => {

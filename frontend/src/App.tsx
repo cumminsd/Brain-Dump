@@ -259,6 +259,21 @@ export interface WorkspaceGateway {
     tabIds: string[];
   }) => Promise<{ windowId: string }>;
   redockWindowToMain?: (undockedWindowId: string) => Promise<void>;
+  mergeWindows?: (sourceWindowId: string, targetWindowId: string) => Promise<void>;
+  moveTabToWindow?: (
+    sourceWindowId: string,
+    sourcePaneId: string,
+    tabId: string,
+    targetWindowId: string,
+  ) => Promise<void>;
+  listOpenWindows?: () => Promise<
+    Array<{
+      windowId: string;
+      isPrimary: boolean;
+      activeTabTitle: string;
+      tabCount: number;
+    }>
+  >;
   loadWorkspaceSession?: (
     mindPath: string,
     windowId: string,
@@ -269,6 +284,23 @@ export interface WorkspaceGateway {
     toolPanel?: Partial<PersistedMindWorkspacePayload["toolPanel"]>;
   } | null>;
   saveWorkspaceSession?: (payload: PersistedMindWorkspacePayload) => Promise<void>;
+  subscribeWindowRedocked?: (
+    handler: (ev: {
+      closedWindowId: string;
+      targetWindowId?: string;
+      mainLayout: { windowId: string; panes: PaneTabState[] };
+    }) => void,
+  ) => () => void;
+  subscribeWindowsChanged?: (
+    handler: (
+      windows: Array<{
+        windowId: string;
+        isPrimary: boolean;
+        activeTabTitle: string;
+        tabCount: number;
+      }>,
+    ) => void,
+  ) => () => void;
 }
 
 export interface AppProps {
@@ -1562,8 +1594,13 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
     () =>
       workspaceGateway?.undockPaneToNewWindow ||
       workspaceGateway?.redockWindowToMain ||
+      workspaceGateway?.mergeWindows ||
+      workspaceGateway?.moveTabToWindow ||
+      workspaceGateway?.listOpenWindows ||
       workspaceGateway?.saveWorkspaceSession ||
-      workspaceGateway?.subscribeRefactorMoved
+      workspaceGateway?.subscribeRefactorMoved ||
+      workspaceGateway?.subscribeWindowRedocked ||
+      workspaceGateway?.subscribeWindowsChanged
         ? {
             undockPaneToNewWindow: async (params: {
               sourceWindowId: string;
@@ -1585,8 +1622,29 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               }
               return workspaceGateway.redockWindowToMain(undockedWindowId);
             },
+            mergeWindows: workspaceGateway.mergeWindows
+              ? (sourceWindowId: string, targetWindowId: string) =>
+                  workspaceGateway.mergeWindows!(sourceWindowId, targetWindowId)
+              : undefined,
+            moveTabToWindow: workspaceGateway.moveTabToWindow
+              ? (
+                  sourceWindowId: string,
+                  sourcePaneId: string,
+                  tabId: string,
+                  targetWindowId: string,
+                ) =>
+                  workspaceGateway.moveTabToWindow!(
+                    sourceWindowId,
+                    sourcePaneId,
+                    tabId,
+                    targetWindowId,
+                  )
+              : undefined,
+            listOpenWindows: workspaceGateway.listOpenWindows,
             saveWorkspaceSession: workspaceGateway.saveWorkspaceSession,
             subscribeRefactorMoved: workspaceGateway.subscribeRefactorMoved,
+            subscribeWindowRedocked: workspaceGateway.subscribeWindowRedocked,
+            subscribeWindowsChanged: workspaceGateway.subscribeWindowsChanged,
           }
         : undefined,
     [workspaceGateway],
@@ -1703,7 +1761,14 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
   );
 
   const renderTabContent = useCallback(
-    (tab: WorkspaceTab, helpers?: { openUri: (uri: string, title?: string) => void }) => {
+    (
+      tab: WorkspaceTab,
+      helpers?: {
+        openUri: (uri: string, title?: string) => void;
+        initialCursor?: { line: number; column: number };
+        onCursorChange?: (cursor: { line: number; column: number }) => void;
+      },
+    ) => {
       const openUri = helpers?.openUri ?? queueOpenUri;
       if (tab.uri.startsWith("daily://")) {
         const rawDate = tab.uri.slice("daily://".length);
@@ -1805,10 +1870,12 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         <MarkdownLiveEditor
           key={tab.tabId}
           value={value}
-          initialScrollTop={tabScrollTopRef.current[tab.tabId] ?? 0}
+          initialScrollTop={tabScrollTopRef.current[tab.tabId] ?? tab.scrollTop ?? 0}
           onScrollChange={(top) => {
             tabScrollTopRef.current[tab.tabId] = top;
           }}
+          initialCursor={helpers?.initialCursor ?? tab.cursor}
+          onCursorChange={helpers?.onCursorChange}
           showLineNumbers={showLineNumbers}
           timeFormat={preferences.timeFormat}
           onOpenProperties={() => setEditingPropertiesUri(tab.uri)}

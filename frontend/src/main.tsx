@@ -171,6 +171,11 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${SESSION_SVC}.UndockPaneToNewWindow`, req),
   redockWindowToMain: (undockedWindowId) =>
     Call.ByName(`${SESSION_SVC}.RedockWindowToMain`, undockedWindowId),
+  mergeWindows: (sourceWindowId, targetWindowId) =>
+    Call.ByName(`${SESSION_SVC}.MergeWindows`, sourceWindowId, targetWindowId),
+  moveTabToWindow: (sourceWindowId, sourcePaneId, tabId, targetWindowId) =>
+    Call.ByName(`${SESSION_SVC}.MoveTabToWindow`, sourceWindowId, sourcePaneId, tabId, targetWindowId),
+  listOpenWindows: () => Call.ByName(`${SESSION_SVC}.ListOpenWindows`),
   loadWorkspaceSession: (mindPath, winId) =>
     Call.ByName(`${SESSION_SVC}.LoadWorkspaceSession`, mindPath, winId),
   saveWorkspaceSession: (payload) =>
@@ -182,6 +187,44 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
         if (data.oldPath && data.newPath) {
           handler({ oldPath: data.oldPath, newPath: data.newPath });
         }
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
+  subscribeWindowRedocked: (handler) => {
+    const cancel = Events.On("workspace.window.redocked", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        const data = ev.data as {
+          closedWindowId?: string;
+          targetWindowId?: string;
+          mainLayout?: { windowId?: string; panes?: unknown };
+        };
+        if (data.mainLayout && Array.isArray(data.mainLayout.panes)) {
+          handler({
+            closedWindowId: data.closedWindowId ?? "",
+            targetWindowId: data.targetWindowId ?? data.mainLayout.windowId ?? "main",
+            mainLayout: {
+              windowId: data.mainLayout.windowId ?? "main",
+              panes: data.mainLayout.panes as Parameters<typeof handler>[0]["mainLayout"]["panes"],
+            },
+          });
+        }
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
+  subscribeWindowsChanged: (handler) => {
+    const cancel = Events.On("workspace.windows.changed", (ev: { data?: unknown }) => {
+      if (Array.isArray(ev?.data)) {
+        handler(ev.data as Parameters<typeof handler>[0]);
       }
     });
     return () => {

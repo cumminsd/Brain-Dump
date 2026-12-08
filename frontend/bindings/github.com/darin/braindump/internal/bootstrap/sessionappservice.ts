@@ -12,13 +12,38 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as session$0 from "../session/models.js";
+
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as $models from "./models.js";
+
+/**
+ * ListOpenWindows returns summaries of all currently open windows.
+ */
+export function ListOpenWindows(): $CancellablePromise<session$0.OpenWindowSummary[] | null> {
+    return $Call.ByID(2379021799);
+}
 
 /**
  * LoadWorkspaceSession loads the persisted layout, tabs, and tool panel state for mindPath and windowID.
  */
 export function LoadWorkspaceSession(mindPath: string, windowID: string): $CancellablePromise<$models.LoadWorkspaceSessionResult> {
     return $Call.ByID(4276564169, mindPath, windowID);
+}
+
+/**
+ * MergeWindows merges all open tabs from sourceWindowID into targetWindowID and closes sourceWindowID.
+ */
+export function MergeWindows(sourceWindowID: string, targetWindowID: string): $CancellablePromise<void> {
+    return $Call.ByID(3361539843, sourceWindowID, targetWindowID);
+}
+
+/**
+ * MoveTabToWindow moves a single tab from sourceWindowID into targetWindowID.
+ */
+export function MoveTabToWindow(sourceWindowID: string, sourcePaneID: string, tabID: string, targetWindowID: string): $CancellablePromise<void> {
+    return $Call.ByID(2726558183, sourceWindowID, sourcePaneID, tabID, targetWindowID);
 }
 
 /**

@@ -891,4 +891,30 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(onCommit).not.toHaveBeenCalled();
     toStringSpy.mockRestore();
   });
+
+  it("restores initialCursor on mount and reports cursor updates via onCursorChange", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    const onCursorChange = vi.fn();
+    render(
+      <MarkdownLiveEditor
+        ref={editorRef}
+        value={"first line\nsecond line\nthird line"}
+        initialCursor={{ line: 2, column: 4 }}
+        onCursorChange={onCursorChange}
+      />,
+    );
+
+    const view = editorRef.current!.getView()!;
+    const head = view.state.selection.main.head;
+    const line = view.state.doc.lineAt(head);
+    expect(line.number).toBe(2);
+    expect(head - line.from + 1).toBe(4);
+
+    act(() => {
+      const line3 = view.state.doc.line(3);
+      view.dispatch({ selection: { anchor: line3.from + 2 } });
+    });
+
+    expect(onCursorChange).toHaveBeenCalledWith({ line: 3, column: 3 });
+  });
 });

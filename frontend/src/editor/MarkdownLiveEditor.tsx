@@ -2,7 +2,7 @@ import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
-import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField } from "@codemirror/state";
+import { Annotation, Compartment, EditorSelection, EditorState, Prec, StateField, Text } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, dropCursor, keymap, lineNumbers } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
@@ -75,6 +75,8 @@ export interface MarkdownLiveEditorProps {
   isEvent?: boolean;
   initialScrollTop?: number;
   onScrollChange?: (scrollTop: number) => void;
+  initialCursor?: { line: number; column: number };
+  onCursorChange?: (cursor: { line: number; column: number }) => void;
   themeMode?: "dark" | "light";
   availableWikiTargets?: Array<string | { path: string; aliases?: string[] }>;
   availableTodoCategories?: string[];
@@ -295,10 +297,20 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       if (!parent) return undefined;
       const initial = propsRef.current;
       const latest = () => propsRef.current;
+      const initialDoc = Text.of(initial.value.split(/\r?\n/));
+      let initialSelection: EditorSelection | undefined;
+      if (initial.initialCursor && (initial.initialCursor.line > 1 || initial.initialCursor.column > 1)) {
+        const clampedLine = Math.max(1, Math.min(initialDoc.lines, Math.floor(initial.initialCursor.line)));
+        const lineObj = initialDoc.line(clampedLine);
+        const clampedCol = Math.max(1, Math.min(lineObj.length + 1, Math.floor(initial.initialCursor.column)));
+        initialSelection = EditorSelection.single(lineObj.from + clampedCol - 1);
+      }
+      let lastEmittedCursorKey = "";
       const view = new EditorView({
         parent,
         state: EditorState.create({
-          doc: initial.value,
+          doc: initialDoc,
+          selection: initialSelection,
           extensions: [
             history(),
             Prec.high(
@@ -513,6 +525,19 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 setSelection((prev) =>
                   prev.hasSelection === next.hasSelection && prev.activeColor === next.activeColor ? prev : next,
                 );
+                if (update.selectionSet) {
+                  const onCursorChange = latest().onCursorChange;
+                  if (onCursorChange) {
+                    const head = update.state.selection.main.head;
+                    const lineObj = update.state.doc.lineAt(head);
+                    const nextCursor = { line: lineObj.number, column: head - lineObj.from + 1 };
+                    const cursorKey = `${nextCursor.line}:${nextCursor.column}`;
+                    if (cursorKey !== lastEmittedCursorKey) {
+                      lastEmittedCursorKey = cursorKey;
+                      onCursorChange(nextCursor);
+                    }
+                  }
+                }
               }
             }),
           ],

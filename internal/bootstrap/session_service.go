@@ -70,6 +70,22 @@ func (s *SessionAppService) RedockWindowToMain(ctx context.Context, undockedWind
 	return err
 }
 
+// MergeWindows merges all open tabs from sourceWindowID into targetWindowID and closes sourceWindowID.
+func (s *SessionAppService) MergeWindows(ctx context.Context, sourceWindowID, targetWindowID string) error {
+	_, err := s.coordinator.MergeWindows(ctx, sourceWindowID, targetWindowID, "")
+	return err
+}
+
+// MoveTabToWindow moves a single tab from sourceWindowID into targetWindowID.
+func (s *SessionAppService) MoveTabToWindow(ctx context.Context, sourceWindowID, sourcePaneID, tabID, targetWindowID string) error {
+	return s.coordinator.MoveTabToWindow(ctx, sourceWindowID, sourcePaneID, tabID, targetWindowID)
+}
+
+// ListOpenWindows returns summaries of all currently open windows.
+func (s *SessionAppService) ListOpenWindows(_ context.Context) []session.OpenWindowSummary {
+	return s.coordinator.ListOpenWindows()
+}
+
 // LoadWorkspaceSession loads the persisted layout, tabs, and tool panel state for mindPath and windowID.
 func (s *SessionAppService) LoadWorkspaceSession(ctx context.Context, mindPath, windowID string) (LoadWorkspaceSessionResult, error) {
 	trimmedMind := strings.TrimSpace(mindPath)

@@ -4,6 +4,7 @@ import {
   createInitialTabModelState,
   extractPaneForUndock,
   tabReducer,
+  type CursorPosition,
   type DropZone,
   type PaneTabState,
   type SplitNode,
@@ -40,6 +41,13 @@ export interface PersistedMindWorkspacePayload {
   toolPanel: LeftToolPanelState;
 }
 
+export interface OpenWindowSummary {
+  windowId: string;
+  isPrimary: boolean;
+  activeTabTitle: string;
+  tabCount: number;
+}
+
 export interface WorkspaceSessionGateway {
   undockPaneToNewWindow: (params: {
     sourceWindowId: string;
@@ -47,8 +55,24 @@ export interface WorkspaceSessionGateway {
     tabs: WorkspaceTab[];
   }) => Promise<{ windowId: string }>;
   redockWindowToMain: (undockedWindowId: string) => Promise<void>;
+  mergeWindows?: (sourceWindowId: string, targetWindowId: string) => Promise<void>;
+  moveTabToWindow?: (
+    sourceWindowId: string,
+    sourcePaneId: string,
+    tabId: string,
+    targetWindowId: string,
+  ) => Promise<void>;
+  listOpenWindows?: () => Promise<OpenWindowSummary[]>;
   saveWorkspaceSession?: (payload: PersistedMindWorkspacePayload) => Promise<void>;
   subscribeRefactorMoved?: (handler: (event: RefactorMovedPayload) => void) => () => void;
+  subscribeWindowRedocked?: (
+    handler: (ev: {
+      closedWindowId: string;
+      targetWindowId?: string;
+      mainLayout: { windowId: string; panes: PaneTabState[] };
+    }) => void,
+  ) => () => void;
+  subscribeWindowsChanged?: (handler: (windows: OpenWindowSummary[]) => void) => () => void;
 }
 
 export interface WorkspaceLayoutProps {
@@ -92,7 +116,11 @@ export interface WorkspaceLayoutProps {
   onOpenTabsChange?: (uris: string[]) => void;
   renderTabContent?: (
     tab: WorkspaceTab,
-    helpers?: { openUri: (uri: string, title?: string) => void },
+    helpers?: {
+      openUri: (uri: string, title?: string) => void;
+      initialCursor?: CursorPosition;
+      onCursorChange?: (cursor: CursorPosition) => void;
+    },
   ) => ReactNode;
 }
 
@@ -145,12 +173,14 @@ function PaneBody({
   activeTabId,
   scrollPositionsRef,
   onScrollRecorded,
+  disablePointerEvents,
   children,
 }: {
   paneId: string;
   activeTabId: string | null;
   scrollPositionsRef: MutableRefObject<Record<string, number>>;
   onScrollRecorded?: () => void;
+  disablePointerEvents?: boolean;
   children: ReactNode;
 }) {
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -210,7 +240,13 @@ function PaneBody({
         scrollPositionsRef.current[activeTabId] = currentTop;
         onScrollRecorded?.();
       }}
-      style={{ flex: 1, padding: "4px 0 0 0", overflowY: "auto", minHeight: 0 }}
+      style={{
+        flex: 1,
+        padding: "4px 0 0 0",
+        overflowY: "auto",
+        minHeight: 0,
+        pointerEvents: disablePointerEvents ? "none" : undefined,
+      }}
     >
       {children}
     </div>
@@ -219,7 +255,7 @@ function PaneBody({
 
 export function WorkspaceLayout({
   windowId = "main",
-  isDetachedWindow = false,
+  isDetachedWindow = windowId !== "main",
   mindName,
   onOpenMindManager,
   mindPath,
@@ -265,15 +301,24 @@ export function WorkspaceLayout({
     loadSavedToolPanelState(windowId, mindPath, initialToolPanel),
   );
   const [splitCounter, setSplitCounter] = useState(() => {
-    let maxNum = 1;
+    let maxNum = 0;
     for (const id of tabState.paneOrder) {
       const m = /(\d+)$/.exec(id);
       if (m) {
         maxNum = Math.max(maxNum, Number(m[1]));
       }
     }
-    return maxNum;
+    return maxNum + 1;
   });
+  const allocateNextSplitPaneId = () => {
+    let candidate = splitCounter;
+    while (tabState.panes[`pane-split-${candidate}`]) {
+      candidate += 1;
+    }
+    setSplitCounter(candidate + 1);
+    return `pane-split-${candidate}`;
+  };
+  const [isDraggingTab, setIsDraggingTab] = useState(false);
   const [operationError, setOperationError] = useState<string | null>(null);
   const [creatingNote, setCreatingNote] = useState(false);
   const [newNotePath, setNewNotePath] = useState("");
@@ -295,6 +340,7 @@ export function WorkspaceLayout({
   const [moveItemError, setMoveItemError] = useState<string | null>(null);
   const draggedTabRef = useRef<{ paneId: string; tabId: string } | null>(null);
   const paneTabScrollTopRef = useRef<Record<string, number>>({});
+  const tabCursorRef = useRef<Record<string, CursorPosition>>({});
   const scrollSeededRef = useRef(false);
   if (!scrollSeededRef.current) {
     scrollSeededRef.current = true;
@@ -303,10 +349,17 @@ export function WorkspaceLayout({
         if (tab.scrollTop > 0) {
           paneTabScrollTopRef.current[tab.tabId] = tab.scrollTop;
         }
+        if (tab.cursor && (tab.cursor.line > 1 || tab.cursor.column > 1)) {
+          tabCursorRef.current[tab.tabId] = tab.cursor;
+        }
       }
     }
   }
   const [dropPreview, setDropPreview] = useState<{ paneId: string; zone: DropZone } | null>(null);
+  const [openWindows, setOpenWindows] = useState<OpenWindowSummary[]>([]);
+  const [mergeMenuOpen, setMergeMenuOpen] = useState(false);
+  const mergeMenuRef = useRef<HTMLDivElement | null>(null);
+  const tabContextMenuRef = useRef<HTMLDivElement | null>(null);
   const [tabContextMenu, setTabContextMenu] = useState<{
     paneId: string;
     tab: WorkspaceTab;
@@ -349,18 +402,57 @@ export function WorkspaceLayout({
   };
 
   useEffect(() => {
-    if (!tabContextMenu) return;
-    const closeMenu = () => setTabContextMenu(null);
-    const onKeyDown = (ev: KeyboardEvent) => {
-      if (ev.key === "Escape") closeMenu();
+    if (!tabContextMenu && !mergeMenuOpen) return;
+    const onPointerDown = (ev: Event) => {
+      const target = ev.target as Node;
+      if (tabContextMenu && !tabContextMenuRef.current?.contains(target)) {
+        setTabContextMenu(null);
+      }
+      if (mergeMenuOpen && !mergeMenuRef.current?.contains(target)) {
+        setMergeMenuOpen(false);
+      }
     };
-    window.addEventListener("click", closeMenu);
+    const onKeyDown = (ev: KeyboardEvent) => {
+      if (ev.key === "Escape") {
+        setTabContextMenu(null);
+        setMergeMenuOpen(false);
+      }
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("mousedown", onPointerDown, true);
     window.addEventListener("keydown", onKeyDown);
     return () => {
-      window.removeEventListener("click", closeMenu);
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("mousedown", onPointerDown, true);
       window.removeEventListener("keydown", onKeyDown);
     };
-  }, [tabContextMenu]);
+  }, [tabContextMenu, mergeMenuOpen]);
+
+  const listOpenWindowsFn = gateway?.listOpenWindows;
+  const subscribeWindowsChangedFn = gateway?.subscribeWindowsChanged;
+  useEffect(() => {
+    let active = true;
+    if (listOpenWindowsFn) {
+      void listOpenWindowsFn()
+        .then((wins) => {
+          if (active && Array.isArray(wins)) {
+            setOpenWindows(wins);
+          }
+        })
+        .catch(() => {
+          // Non-fatal: window picker simply stays empty if unavailable.
+        });
+    }
+    const unsub = subscribeWindowsChangedFn?.((wins) => {
+      if (Array.isArray(wins)) {
+        setOpenWindows(wins);
+      }
+    });
+    return () => {
+      active = false;
+      unsub?.();
+    };
+  }, [listOpenWindowsFn, subscribeWindowsChangedFn]);
 
   const handleCreateNoteSubmit = async (e: FormEvent) => {
     e.preventDefault();
@@ -441,6 +533,33 @@ export function WorkspaceLayout({
     onOpenTabsChange(uris);
   }, [onOpenTabsChange, tabState.panes]);
 
+  // Subscribe to live workspace.window.redocked events for this window.
+  const subscribeWindowRedocked = gateway?.subscribeWindowRedocked;
+  useEffect(() => {
+    if (!subscribeWindowRedocked) {
+      return undefined;
+    }
+    return subscribeWindowRedocked((ev) => {
+      const targetId = ev?.targetWindowId || ev?.mainLayout?.windowId || "main";
+      if (targetId !== windowId) {
+        return;
+      }
+      if (ev?.mainLayout?.panes) {
+        for (const pane of ev.mainLayout.panes) {
+          for (const tab of pane.tabs) {
+            if (tab.scrollTop > 0) {
+              paneTabScrollTopRef.current[tab.tabId] = tab.scrollTop;
+            }
+            if (tab.cursor && (tab.cursor.line > 1 || tab.cursor.column > 1)) {
+              tabCursorRef.current[tab.tabId] = tab.cursor;
+            }
+          }
+        }
+        dispatch({ type: "MERGE_REDOCKED_LAYOUT", panes: ev.mainLayout.panes });
+      }
+    });
+  }, [subscribeWindowRedocked, windowId]);
+
   // Subscribe to live refactor.moved events over WorkspaceSessionGateway.
   const subscribeRefactorMoved = gateway?.subscribeRefactorMoved;
   useEffect(() => {
@@ -466,6 +585,7 @@ export function WorkspaceLayout({
         tabs: pane.tabs.map((tab) => ({
           ...tab,
           scrollTop: paneTabScrollTopRef.current[tab.tabId] ?? tab.scrollTop,
+          cursor: tabCursorRef.current[tab.tabId] ?? tab.cursor,
         })),
       }));
     return {
@@ -483,15 +603,16 @@ export function WorkspaceLayout({
 
   latestPayloadRef.current = mindPath.trim() ? buildCurrentSessionPayload() : null;
 
-  const flushPendingSessionSave = useCallback(() => {
-    if (pendingSaveTimerRef.current !== null) {
-      window.clearTimeout(pendingSaveTimerRef.current);
-      pendingSaveTimerRef.current = null;
+  const flushPendingSessionSave = useCallback(async () => {
+    if (pendingSaveTimerRef.current === null) {
+      return;
     }
+    window.clearTimeout(pendingSaveTimerRef.current);
+    pendingSaveTimerRef.current = null;
     const saveFn = saveFnRef.current;
     const payload = latestPayloadRef.current;
     if (saveFn && payload) {
-      void saveFn(payload).catch((err: unknown) => reportFailure("save the workspace session", err));
+      await saveFn(payload).catch((err: unknown) => reportFailure("save the workspace session", err));
     }
   }, []);
 
@@ -560,12 +681,18 @@ export function WorkspaceLayout({
   const getDisplayTabTitle = (tab: WorkspaceTab): string =>
     formatFileDisplayName(tab.uri, { title: tab.title, timeFormat });
 
-  const handleUndockPane = async (paneId: string) => {
+  const handleUndockPane = async (paneId: string, tabIds?: string[]) => {
     const pane = tabState.panes[paneId];
     if (!pane || pane.tabs.length === 0 || !gateway) {
       return;
     }
-    const { extractedTabs } = extractPaneForUndock(tabState, paneId);
+    const { extractedTabs } = extractPaneForUndock(tabState, paneId, tabIds);
+    if (extractedTabs.length === 0) {
+      return;
+    }
+    if (pendingSaveTimerRef.current !== null && saveFnRef.current && latestPayloadRef.current) {
+      await flushPendingSessionSave();
+    }
     try {
       await gateway.undockPaneToNewWindow({
         sourceWindowId: windowId,
@@ -577,10 +704,13 @@ export function WorkspaceLayout({
       reportFailure("undock the pane to a new window", err);
       return;
     }
-    dispatch({ type: "CLOSE_ALL_UNPINNED", paneId });
+    dispatch({ type: "UNDOCK_PANE", paneId, tabIds });
   };
 
   const handleRedock = async () => {
+    if (pendingSaveTimerRef.current !== null && saveFnRef.current && latestPayloadRef.current) {
+      await flushPendingSessionSave();
+    }
     try {
       await gateway?.redockWindowToMain(windowId);
     } catch (err) {
@@ -588,9 +718,42 @@ export function WorkspaceLayout({
     }
   };
 
+  const handleMergeWindow = async (targetWindowId: string) => {
+    setMergeMenuOpen(false);
+    if (!gateway?.mergeWindows) {
+      return;
+    }
+    if (pendingSaveTimerRef.current !== null && saveFnRef.current && latestPayloadRef.current) {
+      await flushPendingSessionSave();
+    }
+    try {
+      await gateway.mergeWindows(windowId, targetWindowId);
+    } catch (err) {
+      reportFailure("merge the window into the target window", err);
+    }
+  };
+
+  const handleMoveTabToWindow = async (paneId: string, tabId: string, targetWindowId: string) => {
+    if (!gateway?.moveTabToWindow) {
+      return;
+    }
+    if (pendingSaveTimerRef.current !== null && saveFnRef.current && latestPayloadRef.current) {
+      await flushPendingSessionSave();
+    }
+    try {
+      await gateway.moveTabToWindow(windowId, paneId, tabId, targetWindowId);
+    } catch (err) {
+      reportFailure("move the tab to the target window", err);
+      return;
+    }
+    dispatch({ type: "CLOSE_TAB", paneId, tabId });
+  };
+
+  const totalTabCount = Object.values(tabState.panes).reduce((sum, p) => sum + p.tabs.length, 0);
+  const otherSecondaryWindows = openWindows.filter((w) => !w.isPrimary && w.windowId !== windowId);
+
   const handleSplitPane = (paneId: string, direction: "horizontal" | "vertical" = "horizontal") => {
-    const nextId = `pane-split-${splitCounter}`;
-    setSplitCounter((n) => n + 1);
+    const nextId = allocateNextSplitPaneId();
     const pane = tabState.panes[paneId];
     const paneActiveTab = pane?.tabs.find((t) => t.isActive) ?? pane?.tabs[pane.tabs.length - 1];
     if (pane && pane.tabs.length > 1 && paneActiveTab) {
@@ -707,13 +870,15 @@ export function WorkspaceLayout({
               draggable={true}
               onDragStart={(ev) => {
                 draggedTabRef.current = { paneId, tabId: tab.tabId };
+                setIsDraggingTab(true);
                 if (ev.dataTransfer) {
                   ev.dataTransfer.effectAllowed = "move";
-                  ev.dataTransfer.setData("text/plain", tab.tabId);
+                  ev.dataTransfer.setData("application/x-braindump-tab", tab.tabId);
                 }
               }}
               onDragEnd={() => {
                 draggedTabRef.current = null;
+                setIsDraggingTab(false);
                 setDropPreview(null);
               }}
               onDragOver={(ev) => {
@@ -744,6 +909,7 @@ export function WorkspaceLayout({
                   });
                 }
                 draggedTabRef.current = null;
+                setIsDraggingTab(false);
                 setDropPreview(null);
               }}
               style={{
@@ -857,9 +1023,27 @@ export function WorkspaceLayout({
             );
           }}
           onDragLeave={(ev) => {
-            if (!ev.currentTarget.contains(ev.relatedTarget as Node | null)) {
-              setDropPreview((prev) => (prev?.paneId === paneId ? null : prev));
+            const related = ev.relatedTarget as Node | null;
+            if (related) {
+              if (!ev.currentTarget.contains(related)) {
+                setDropPreview((prev) => (prev?.paneId === paneId ? null : prev));
+              }
+              return;
             }
+            // WebKitGTK/Chromium often sends relatedTarget === null across child boundaries;
+            // only clear the preview when the pointer actually leaves the drop target bounds.
+            if (ev.clientX !== 0 || ev.clientY !== 0) {
+              const rect = ev.currentTarget.getBoundingClientRect();
+              const inside =
+                ev.clientX >= rect.left &&
+                ev.clientX <= rect.right &&
+                ev.clientY >= rect.top &&
+                ev.clientY <= rect.bottom;
+              if (inside) {
+                return;
+              }
+            }
+            setDropPreview((prev) => (prev?.paneId === paneId ? null : prev));
           }}
           onDrop={(ev) => {
             ev.preventDefault();
@@ -874,8 +1058,7 @@ export function WorkspaceLayout({
                 targetPaneId: paneId,
               });
             } else {
-              const nextSplitId = `pane-split-${splitCounter}`;
-              setSplitCounter((c) => c + 1);
+              const nextSplitId = allocateNextSplitPaneId();
               dispatch({
                 type: "SPLIT_AND_MOVE_TAB",
                 sourcePaneId: dragged.paneId,
@@ -886,6 +1069,7 @@ export function WorkspaceLayout({
               });
             }
             draggedTabRef.current = null;
+            setIsDraggingTab(false);
             setDropPreview(null);
           }}
           style={{ flex: 1, display: "flex", flexDirection: "column", position: "relative", minHeight: 0 }}
@@ -912,12 +1096,18 @@ export function WorkspaceLayout({
             activeTabId={paneActiveTab?.tabId ?? null}
             scrollPositionsRef={paneTabScrollTopRef}
             onScrollRecorded={scheduleDebouncedSessionSave}
+            disablePointerEvents={isDraggingTab}
           >
             {paneActiveTab ? (
               renderTabContent ? (
                 renderTabContent(paneActiveTab, {
                   openUri: (uri, title) =>
                     dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } }),
+                  initialCursor: tabCursorRef.current[paneActiveTab.tabId] ?? paneActiveTab.cursor,
+                  onCursorChange: (nextCursor) => {
+                    tabCursorRef.current[paneActiveTab.tabId] = nextCursor;
+                    scheduleDebouncedSessionSave();
+                  },
                 })
               ) : (
                 <div data-testid={`active-editor-${paneActiveTab.uri}`}>
@@ -1086,34 +1276,108 @@ export function WorkspaceLayout({
         <div
           role="region"
           aria-label="Detached Window Controls"
+          data-testid="secondary-window-banner"
           style={{
             background: "var(--bd-bg-elevated, #21252b)",
             borderBottom: "1px solid var(--bd-border, #282c34)",
-            padding: "6px 12px",
+            padding: "5px 12px",
             display: "flex",
             justifyContent: "space-between",
             alignItems: "center",
             fontSize: "12px",
           }}
         >
-          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px" }}>
-            <ThemeIcon name="appWindow" size={13} /> Detached Workspace Window ({windowId})
+          <span style={{ display: "inline-flex", alignItems: "center", gap: "6px", fontWeight: 600 }}>
+            <ThemeIcon name="appWindow" size={13} /> Secondary Window — {mindName} ({windowId})
           </span>
-          <button
-            type="button"
-            onClick={() => void handleRedock()}
-            style={{
-              background: "var(--bd-btn-primary-bg, var(--bd-link-color, #61afef))",
-              color: "var(--bd-btn-primary-text, #111317)",
-              fontWeight: 600,
-              border: "none",
-              borderRadius: "4px",
-              padding: "4px 10px",
-              cursor: "pointer",
-            }}
-          >
-            Dock Back to Main Window
-          </button>
+          <div style={{ display: "inline-flex", alignItems: "center", gap: "4px", position: "relative" }}>
+            {otherSecondaryWindows.length > 0 && gateway?.mergeWindows && (
+              <div ref={mergeMenuRef} style={{ position: "relative", display: "inline-flex" }}>
+                <button
+                  type="button"
+                  aria-label="Merge into Window"
+                  title="Merge into Window"
+                  onClick={() => setMergeMenuOpen((open) => !open)}
+                  style={{
+                    background: mergeMenuOpen ? "var(--bd-bg-hover, #2c313c)" : "transparent",
+                    color: "var(--bd-text-muted, #abb2bf)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "4px",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    cursor: "pointer",
+                  }}
+                >
+                  <ThemeIcon name="mergeWindows" size={14} />
+                </button>
+                {mergeMenuOpen && (
+                  <div
+                    role="menu"
+                    aria-label="Merge into window"
+                    style={{
+                      position: "absolute",
+                      right: 0,
+                      top: "100%",
+                      marginTop: "4px",
+                      zIndex: 1000,
+                      minWidth: "180px",
+                      background: "var(--bd-bg-panel, #21252b)",
+                      border: "1px solid var(--bd-border-strong, #3e4451)",
+                      borderRadius: "6px",
+                      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.4)",
+                      padding: "4px",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "2px",
+                      fontSize: "var(--bd-font-size-system, 12px)",
+                    }}
+                  >
+                    {otherSecondaryWindows.map((win) => (
+                      <button
+                        key={win.windowId}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => void handleMergeWindow(win.windowId)}
+                        style={{
+                          background: "transparent",
+                          color: "var(--bd-text, #dcdfe4)",
+                          border: "none",
+                          borderRadius: "4px",
+                          padding: "6px 10px",
+                          textAlign: "left",
+                          cursor: "pointer",
+                          fontSize: "inherit",
+                        }}
+                      >
+                        {win.activeTabTitle || win.windowId}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+            <button
+              type="button"
+              aria-label="Move to Main Window"
+              title="Move to Main Window"
+              onClick={() => void handleRedock()}
+              style={{
+                background: "transparent",
+                color: "var(--bd-text-muted, #abb2bf)",
+                border: "none",
+                borderRadius: "4px",
+                padding: "4px",
+                display: "inline-flex",
+                alignItems: "center",
+                justifyContent: "center",
+                cursor: "pointer",
+              }}
+            >
+              <ThemeIcon name="redock" size={14} />
+            </button>
+          </div>
         </div>
       )}
 
@@ -1275,6 +1539,7 @@ export function WorkspaceLayout({
 
       <RichStatusBar
         mindName={mindName}
+        isDetachedWindow={isDetachedWindow}
         onOpenMindManager={onOpenMindManager}
         {...statusBar}
         onOpenTodos={() => {
@@ -1289,6 +1554,7 @@ export function WorkspaceLayout({
 
       {tabContextMenu && (
         <div
+          ref={tabContextMenuRef}
           role="menu"
           aria-label="Tab actions"
           onClick={(ev) => ev.stopPropagation()}
@@ -1355,6 +1621,14 @@ export function WorkspaceLayout({
           >
             Close Unpinned Tabs
           </button>
+          <div
+            role="separator"
+            style={{
+              height: "1px",
+              background: "var(--bd-border, #282c34)",
+              margin: "2px 4px",
+            }}
+          />
           <button
             type="button"
             role="menuitem"
@@ -1397,27 +1671,96 @@ export function WorkspaceLayout({
           >
             Split Down
           </button>
-          <button
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              const target = tabContextMenu;
-              setTabContextMenu(null);
-              void handleUndockPane(target.paneId);
-            }}
+          {(!isDetachedWindow || totalTabCount > 1) && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = tabContextMenu;
+                setTabContextMenu(null);
+                void handleUndockPane(target.paneId, [target.tab.tabId]);
+              }}
+              style={{
+                background: "transparent",
+                color: "var(--bd-text, #dcdfe4)",
+                border: "none",
+                borderRadius: "4px",
+                padding: "6px 10px",
+                textAlign: "left",
+                cursor: "pointer",
+                fontSize: "inherit",
+              }}
+            >
+              Undock to New Window
+            </button>
+          )}
+          {gateway?.moveTabToWindow && (isDetachedWindow || otherSecondaryWindows.length > 0) && (
+            <>
+              <div
+                role="separator"
+                style={{
+                  height: "1px",
+                  background: "var(--bd-border, #282c34)",
+                  margin: "2px 4px",
+                }}
+              />
+              {isDetachedWindow && (
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = tabContextMenu;
+                    setTabContextMenu(null);
+                    void handleMoveTabToWindow(target.paneId, target.tab.tabId, "main");
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Move to Main Window
+                </button>
+              )}
+              {otherSecondaryWindows.map((win) => (
+                <button
+                  key={win.windowId}
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    const target = tabContextMenu;
+                    setTabContextMenu(null);
+                    void handleMoveTabToWindow(target.paneId, target.tab.tabId, win.windowId);
+                  }}
+                  style={{
+                    background: "transparent",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 10px",
+                    textAlign: "left",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Move to {win.activeTabTitle || win.windowId}
+                </button>
+              ))}
+            </>
+          )}
+          <div
+            role="separator"
             style={{
-              background: "transparent",
-              color: "var(--bd-text, #dcdfe4)",
-              border: "none",
-              borderRadius: "4px",
-              padding: "6px 10px",
-              textAlign: "left",
-              cursor: "pointer",
-              fontSize: "inherit",
+              height: "1px",
+              background: "var(--bd-border, #282c34)",
+              margin: "2px 4px",
             }}
-          >
-            Undock to New Window
-          </button>
+          />
           <button
             type="button"
             role="menuitem"
@@ -1464,6 +1807,19 @@ export function WorkspaceLayout({
           >
             {toolPanel.historyDrawerOpen ? "Hide History Drawer" : "Toggle History Drawer"}
           </button>
+          {((!tabContextMenu.tab.uri.startsWith("events/") && onRenameFile) ||
+            (tabContextMenu.tab.uri.startsWith("events/") && onRescheduleEvent)) &&
+            !tabContextMenu.tab.uri.startsWith("daily://") &&
+            !tabContextMenu.tab.uri.startsWith("todos://") && (
+              <div
+                role="separator"
+                style={{
+                  height: "1px",
+                  background: "var(--bd-border, #282c34)",
+                  margin: "2px 4px",
+                }}
+              />
+            )}
           {((!tabContextMenu.tab.uri.startsWith("events/") && onRenameFile) ||
             (tabContextMenu.tab.uri.startsWith("events/") && onRescheduleEvent)) &&
             !tabContextMenu.tab.uri.startsWith("daily://") &&

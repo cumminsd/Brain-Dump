@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/session"
 )
 
 func TestWatchShutdownSignal_CallsQuitOnCancel(t *testing.T) {
@@ -131,5 +132,97 @@ func TestLogStartupBanner_LogsNonSecretConfig(t *testing.T) {
 		if !strings.Contains(out, want) {
 			t.Fatalf("expected %q in startup banner %q", want, out)
 		}
+	}
+}
+
+func TestWatchShutdownSignal_DoesNotQuitWhenDoneClosedBeforeCancel(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	var quitCalls atomic.Int32
+
+	exited := make(chan struct{})
+	go func() {
+		defer close(exited)
+		watchShutdownSignal(ctx, done, slog.New(slog.NewTextHandler(io.Discard, nil)), func() {
+			quitCalls.Add(1)
+		})
+	}()
+
+	close(done)
+	cancel()
+	select {
+	case <-exited:
+	case <-time.After(time.Second):
+		t.Fatal("expected watchShutdownSignal to exit")
+	}
+	if got := quitCalls.Load(); got != 0 {
+		t.Fatalf("expected 0 re-entrant quit calls when done closes before cancel, got %d", got)
+	}
+}
+
+func TestWailsWindowDriver_HandleDetachedWindowClosing_OnlyFiresWhenTracked(t *testing.T) {
+	t.Parallel()
+
+	t.Run("user close invokes onDetachedClosed", func(t *testing.T) {
+		t.Parallel()
+		d := newWailsWindowDriver()
+		d.windows["undock-1"] = nil
+
+		closedCh := make(chan string, 1)
+		d.setDetachedClosedHandler(func(id string) {
+			closedCh <- id
+		})
+
+		d.handleDetachedWindowClosing("undock-1", nil)
+		select {
+		case got := <-closedCh:
+			if got != "undock-1" {
+				t.Fatalf("expected undock-1, got %q", got)
+			}
+		case <-time.After(time.Second):
+			t.Fatal("expected onDetachedClosed to be called")
+		}
+	})
+
+	t.Run("programmatic CloseWindow skips onDetachedClosed", func(t *testing.T) {
+		t.Parallel()
+		d := newWailsWindowDriver()
+		d.windows["undock-2"] = nil
+
+		var called atomic.Int32
+		d.setDetachedClosedHandler(func(string) {
+			called.Add(1)
+		})
+
+		if err := d.CloseWindow(context.Background(), "undock-2"); err != nil {
+			t.Fatalf("CloseWindow: %v", err)
+		}
+		d.handleDetachedWindowClosing("undock-2", nil)
+		time.Sleep(30 * time.Millisecond)
+		if got := called.Load(); got != 0 {
+			t.Fatalf("expected 0 onDetachedClosed calls after programmatic CloseWindow, got %d", got)
+		}
+	})
+}
+
+func TestNormalizeSnapshotSize_RejectsSubMinimumGTKSize(t *testing.T) {
+	t.Parallel()
+
+	// 1x1 unmapped GTK4 size with valid previous geometry preserves previous size.
+	w, h, ok := normalizeSnapshotSize(2036, 181, 1, 1, session.WindowGeometry{Width: 960, Height: 720})
+	if !ok || w != 960 || h != 720 {
+		t.Fatalf("expected 960x720 preserved, got %dx%d ok=%v", w, h, ok)
+	}
+
+	// 1x1 unmapped GTK4 size without valid previous geometry is rejected.
+	if _, _, ok := normalizeSnapshotSize(2036, 181, 1, 1, session.WindowGeometry{}); ok {
+		t.Fatal("expected 1x1 without valid prev to be rejected")
+	}
+
+	// Valid size passes through.
+	w, h, ok = normalizeSnapshotSize(100, 100, 800, 600, session.WindowGeometry{Width: 960, Height: 720})
+	if !ok || w != 800 || h != 600 {
+		t.Fatalf("expected 800x600, got %dx%d ok=%v", w, h, ok)
 	}
 }

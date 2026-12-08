@@ -26,6 +26,7 @@ const (
 	TopicRefactorMoved        = "refactor.moved"
 	TopicWindowUndocked       = "workspace.window.undocked"
 	TopicWindowRedocked       = "workspace.window.redocked"
+	TopicWindowsChanged       = "workspace.windows.changed"
 	TopicWorkspaceTabsUpdated = "workspace.tabs.updated"
 	TopicSessionRestored      = "workspace.session.restored"
 	TopicSessionError         = "session.error"

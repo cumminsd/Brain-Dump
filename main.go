@@ -15,6 +15,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -68,6 +69,8 @@ type wailsWindowDriver struct {
 	persistTimers    map[string]*time.Timer
 	onGeometryChange func(session.WindowGeometry)
 	onFilesDropped   func(windowID string, files []string, x, y int)
+	onDetachedClosed func(windowID string)
+	shuttingDown     atomic.Bool
 }
 
 func newWailsWindowDriver() *wailsWindowDriver {
@@ -97,6 +100,12 @@ func (d *wailsWindowDriver) setFilesDroppedHandler(fn func(windowID string, file
 	d.onFilesDropped = fn
 }
 
+func (d *wailsWindowDriver) setDetachedClosedHandler(fn func(windowID string)) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	d.onDetachedClosed = fn
+}
+
 func (d *wailsWindowDriver) snapshotWindow(id string, win *application.WebviewWindow, immediate bool) {
 	if win == nil {
 		return
@@ -112,19 +121,11 @@ func (d *wailsWindowDriver) snapshotWindow(id string, win *application.WebviewWi
 		d.mu.Unlock()
 		return
 	}
-	// On GTK4 WindowClosing/OnShutdown, Size() may already be 0,0 after unmap.
-	// Ignore completely destroyed (0,0,0,0) reads, and preserve last known W/H if only Position() is valid.
-	if x == 0 && y == 0 && w == 0 && h == 0 {
+	var ok bool
+	w, h, ok = normalizeSnapshotSize(x, y, w, h, prev)
+	if !ok {
 		d.mu.Unlock()
 		return
-	}
-	if w <= 0 || h <= 0 {
-		if prev.Width <= 0 || prev.Height <= 0 {
-			d.mu.Unlock()
-			return
-		}
-		w = prev.Width
-		h = prev.Height
 	}
 	geom := session.WindowGeometry{
 		WindowID:   id,
@@ -157,6 +158,21 @@ func (d *wailsWindowDriver) snapshotWindow(id string, win *application.WebviewWi
 	d.mu.Unlock()
 
 	fn(geom)
+}
+
+func normalizeSnapshotSize(x, y, w, h int, prev session.WindowGeometry) (int, int, bool) {
+	// On GTK4 WindowClosing/OnShutdown or before initial map, Size() may be (0,0) or (1,1).
+	// Ignore completely destroyed (0,0,0,0) reads, and preserve last known W/H if valid.
+	if x == 0 && y == 0 && w == 0 && h == 0 {
+		return 0, 0, false
+	}
+	if w < session.MinWindowWidth || h < session.MinWindowHeight {
+		if prev.Width >= session.MinWindowWidth && prev.Height >= session.MinWindowHeight {
+			return prev.Width, prev.Height, true
+		}
+		return 0, 0, false
+	}
+	return w, h, true
 }
 
 func (d *wailsWindowDriver) snapshotAll() {
@@ -195,7 +211,28 @@ func (d *wailsWindowDriver) registerWindow(id string, win *application.WebviewWi
 		})
 	}
 	win.OnWindowEvent(events.Common.WindowClosing, func(_ *application.WindowEvent) {
-		d.snapshotWindow(id, win, true)
+		if id == session.PrimaryWindowID {
+			d.shuttingDown.Store(true)
+			d.snapshotAll()
+			d.mu.Lock()
+			app := d.app
+			others := make([]*application.WebviewWindow, 0, len(d.windows))
+			for otherID, otherWin := range d.windows {
+				if otherID != id && otherWin != nil {
+					others = append(others, otherWin)
+				}
+				delete(d.windows, otherID)
+			}
+			d.mu.Unlock()
+			for _, otherWin := range others {
+				otherWin.Close()
+			}
+			if app != nil {
+				app.Quit()
+			}
+			return
+		}
+		d.handleDetachedWindowClosing(id, win)
 	})
 	win.OnWindowEvent(events.Common.WindowFilesDropped, func(ev *application.WindowEvent) {
 		if ev == nil || ev.Context() == nil {
@@ -217,6 +254,25 @@ func (d *wailsWindowDriver) registerWindow(id string, win *application.WebviewWi
 			go fn(id, files, x, y)
 		}
 	})
+}
+
+func (d *wailsWindowDriver) handleDetachedWindowClosing(id string, win *application.WebviewWindow) {
+	d.mu.Lock()
+	trackedWin, exists := d.windows[id]
+	wasTracked := exists && trackedWin == win
+	if wasTracked {
+		delete(d.windows, id)
+	}
+	shuttingDown := d.shuttingDown.Load()
+	onClosed := d.onDetachedClosed
+	d.mu.Unlock()
+	if !wasTracked {
+		return
+	}
+	d.snapshotWindow(id, win, true)
+	if !shuttingDown && onClosed != nil {
+		go onClosed(id)
+	}
 }
 
 func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWindowOptions) error {
@@ -248,45 +304,89 @@ func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWin
 		}
 		existing.Focus()
 
-		// Suppress initial Show() move/resize events briefly so the saved geometry isn't overwritten
-		// before the window manager finishes mapping the window, and compensate for any small
-		// X11 WM titlebar/border decoration offset (e.g. 31px) between SetPosition and Position.
-		winID := opts.Geometry.WindowID
-		isNormal := !opts.Geometry.Maximized && !opts.Geometry.FullScreen
-		time.AfterFunc(150*time.Millisecond, func() {
-			application.InvokeAsync(func() {
-				d.mu.Lock()
-				stillOpen := d.windows[winID] == existing
-				d.mu.Unlock()
-				if stillOpen && isNormal {
-					ax, ay := existing.Position()
-					dx := targetX - ax
-					dy := targetY - ay
-					if (dx != 0 || dy != 0) && dx >= -16 && dx <= 16 && dy >= -64 && dy <= 64 {
-						existing.SetPosition(targetX+dx, targetY+dy)
-					}
-				}
-				d.mu.Lock()
-				delete(d.suppressSnapshot, winID)
-				d.mu.Unlock()
-			})
-		})
+		d.schedulePostShowGeometryCleanup(opts.Geometry.WindowID, existing, opts.Geometry)
 		return nil
 	}
 
+	winID := opts.Geometry.WindowID
+	d.mu.Lock()
+	d.suppressSnapshot[winID] = true
+	d.lastGeom[winID] = opts.Geometry
+	d.mu.Unlock()
+
+	if d.shuttingDown.Load() {
+		d.mu.Lock()
+		delete(d.suppressSnapshot, winID)
+		d.mu.Unlock()
+		return nil
+	}
+	minW := opts.Geometry.Width
+	if minW < session.MinWindowWidth {
+		minW = session.MinWindowWidth
+	}
+	minH := opts.Geometry.Height
+	if minH < session.MinWindowHeight {
+		minH = session.MinWindowHeight
+	}
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
-		Name:             opts.Geometry.WindowID,
+		Name:             winID,
 		Title:            opts.Title,
 		X:                opts.Geometry.X,
 		Y:                opts.Geometry.Y,
 		Width:            opts.Geometry.Width,
 		Height:           opts.Geometry.Height,
+		MinWidth:         minW,
+		MinHeight:        minH,
 		EnableFileDrop:   true,
 		BackgroundColour: application.NewRGB(24, 26, 31),
 		URL:              opts.URL,
 	})
-	d.registerWindow(opts.Geometry.WindowID, win)
+	d.registerWindow(winID, win)
+	win.SetPosition(opts.Geometry.X, opts.Geometry.Y)
+	if opts.Geometry.Maximized {
+		win.Maximise()
+	}
+	if opts.Geometry.FullScreen {
+		win.Fullscreen()
+	}
+	d.schedulePostShowGeometryCleanup(winID, win, opts.Geometry)
 	return nil
+}
+
+func (d *wailsWindowDriver) schedulePostShowGeometryCleanup(winID string, win *application.WebviewWindow, geom session.WindowGeometry) {
+	isNormal := !geom.Maximized && !geom.FullScreen
+	time.AfterFunc(150*time.Millisecond, func() {
+		d.mu.Lock()
+		stillOpen := d.windows[winID] == win
+		d.mu.Unlock()
+		if stillOpen && isNormal {
+			win.SetMinSize(session.MinWindowWidth, session.MinWindowHeight)
+			ax, ay := win.Position()
+			dx := geom.X - ax
+			dy := geom.Y - ay
+			if (dx != 0 || dy != 0) && dx >= -16 && dx <= 16 && dy >= -64 && dy <= 64 {
+				win.SetPosition(geom.X+dx, geom.Y+dy)
+			}
+		}
+		d.mu.Lock()
+		delete(d.suppressSnapshot, winID)
+		d.mu.Unlock()
+	})
+}
+
+func (d *wailsWindowDriver) closeAllWindows() {
+	d.mu.Lock()
+	wins := make([]*application.WebviewWindow, 0, len(d.windows))
+	for id, win := range d.windows {
+		if win != nil {
+			wins = append(wins, win)
+		}
+		delete(d.windows, id)
+	}
+	d.mu.Unlock()
+	for _, win := range wins {
+		win.Close()
+	}
 }
 
 func (d *wailsWindowDriver) CloseWindow(_ context.Context, windowID string) error {
@@ -431,6 +531,7 @@ func main() {
 
 	var updateWG sync.WaitGroup
 	runDone := make(chan struct{})
+	closeRunDone := sync.OnceFunc(func() { close(runDone) })
 
 	cfg, err := config.LoadDesktopConfig()
 	if err != nil {
@@ -542,6 +643,8 @@ func main() {
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
 		},
 		OnShutdown: func() {
+			winDriver.shuttingDown.Store(true)
+			closeRunDone()
 			stopSignals()
 			updateWG.Wait()
 			winDriver.snapshotAll()
@@ -550,6 +653,7 @@ func main() {
 			if err := container.Close(shutdownCtx); err != nil {
 				logger.Error("graceful shutdown error", "error", err)
 			}
+			winDriver.closeAllWindows()
 		},
 	})
 	go watchShutdownSignal(ctx, runDone, logger, app.Quit)
@@ -557,8 +661,17 @@ func main() {
 	winDriver.attach(app)
 	dialogDriver.attach(app)
 	winDriver.setGeometryHandler(func(geom session.WindowGeometry) {
-		if err := container.WindowCoordinator.UpdateWindowGeometry(ctx, geom); err != nil {
+		geomCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := container.WindowCoordinator.UpdateWindowGeometry(geomCtx, geom); err != nil {
 			logger.Warn("window geometry update failed", "windowId", geom.WindowID, "error", err)
+		}
+	})
+	winDriver.setDetachedClosedHandler(func(winID string) {
+		closeCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := container.WindowCoordinator.CloseDetachedWindow(closeCtx, winID); err != nil {
+			logger.Warn("close detached window persist failed", "windowId", winID, "error", err)
 		}
 	})
 	winDriver.setFilesDroppedHandler(func(winID string, files []string, x, y int) {
@@ -591,6 +704,8 @@ func main() {
 		Title:            "Brain Dump",
 		Width:            1280,
 		Height:           820,
+		MinWidth:         session.MinWindowWidth,
+		MinHeight:        session.MinWindowHeight,
 		Hidden:           true,
 		EnableFileDrop:   true,
 		BackgroundColour: application.NewRGB(24, 26, 31),
@@ -599,41 +714,49 @@ func main() {
 	winDriver.registerWindow("main", mainWin)
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
-		if _, err := container.WindowCoordinator.Bootstrap(ctx); err != nil {
-			logger.Error("window session bootstrap failed", "error", err)
-			mainWin.Show()
-			mainWin.Focus()
-		}
-		if container.UpdaterService != nil {
-			startTrackedUpdateCheck(ctx, &updateWG, logger, func(checkCtx context.Context) error {
-				_, err := container.UpdaterService.CheckAndStage(checkCtx)
-				return err
-			})
-		}
+		go func() {
+			if _, err := container.WindowCoordinator.Bootstrap(ctx); err != nil {
+				logger.Error("window session bootstrap failed", "error", err)
+				mainWin.Show()
+				mainWin.Focus()
+			}
+			if container.UpdaterService != nil {
+				startTrackedUpdateCheck(ctx, &updateWG, logger, func(checkCtx context.Context) error {
+					_, err := container.UpdaterService.CheckAndStage(checkCtx)
+					return err
+				})
+			}
+		}()
 	})
 
 	if err := app.Run(); err != nil {
-		close(runDone)
+		closeRunDone()
 		stopSignals()
 		updateWG.Wait()
 		logger.Error("application run failed", "error", err)
 		os.Exit(1)
 	}
-	close(runDone)
+	closeRunDone()
 	stopSignals()
 	updateWG.Wait()
 }
 
 func watchShutdownSignal(ctx context.Context, done <-chan struct{}, logger *slog.Logger, quit func()) {
 	select {
+	case <-done:
+		return
 	case <-ctx.Done():
+		select {
+		case <-done:
+			return
+		default:
+		}
 		if logger != nil {
 			logger.Info("received shutdown signal; quitting application")
 		}
 		if quit != nil {
 			quit()
 		}
-	case <-done:
 	}
 }
 

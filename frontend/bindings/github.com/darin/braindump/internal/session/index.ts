@@ -5,6 +5,7 @@ export type {
     CursorPosition,
     LeftToolPanelState,
     LineRange,
+    OpenWindowSummary,
     PaneState,
     TabState,
     TodoFilterState,

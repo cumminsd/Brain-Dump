@@ -103,6 +103,8 @@ export type TabModelAction =
     }
   | { type: "RESIZE_SPLIT"; splitId: string; ratio: number }
   | { type: "RESTORE_STATE"; state: WorkspaceTabModelState }
+  | { type: "UNDOCK_PANE"; paneId: string; tabIds?: string[] }
+  | { type: "MERGE_REDOCKED_LAYOUT"; panes: PaneTabState[] }
   | { type: "SET_ACTIVE_PANE"; paneId: string };
 
 const DEFAULT_PANE_ID = "pane-main";
@@ -909,12 +911,27 @@ export function resizeSplit(
 export function extractPaneForUndock(
   state: WorkspaceTabModelState,
   paneId: string,
+  tabIds?: string[],
 ): { nextState: WorkspaceTabModelState; extractedTabs: WorkspaceTab[] } {
   const pane = state.panes[paneId];
   if (!pane || pane.tabs.length === 0) {
     return { nextState: state, extractedTabs: [] };
   }
-  const extractedTabs = pane.tabs.map((t) => ({ ...t }));
+  const hasSubset = Boolean(tabIds && tabIds.length > 0);
+  const targetSet = hasSubset ? new Set(tabIds) : null;
+  const extractedTabs = (targetSet
+    ? pane.tabs.filter((t) => targetSet.has(t.tabId))
+    : pane.tabs
+  ).map((t) => ({ ...t }));
+  if (extractedTabs.length === 0) {
+    return { nextState: state, extractedTabs: [] };
+  }
+  const remainingRaw = targetSet ? pane.tabs.filter((t) => !targetSet.has(t.tabId)) : [];
+  const remainingTabs =
+    remainingRaw.length > 0
+      ? ensureSingleActiveTab(orderTabsPinnedFirst(remainingRaw.map((t) => ({ ...t }))))
+      : [];
+
   if (state.paneOrder.length <= 1) {
     return {
       extractedTabs,
@@ -922,7 +939,7 @@ export function extractPaneForUndock(
         ...state,
         panes: {
           ...state.panes,
-          [paneId]: { ...pane, tabs: [] },
+          [paneId]: { ...pane, tabs: remainingTabs },
         },
       },
     };
@@ -933,7 +950,7 @@ export function extractPaneForUndock(
       ...state,
       panes: {
         ...state.panes,
-        [paneId]: { ...pane, tabs: [] },
+        [paneId]: { ...pane, tabs: remainingTabs },
       },
     },
     paneId,
@@ -1049,6 +1066,35 @@ export function tabReducer(
       return resizeSplit(state, action.splitId, action.ratio);
     case "RESTORE_STATE":
       return isValidWorkspaceTabModelState(action.state) ? action.state : state;
+    case "UNDOCK_PANE":
+      return extractPaneForUndock(state, action.paneId, action.tabIds).nextState;
+    case "MERGE_REDOCKED_LAYOUT": {
+      if (!action.panes || action.panes.length === 0) {
+        return state;
+      }
+      const nextPanes: Record<string, PaneTabState> = { ...state.panes };
+      let changed = false;
+      for (const incoming of action.panes) {
+        const targetId = nextPanes[incoming.paneId] ? incoming.paneId : state.activePaneId;
+        const existing = nextPanes[targetId];
+        if (!existing) continue;
+        const merged =
+          targetId === incoming.paneId
+            ? incoming.tabs.map((t) => ({ ...t }))
+            : [
+                ...existing.tabs.map((t) => ({ ...t })),
+                ...incoming.tabs
+                  .filter((t) => !existing.tabs.some((et) => et.uri === t.uri))
+                  .map((t) => ({ ...t })),
+              ];
+        nextPanes[targetId] = {
+          paneId: targetId,
+          tabs: ensureSingleActiveTab(orderTabsPinnedFirst(merged)),
+        };
+        changed = true;
+      }
+      return changed ? { ...state, panes: nextPanes } : state;
+    }
     case "SET_ACTIVE_PANE":
       return state.panes[action.paneId] ? { ...state, activePaneId: action.paneId } : state;
   }
