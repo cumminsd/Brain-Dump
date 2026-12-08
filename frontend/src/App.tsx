@@ -373,6 +373,10 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
 
   const [health, setHealth] = useState<HealthReport | null>(null);
   const [signedUpdateReady, setSignedUpdateReady] = useState<{ version: string; verified: boolean } | null>(null);
+  const [signedUpdateProgress, setSignedUpdateProgress] = useState<{
+    state: "downloading" | "reloading";
+    version: string;
+  } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(!workspaceGateway);
@@ -872,13 +876,21 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     let active = true;
     const applyStatus = (status: UpdateStatusEvent | null | undefined) => {
       if (!active || !status) return;
-      if (status.state === "ready_to_apply" && status.latestVersion) {
+      const normalizedVersion = (status.latestVersion ?? "").replace(/^v/, "");
+      if (status.state === "downloading") {
+        setSignedUpdateReady(null);
+        setSignedUpdateProgress({ state: "downloading", version: normalizedVersion });
+      } else if (status.state === "ready_to_apply" && status.latestVersion) {
+        setSignedUpdateProgress((prev) => (prev?.state === "reloading" ? prev : null));
         setSignedUpdateReady({
-          version: status.latestVersion.replace(/^v/, ""),
+          version: normalizedVersion,
           verified: true,
         });
       } else if (status.state === "up_to_date") {
         setSignedUpdateReady(null);
+        setSignedUpdateProgress((prev) => (prev?.state === "downloading" ? null : prev));
+      } else if (status.state === "error") {
+        setSignedUpdateProgress((prev) => (prev?.state === "downloading" ? null : prev));
       }
     };
     if (gateway.getUpdateStatus) {
@@ -2377,16 +2389,17 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           walActive: true,
           appVersion: health?.version,
           signedUpdateReady,
+          signedUpdateStatus: signedUpdateProgress,
           semanticIndexState,
           semanticIndexProgress,
           onApplySignedUpdate: gateway.applySignedUpdate
-            ? () => {
+            ? (version: string) => {
+                setSignedUpdateReady(null);
+                setSignedUpdateProgress({ state: "reloading", version });
                 void gateway
                   .applySignedUpdate!()
-                  .then(() => {
-                    setSignedUpdateReady(null);
-                  })
                   .catch((err: unknown) => {
+                    setSignedUpdateProgress(null);
                     setError(err instanceof Error ? err.message : "Failed to apply update");
                   });
               }
@@ -2653,6 +2666,47 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           }}
         />
       ) : null}
+      {signedUpdateProgress?.state === "reloading" && (
+        <div
+          data-testid="update-reloading-overlay"
+          role="dialog"
+          aria-modal="true"
+          aria-label="Updating Brain Dump"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 1300,
+            background: "rgba(0, 0, 0, 0.72)",
+            display: "flex",
+            alignItems: "center",
+            justifyContent: "center",
+            padding: "20px",
+          }}
+        >
+          <div
+            style={{
+              width: "min(420px, 92vw)",
+              background: "var(--bd-bg-elevated, #21252b)",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
+              borderRadius: "8px",
+              padding: "20px",
+              display: "flex",
+              flexDirection: "column",
+              gap: "10px",
+              fontSize: "var(--bd-font-size-system, 13px)",
+            }}
+          >
+            <h3 style={{ margin: 0, fontSize: "1.1em", color: "var(--bd-text-strong, #ffffff)" }}>
+              Reloading Brain Dump{signedUpdateProgress.version ? ` (v${signedUpdateProgress.version})` : ""}…
+            </h3>
+            <p style={{ margin: 0, lineHeight: 1.5, color: "var(--bd-text-muted, #9da5b4)" }}>
+              The update has been downloaded and verified. Restarting now — first startup of a new
+              release may take a moment while your system verifies the application.
+            </p>
+          </div>
+        </div>
+      )}
     </>
   );
 }

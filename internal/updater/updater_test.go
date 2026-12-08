@@ -205,6 +205,7 @@ func TestUpdater_HappyPath_CheckStageApplyAndEvents(t *testing.T) {
 	wantStates := []updater.State{
 		updater.StateChecking,
 		updater.StateUpdateAvailable,
+		updater.StateDownloading,
 		updater.StateReadyToApply,
 		updater.StateUpToDate,
 	}

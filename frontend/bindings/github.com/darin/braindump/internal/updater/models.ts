@@ -13,6 +13,7 @@ export enum State {
     StateUpToDate = "up_to_date",
     StateChecking = "checking",
     StateUpdateAvailable = "update_available",
+    StateDownloading = "downloading",
     StateReadyToApply = "ready_to_apply",
     StateError = "error",
 };

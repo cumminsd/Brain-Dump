@@ -1426,6 +1426,62 @@ describe("Brain Dump Workspace Shell", () => {
     await waitFor(() => {
       expect(applySignedUpdate).toHaveBeenCalledTimes(1);
     });
+    expect(await screen.findByTestId("status-update-progress")).toHaveTextContent(
+      /Reloading v0\.2\.0/i,
+    );
+    expect(screen.getByTestId("update-reloading-overlay")).toHaveTextContent(
+      /Reloading Brain Dump/i,
+    );
+  });
+
+  it("shows downloading indicator in status bar while signed update is downloading", async () => {
+    let emitStatus: ((status: { state: string; currentVersion: string; latestVersion?: string }) => void) | null = null;
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-03T08:00:00Z",
+          }),
+          getUpdateStatus: vi.fn().mockResolvedValue({
+            state: "up_to_date",
+            currentVersion: "v0.1.0",
+          }),
+          subscribeUpdateStatus: (handler) => {
+            emitStatus = handler;
+            return () => undefined;
+          },
+        }}
+      />,
+    );
+
+    await waitFor(() => {
+      expect(emitStatus).not.toBeNull();
+    });
+
+    act(() => {
+      emitStatus?.({
+        state: "downloading",
+        currentVersion: "v0.1.0",
+        latestVersion: "v0.2.0",
+      });
+    });
+
+    expect(await screen.findByTestId("status-update-progress")).toHaveTextContent(
+      /Downloading v0\.2\.0/i,
+    );
+
+    act(() => {
+      emitStatus?.({
+        state: "ready_to_apply",
+        currentVersion: "v0.1.0",
+        latestVersion: "v0.2.0",
+      });
+    });
+
+    expect(await screen.findByRole("button", { name: /Update v0\.2\.0 Ready/i })).toBeInTheDocument();
   });
 
   it("live-updates Note Events footer cards when an open Event tab is edited", async () => {

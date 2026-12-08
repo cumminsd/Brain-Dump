@@ -213,4 +213,38 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     expect(screen.queryByText(/Format OK/i)).not.toBeInTheDocument();
     expect(screen.getByTestId("status-app-version")).toHaveTextContent("v0.2.2");
   });
+
+  it("renders downloading and reloading indicators for signed updates", () => {
+    const { rerender } = render(
+      <RichStatusBar
+        mindName="Work Mind"
+        saveState="saved"
+        syncStatus={{ state: "synced", label: "Synced" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets: Clean"
+        formatStatus={{ ok: true, message: "Format OK" }}
+        signedUpdateStatus={{ state: "downloading", version: "0.2.0" }}
+      />,
+    );
+
+    expect(screen.getByTestId("status-update-progress")).toHaveTextContent(
+      /Downloading v0\.2\.0/i,
+    );
+
+    rerender(
+      <RichStatusBar
+        mindName="Work Mind"
+        saveState="saved"
+        syncStatus={{ state: "synced", label: "Synced" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets: Clean"
+        formatStatus={{ ok: true, message: "Format OK" }}
+        signedUpdateStatus={{ state: "reloading", version: "0.2.0" }}
+      />,
+    );
+
+    expect(screen.getByTestId("status-update-progress")).toHaveTextContent(
+      /Reloading v0\.2\.0/i,
+    );
+  });
 });

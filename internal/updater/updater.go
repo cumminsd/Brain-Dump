@@ -26,6 +26,7 @@ const (
 	StateUpToDate        State = "up_to_date"
 	StateChecking        State = "checking"
 	StateUpdateAvailable State = "update_available"
+	StateDownloading     State = "downloading"
 	StateReadyToApply    State = "ready_to_apply"
 	StateError           State = "error"
 )
@@ -350,6 +351,14 @@ func (s *Service) stageAvailableLocked(ctx context.Context) (string, error) {
 		return "", s.failLocked("", ErrVersionDowngrade)
 	}
 
+	canonicalVer := rel.semVer.String()
+	s.setStatusLocked(StatusEvent{
+		State:          StateDownloading,
+		CurrentVersion: s.currentSemVer.String(),
+		LatestVersion:  canonicalVer,
+		BadgeText:      fmt.Sprintf("⬇ Downloading Update %s...", canonicalVer),
+	})
+
 	binaryBytes, err := s.downloader.DownloadArtifact(ctx, rel.update.Artifact.URL)
 	if err != nil {
 		return "", s.failLocked("Could not download the update", fmt.Errorf("download release artifact: %w", err))
@@ -368,7 +377,6 @@ func (s *Service) stageAvailableLocked(ctx context.Context) (string, error) {
 	stagedRel.stagedPath = stagedPath
 	s.staged = &stagedRel
 
-	canonicalVer := rel.semVer.String()
 	s.setStatusLocked(StatusEvent{
 		State:          StateReadyToApply,
 		CurrentVersion: s.currentSemVer.String(),

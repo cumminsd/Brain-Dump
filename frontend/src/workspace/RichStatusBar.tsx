@@ -27,6 +27,7 @@ export interface RichStatusBarProps {
   undockedWindowCount?: number;
   appVersion?: string;
   signedUpdateReady?: SignedUpdateBadge | null;
+  signedUpdateStatus?: { state: "downloading" | "reloading"; version: string } | null;
   onOpenConflictModal?: () => void;
   onTriggerSync?: () => void;
   onApplySignedUpdate?: (version: string) => void;
@@ -50,6 +51,7 @@ export function RichStatusBar({
   undockedWindowCount = 0,
   appVersion,
   signedUpdateReady,
+  signedUpdateStatus,
   onOpenConflictModal,
   onTriggerSync,
   onApplySignedUpdate,
@@ -323,7 +325,25 @@ export function RichStatusBar({
           </span>
         )}
 
-        {signedUpdateReady && signedUpdateReady.verified && (
+        {signedUpdateStatus && (
+          <span
+            data-testid="status-update-progress"
+            style={{
+              background: "var(--bd-bg-control, #2c313c)",
+              color: "var(--bd-link-color, #61afef)",
+              border: "1px solid var(--bd-border-strong, #3e4451)",
+              borderRadius: "3px",
+              padding: "1px 8px",
+              fontSize: "inherit",
+            }}
+          >
+            {signedUpdateStatus.state === "downloading"
+              ? `⬇ Downloading${signedUpdateStatus.version ? ` v${signedUpdateStatus.version}` : ""}…`
+              : `↻ Reloading${signedUpdateStatus.version ? ` v${signedUpdateStatus.version}` : ""}…`}
+          </span>
+        )}
+
+        {!signedUpdateStatus && signedUpdateReady && signedUpdateReady.verified && (
           <button
             type="button"
             onClick={() => onApplySignedUpdate?.(signedUpdateReady.version)}
