@@ -293,7 +293,7 @@ func TestService_SymlinkSkip_BraindumpBlock_ShortestPath_PreHeading_And_KeepScra
 	}
 	// Daily note with:
 	// - pre-heading todo (must not be dropped)
-	// - two meetings at 09:00 on same date (tests collision suffix -2.md)
+	// - two meetings at 09:00 on same date (advances to 09:01)
 	// - shortest-path [[Alice]] link (must resolve to People/Alice.md, not create root Alice.md)
 	if err := os.WriteFile(filepath.Join(vault, "2026-11-15.md"), []byte(`# 2026-11-15
 - [ ] Pre-heading todo
@@ -333,8 +333,8 @@ Great chat.
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(aliceRaw), "events/2026-11-15T09-00-2") {
-		t.Fatalf("expected collision-suffixed event in People/Alice.md footer:\n%s", string(aliceRaw))
+	if !strings.Contains(string(aliceRaw), "events/2026-11-15T09-01") {
+		t.Fatalf("expected minute-incremented event in People/Alice.md footer:\n%s", string(aliceRaw))
 	}
 	importedDaily, err := dstFS.ReadFile(ctx, "Imported/Daily/2026-11-15.md")
 	if err != nil {
@@ -1102,5 +1102,162 @@ func TestService_IgnoresDuplicateEmbedOfSameHeadingWithoutWarning(t *testing.T) 
 	}
 	if len(report.PlannedNotes) != 1 || report.PlannedNotes[0].TargetPath != "Titan Timber Structures.md" {
 		t.Fatalf("expected no look at/ file for duplicate embed, got %+v", report.PlannedNotes)
+	}
+}
+
+func TestMigrate_AllocatesSequentialMinutesOnSameMinuteCollisions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(vault, "Daily Notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vault, "Project.md"), []byte(`# Project
+
+### [[2026-11-12]] - First Undated
+First notes.
+
+### [[2026-11-12]] - Second Undated
+Second notes.
+
+### [[2026-11-12]] - Third Undated
+Third notes.
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 11, 30, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Scan(ctx, vault, "MinuteMind")
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+	if len(report.PlannedEvents) != 3 {
+		t.Fatalf("expected 3 events, got %+v", report.PlannedEvents)
+	}
+	wantPaths := []string{
+		"events/2026-11-12T00-00.md",
+		"events/2026-11-12T00-01.md",
+		"events/2026-11-12T00-02.md",
+	}
+	for i, want := range wantPaths {
+		if report.PlannedEvents[i].EventPath != want {
+			t.Errorf("event[%d] EventPath = %q, want %q", i, report.PlannedEvents[i].EventPath, want)
+		}
+		if report.PlannedEvents[i].OccurredAt.Minute() != i {
+			t.Errorf("event[%d] OccurredAt minute = %d, want %d", i, report.PlannedEvents[i].OccurredAt.Minute(), i)
+		}
+	}
+}
+
+func TestMigrate_ConvertsObsidianTodoProperties(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+	if err := os.WriteFile(filepath.Join(vault, "Tasks.md"), []byte(`# Tasks
+
+- [ ] Ship v1 ⏫ 📅 2026-12-10 ⏳ 2026-12-08 🛫 2026-12-05 ➕ 2026-12-01 🔁 every week #Work
+- [x] File taxes 🔽 ✅ 2026-12-07 (owner:: Darin) [category:: Finance]
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 11, 30, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dstFS := testkit.NewInMemoryMindFS()
+	res, err := svc.Execute(ctx, vault, dstFS, "TasksMind", migrate.ExecuteOptions{Location: loc})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if !res.Verification.Passed || res.Verification.PreservedTodos != 2 {
+		t.Fatalf("expected verification pass with 2 todos, got %+v", res.Verification)
+	}
+
+	raw, err := dstFS.ReadFile(ctx, "Tasks.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	parsed, err := index.ParseMarkdown("Tasks.md", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(parsed.Todos) != 2 {
+		t.Fatalf("expected 2 parsed todos, got %+v\nraw:\n%s", parsed.Todos, string(raw))
+	}
+
+	t0 := parsed.Todos[0]
+	if t0.DueDate != "2026-12-10" || t0.Category != "Work" ||
+		t0.Properties["priority"] != "High" ||
+		t0.Properties["scheduled"] != "2026-12-08" ||
+		t0.Properties["start"] != "2026-12-05" ||
+		t0.Properties["created"] != "2026-12-01" ||
+		t0.Properties["recurrence"] != "every week" {
+		t.Fatalf("unexpected converted properties for todo 0: %+v\nraw:\n%s", t0, string(raw))
+	}
+
+	t1 := parsed.Todos[1]
+	if !t1.Completed || t1.Category != "Finance" ||
+		t1.Properties["priority"] != "Low" ||
+		t1.Properties["completed"] != "2026-12-07" ||
+		t1.Properties["owner"] != "Darin" {
+		t.Fatalf("unexpected converted properties for todo 1: %+v\nraw:\n%s", t1, string(raw))
+	}
+}
+
+func TestMigrate_ScratchConvertToEventStartsAtMidnight(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	vault := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(vault, "Daily Notes"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(vault, "Daily Notes/2026-11-18.md"), []byte(`## Scratch
+Random untimed note from today.
+`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 4, 11, 30, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dstFS := testkit.NewInMemoryMindFS()
+	res, err := svc.Execute(ctx, vault, dstFS, "ScratchMidnightMind", migrate.ExecuteOptions{
+		Location:             loc,
+		DefaultScratchAction: migrate.ScratchConvertToEvent,
+	})
+	if err != nil {
+		t.Fatalf("Execute failed: %v", err)
+	}
+	if !res.Verification.Passed || res.EventsWritten != 1 {
+		t.Fatalf("expected 1 verified event written, got %+v", res)
+	}
+	if _, err := dstFS.ReadFile(ctx, "events/2026-11-18T00-00.md"); err != nil {
+		t.Fatalf("expected scratch event at 00:00 (events/2026-11-18T00-00.md): %v", err)
 	}
 }

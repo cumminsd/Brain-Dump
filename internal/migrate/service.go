@@ -8,6 +8,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -136,7 +137,6 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 		usedEventPaths = make(map[string]bool)
 	}
 	scratchNotesByDate := make(map[string][]ScratchItem)
-	scratchMinuteOffsets := make(map[string]int)
 
 	for _, item := range report.ScratchItems {
 		action := item.DefaultAction
@@ -147,11 +147,9 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 			action = chosen
 		}
 		if action == ScratchConvertToEvent {
-			offset := scratchMinuteOffsets[item.Date]
-			scratchMinuteOffsets[item.Date] = offset + 1
 			occurredAt, _, _ := parseDateAndOptionalTime(item.Date, "", loc, s.clock.Now())
-			occurredAt = time.Date(occurredAt.Year(), occurredAt.Month(), occurredAt.Day(), 17, 30, 0, 0, loc).Add(time.Duration(offset) * time.Minute)
-			evPath := allocateEventPath(occurredAt, usedEventPaths)
+			occurredAt = time.Date(occurredAt.Year(), occurredAt.Month(), occurredAt.Day(), 0, 0, 0, 0, loc)
+			evPath, resolvedTime := allocateEventPath(occurredAt, usedEventPaths)
 			title := item.Heading
 			if title == "" {
 				title = "Daily Scratch " + item.Date
@@ -159,7 +157,7 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 			eventsToWrite = append(eventsToWrite, PlannedEvent{
 				EventPath:  evPath,
 				Title:      title,
-				OccurredAt: occurredAt,
+				OccurredAt: resolvedTime,
 				SourcePath: item.SourcePath,
 				Body:       item.Body,
 			})
@@ -182,6 +180,7 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 		}
 		rewrittenBody := rewriteAssetLinks(ev.SourcePath, ev.Body, scanned.assetMetaByRel, scanned.assetsByBase, assetTargetBySource)
 		rewrittenBody = stripAttendeeWikiLinks(rewrittenBody)
+		rewrittenBody = convertObsidianTodoProperties(rewrittenBody)
 		resolvedLinks := make([]string, 0, len(ev.LinkedNotes))
 		seenResolved := make(map[string]struct{}, len(ev.LinkedNotes))
 		for _, target := range ev.LinkedNotes {
@@ -219,6 +218,7 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 			return ExecuteResult{}, ctx.Err()
 		}
 		rewritten := rewriteAssetLinks(note.SourcePath, note.CleanedBody, scanned.assetMetaByRel, scanned.assetsByBase, assetTargetBySource)
+		rewritten = convertObsidianTodoProperties(rewritten)
 		if refs := noteLinksMap[note.TargetPath]; len(refs) > 0 {
 			rewritten = s.eventSvc.ReconcileNoteFooter(rewritten, refs)
 		}
@@ -268,6 +268,7 @@ func (s *Service) Execute(ctx context.Context, sourceDir string, dstFS ports.Min
 		for _, item := range items {
 			sb.WriteString("\n## " + item.Heading + "\n\n")
 			rewritten := rewriteAssetLinks(item.SourcePath, item.Body, scanned.assetMetaByRel, scanned.assetsByBase, assetTargetBySource)
+			rewritten = convertObsidianTodoProperties(rewritten)
 			sb.WriteString(strings.TrimSpace(rewritten) + "\n")
 		}
 		noteRel := allocateUniqueNotePath(fmt.Sprintf("Imported/Daily/%s.md", d), writtenNotesMap)
@@ -357,6 +358,110 @@ func renderMigratedEvent(title string, linkedNotes []string, body string) string
 		sb.WriteString("\n" + trimmedBody + "\n")
 	}
 	return sb.String()
+}
+
+var (
+	todoLinePrefixRe     = regexp.MustCompile(`^(\s*(?:>\s*)*[-*]\s+\[[ xX]\]\s+)(.*)$`)
+	obsidianDateEmojiRe  = regexp.MustCompile(`(📅|⏳|🛫|➕|✅|❌)\s*(\d{4}-\d{2}-\d{2})`)
+	obsidianRecurrenceRe = regexp.MustCompile(`🔁\s*([^\[\]#📅⏳🛫➕✅❌🔺⏫🔼🔽⏬🔁]+)`)
+	obsidianPriorityPats = []struct {
+		marker string
+		label  string
+	}{
+		{"⏫⏫", "Highest"},
+		{"🔺", "Highest"},
+		{"⏫", "High"},
+		{"🔼", "Medium"},
+		{"🔽", "Low"},
+		{"⏬", "Lowest"},
+	}
+	obsidianParenPropRe = regexp.MustCompile(`\(([a-zA-Z][a-zA-Z0-9_-]*)::\s*([^)]+)\)`)
+	obsidianTodoTagRe   = regexp.MustCompile(`(?:^|\s)#([a-zA-Z][a-zA-Z0-9_/-]*)`)
+	multiSpaceRe        = regexp.MustCompile(`  +`)
+)
+
+func convertObsidianTodoProperties(markdown string) string {
+	lines := strings.Split(markdown, "\n")
+	var fence fenceState
+	for i, line := range lines {
+		if fence.step(line) {
+			continue
+		}
+		m := todoLinePrefixRe.FindStringSubmatch(line)
+		if m == nil {
+			continue
+		}
+		lines[i] = m[1] + convertTodoLineRemainder(m[2])
+	}
+	return strings.Join(lines, "\n")
+}
+
+func convertTodoLineRemainder(rest string) string {
+	var added []string
+
+	rest = obsidianParenPropRe.ReplaceAllStringFunc(rest, func(full string) string {
+		sub := obsidianParenPropRe.FindStringSubmatch(full)
+		if len(sub) != 3 {
+			return full
+		}
+		return fmt.Sprintf("[%s:: %s]", strings.TrimSpace(sub[1]), strings.TrimSpace(sub[2]))
+	})
+
+	dateKeyByEmoji := map[string]string{
+		"📅": "due",
+		"⏳": "scheduled",
+		"🛫": "start",
+		"➕": "created",
+		"✅": "completed",
+		"❌": "cancelled",
+	}
+	rest = obsidianDateEmojiRe.ReplaceAllStringFunc(rest, func(full string) string {
+		sub := obsidianDateEmojiRe.FindStringSubmatch(full)
+		if len(sub) != 3 {
+			return full
+		}
+		if key, ok := dateKeyByEmoji[sub[1]]; ok {
+			added = append(added, fmt.Sprintf("[%s:: %s]", key, sub[2]))
+		}
+		return ""
+	})
+
+	rest = obsidianRecurrenceRe.ReplaceAllStringFunc(rest, func(full string) string {
+		sub := obsidianRecurrenceRe.FindStringSubmatch(full)
+		if len(sub) != 2 {
+			return full
+		}
+		rule := strings.TrimSpace(sub[1])
+		if rule != "" {
+			added = append(added, fmt.Sprintf("[recurrence:: %s]", rule))
+		}
+		return ""
+	})
+
+	for _, p := range obsidianPriorityPats {
+		if strings.Contains(rest, p.marker) {
+			rest = strings.ReplaceAll(rest, p.marker, "")
+			added = append(added, fmt.Sprintf("[priority:: %s]", p.label))
+			break
+		}
+	}
+
+	if !strings.Contains(strings.ToLower(rest), "[category::") {
+		if tagMatch := obsidianTodoTagRe.FindStringSubmatchIndex(rest); tagMatch != nil {
+			tag := rest[tagMatch[2]:tagMatch[3]]
+			added = append(added, fmt.Sprintf("[category:: %s]", tag))
+			rest = rest[:tagMatch[0]] + rest[tagMatch[1]:]
+		}
+	}
+
+	rest = strings.TrimSpace(multiSpaceRe.ReplaceAllString(rest, " "))
+	if len(added) > 0 {
+		if rest == "" {
+			return strings.Join(added, " ")
+		}
+		return rest + " " + strings.Join(added, " ")
+	}
+	return rest
 }
 
 func stripAttendeeWikiLinks(body string) string {

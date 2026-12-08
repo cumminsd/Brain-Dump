@@ -642,10 +642,11 @@ func parseDailyNote(
 		}
 		occurredAt = time.Date(occurredAt.Year(), occurredAt.Month(), occurredAt.Day(), 0, nextSeqMinute, 0, 0, loc)
 		nextSeqMinute++
+		eventPath, resolvedTime := allocateEventPath(occurredAt, usedEventPaths)
 		eventsOut = append(eventsOut, PlannedEvent{
-			EventPath:  allocateEventPath(occurredAt, usedEventPaths),
+			EventPath:  eventPath,
 			Title:      "Journal",
-			OccurredAt: occurredAt,
+			OccurredAt: resolvedTime,
 			SourcePath: relPath,
 			Body:       body,
 			Historical: false,
@@ -693,11 +694,11 @@ func parseDailyNote(
 							}
 						}
 						title := formatEventTitle(extractMeetingTitle(targetHeading), linkedNotes)
-						eventPath := allocateEventPath(occurredAt, usedEventPaths)
+						eventPath, resolvedTime := allocateEventPath(occurredAt, usedEventPaths)
 						eventsOut = append(eventsOut, PlannedEvent{
 							EventPath:   eventPath,
 							Title:       title,
-							OccurredAt:  occurredAt,
+							OccurredAt:  resolvedTime,
 							SourcePath:  relPath,
 							LinkedNotes: linkedNotes,
 							Body:        extractedBody,
@@ -782,11 +783,11 @@ func parseDailyNote(
 					title = baseTitle
 				}
 			}
-			eventPath := allocateEventPath(occurredAt, usedEventPaths)
+			eventPath, resolvedTime := allocateEventPath(occurredAt, usedEventPaths)
 			eventsOut = append(eventsOut, PlannedEvent{
 				EventPath:   eventPath,
 				Title:       title,
-				OccurredAt:  occurredAt,
+				OccurredAt:  resolvedTime,
 				SourcePath:  relPath,
 				LinkedNotes: linked,
 				Body:        remBody,
@@ -885,11 +886,11 @@ func extractHistoricalMeetings(relPath, content string, loc *time.Location, fall
 					j++
 				}
 
-				eventPath := allocateEventPath(occurredAt, usedEventPaths)
+				eventPath, resolvedTime := allocateEventPath(occurredAt, usedEventPaths)
 				extracted = append(extracted, PlannedEvent{
 					EventPath:   eventPath,
 					Title:       title,
-					OccurredAt:  occurredAt,
+					OccurredAt:  resolvedTime,
 					SourcePath:  relPath,
 					LinkedNotes: []string{noteTarget},
 					Body:        strings.TrimSpace(strings.Join(bodyLines, "\n")),
@@ -911,18 +912,22 @@ func extractHistoricalMeetings(relPath, content string, loc *time.Location, fall
 	return cleaned, extracted, warnings
 }
 
-func allocateEventPath(occurredAt time.Time, used map[string]bool) string {
-	base := fmt.Sprintf("events/%s", occurredAt.Format("2006-01-02T15-04"))
-	candidate := base + ".md"
-	if !used[candidate] {
-		used[candidate] = true
-		return candidate
-	}
-	for n := 2; ; n++ {
-		candidate = fmt.Sprintf("%s-%d.md", base, n)
+func allocateEventPath(occurredAt time.Time, used map[string]bool) (string, time.Time) {
+	baseTime := occurredAt.Truncate(time.Minute)
+	for offset := 0; offset < 24*60; offset++ {
+		candidateTime := baseTime.Add(time.Duration(offset) * time.Minute)
+		candidate := fmt.Sprintf("events/%s.md", candidateTime.Format("2006-01-02T15-04"))
 		if !used[candidate] {
 			used[candidate] = true
-			return candidate
+			return candidate, candidateTime
+		}
+	}
+	base := fmt.Sprintf("events/%s", occurredAt.Format("2006-01-02T15-04"))
+	for n := 2; ; n++ {
+		candidate := fmt.Sprintf("%s-%d.md", base, n)
+		if !used[candidate] {
+			used[candidate] = true
+			return candidate, occurredAt
 		}
 	}
 }
