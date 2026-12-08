@@ -145,4 +145,34 @@ describe("DailyNoteView", () => {
 
     expect(screen.getByText(/No events recorded for 2026-11-20/i)).toBeInTheDocument();
   });
+
+  it("supports Ctrl+F Find across daily events, highlights active match, and closes on Escape", async () => {
+    const { container } = render(
+      <DailyNoteView
+        date="2026-11-28"
+        events={UNSORTED_EVENTS}
+        onNavigateDate={vi.fn()}
+        onOpenEvent={vi.fn()}
+        onToggleTodo={vi.fn()}
+      />,
+    );
+
+    const panel = screen.getByRole("region", { name: "Daily Note 2026-11-28" });
+    fireEvent.keyDown(panel, { key: "f", ctrlKey: true });
+
+    const findInput = await screen.findByLabelText("Find in document");
+    expect(screen.getByTestId("daily-find-sticky")).toHaveStyle({ position: "sticky", top: "0px" });
+    fireEvent.change(findInput, { target: { value: "sync" } });
+
+    // Matches "Synced on Sprint 4 priorities." (body, evt-1) and "Q4 Architecture Sync" (title, evt-2)
+    expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 2");
+    expect(container.querySelectorAll(".bd-search-match-active")).toHaveLength(1);
+
+    fireEvent.click(screen.getByRole("button", { name: /Next match/i }));
+    expect(screen.getByTestId("doc-find-count")).toHaveTextContent("2 / 2");
+
+    fireEvent.keyDown(findInput, { key: "Escape" });
+    expect(screen.queryByLabelText("Find in document")).not.toBeInTheDocument();
+    expect(container.querySelectorAll(".bd-search-match")).toHaveLength(0);
+  });
 });

@@ -76,7 +76,7 @@ export function useDocumentSearch({
             : findProtectedEventsFooterSpan(doc)
           : null;
       const rawText = footerSpan ? doc.sliceString(0, footerSpan.from) : doc.toString();
-      const bodyStart = !isSourceMode && !isEvent ? getFrontmatterBodyStart(rawText) : 0;
+      const bodyStart = !isSourceMode ? getFrontmatterBodyStart(rawText) : 0;
       nMatches = findMatchOffsets(rawText.slice(bodyStart), findQuery, caseSensitive).map((m) => ({
         from: m.from + bodyStart,
         to: m.to + bodyStart,

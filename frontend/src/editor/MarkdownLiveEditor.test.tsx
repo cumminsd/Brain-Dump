@@ -917,4 +917,25 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
 
     expect(onCursorChange).toHaveBeenCalledWith({ line: 3, column: 3 });
   });
+
+  it("ignores hidden YAML frontmatter during Ctrl+F Find in individual events and opens on braindump:open-find", async () => {
+    const eventDoc = "---\ntype: event\ntitle: Sync\n---\n\nDiscussed roadmap and Sync items.";
+    const { container } = render(
+      <div data-testid="workspace-pane-p1">
+        <MarkdownLiveEditor value={eventDoc} isEvent={true} />
+      </div>,
+    );
+
+    const paneEl = container.querySelector('[data-testid="workspace-pane-p1"]')!;
+    act(() => {
+      paneEl.dispatchEvent(new CustomEvent("braindump:open-find", { detail: { withReplace: false } }));
+    });
+
+    const findInput = await screen.findByLabelText("Find in document");
+    fireEvent.change(findInput, { target: { value: "Sync" } });
+
+    // Only the body "Sync" should count, not the hidden frontmatter "title: Sync"
+    expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 1");
+    expect(container.querySelectorAll(".cm-bd-search-match-active")).toHaveLength(1);
+  });
 });

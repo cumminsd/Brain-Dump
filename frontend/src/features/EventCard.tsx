@@ -81,6 +81,7 @@ export const EventCard = memo(function EventCard({
 }: EventCardProps) {
   const cardRef = useRef<HTMLElement>(null);
   const [bodyScrollable, setBodyScrollable] = useState(activeSearchMatchInCard !== null);
+  const searchExpandedRef = useRef(activeSearchMatchInCard !== null);
   const previewCtx = useMarkdownPreviewContext();
   const externalSearch = useMemo(
     () =>
@@ -96,9 +97,18 @@ export const EventCard = memo(function EventCard({
 
   useEffect(() => {
     if (activeSearchMatchInCard === null) {
+      if (searchExpandedRef.current) {
+        searchExpandedRef.current = false;
+        const bodyEl = cardRef.current?.querySelector(".bd-event-card-body") as HTMLElement | null;
+        if (bodyEl) {
+          bodyEl.scrollTop = 0;
+        }
+        setBodyScrollable(false);
+      }
       return;
     }
     if (!bodyScrollable) {
+      searchExpandedRef.current = true;
       setBodyScrollable(true);
       return;
     }
@@ -244,14 +254,17 @@ export const EventCard = memo(function EventCard({
             return;
           }
           if (bodyScrollable) {
+            searchExpandedRef.current = false;
             e.currentTarget.scrollTop = 0;
             setBodyScrollable(false);
           } else {
+            searchExpandedRef.current = false;
             setBodyScrollable(true);
           }
         }}
         onBlur={(e) => {
           if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+            searchExpandedRef.current = false;
             e.currentTarget.scrollTop = 0;
             setBodyScrollable(false);
           }

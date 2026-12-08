@@ -861,6 +861,22 @@ export function WorkspaceLayout({
       handleSplitPane(activePane.paneId, "horizontal");
       return;
     }
+    if ((lower === "f" || lower === "h") && !e.shiftKey) {
+      if (!activePane) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const paneEl =
+        document.querySelector<HTMLElement>(
+          `[data-testid="workspace-pane-body-${activePane.paneId}"]`,
+        ) ??
+        document.querySelector<HTMLElement>(
+          `[data-testid="workspace-pane-${activePane.paneId}"]`,
+        );
+      paneEl?.dispatchEvent(
+        new CustomEvent("braindump:open-find", { detail: { withReplace: lower === "h" } }),
+      );
+      return;
+    }
     if (isDetachedWindow) {
       return;
     }

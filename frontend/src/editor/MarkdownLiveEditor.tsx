@@ -311,8 +311,25 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     });
     const findOpenRef = useRef(false);
     findOpenRef.current = search.findOpen;
+    const openFindBarRef = useRef(search.openFindBar);
+    openFindBarRef.current = search.openFindBar;
     const bumpDocVersionRef = useRef(search.bumpDocVersion);
     bumpDocVersionRef.current = search.bumpDocVersion;
+
+    useEffect(() => {
+      if (props.readOnly) return undefined;
+      const rootEl = dropTargetRef.current;
+      const paneEl =
+        rootEl?.closest<HTMLElement>('[data-testid^="workspace-pane-body-"]') ??
+        rootEl?.closest<HTMLElement>('[data-testid^="workspace-pane-"]');
+      if (!paneEl) return undefined;
+      const onOpenFind = (ev: Event) => {
+        const detail = (ev as CustomEvent<{ withReplace?: boolean }>).detail;
+        openFindBarRef.current(Boolean(detail?.withReplace));
+      };
+      paneEl.addEventListener("braindump:open-find", onOpenFind);
+      return () => paneEl.removeEventListener("braindump:open-find", onOpenFind);
+    }, [props.readOnly]);
 
     useImperativeHandle(ref, () => ({ getView: () => viewRef.current }), []);
 

@@ -1,4 +1,5 @@
-import { useMemo } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { DocumentFindBar } from "../editor/DocumentFindBar";
 import { ThemeIcon } from "../theme";
 import {
   getLocalTodayIsoDate,
@@ -6,6 +7,7 @@ import {
   shiftIsoDate,
 } from "./dateHelpers";
 import { EventCard } from "./EventCard";
+import { findMatchOffsets } from "./highlightText";
 import { useOptimisticTodoToggle } from "./useOptimisticTodoToggle";
 import type { DailyNoteViewProps } from "./types";
 
@@ -27,9 +29,95 @@ export function DailyNoteView({
   }, [events]);
 
   const resolvedToday = todayDate ?? getLocalTodayIsoDate();
+  const panelRef = useRef<HTMLElement>(null);
+  const findInputRef = useRef<HTMLInputElement>(null);
+  const [findOpen, setFindOpen] = useState(false);
+  const [findQuery, setFindQueryState] = useState("");
+  const [caseSensitive, setCaseSensitiveState] = useState(false);
+  const [activeMatchIdx, setActiveMatchIdx] = useState(0);
+
+  const openFindBar = useCallback(() => {
+    setFindOpen(true);
+    window.requestAnimationFrame(() => {
+      findInputRef.current?.focus();
+      findInputRef.current?.select();
+    });
+  }, []);
+
+  const closeFindBar = useCallback(() => {
+    setFindOpen(false);
+    setFindQueryState("");
+    setActiveMatchIdx(0);
+  }, []);
+
+  useEffect(() => {
+    const paneEl =
+      panelRef.current?.closest<HTMLElement>('[data-testid^="workspace-pane-body-"]') ??
+      panelRef.current?.closest<HTMLElement>('[data-testid^="workspace-pane-"]');
+    if (!paneEl) return undefined;
+    const onOpenFind = () => openFindBar();
+    paneEl.addEventListener("braindump:open-find", onOpenFind);
+    return () => paneEl.removeEventListener("braindump:open-find", onOpenFind);
+  }, [openFindBar]);
+
+  const matches = useMemo(() => {
+    if (!findOpen || !findQuery) {
+      return [] as Array<{ eventId: string; matchInCard: number }>;
+    }
+    const out: Array<{ eventId: string; matchInCard: number }> = [];
+    for (const ev of sortedEvents) {
+      const titleCount = findMatchOffsets(ev.title, findQuery, caseSensitive).length;
+      const bodyCount = ev.body ? findMatchOffsets(ev.body, findQuery, caseSensitive).length : 0;
+      const total = titleCount + bodyCount;
+      for (let i = 0; i < total; i++) {
+        out.push({ eventId: ev.id, matchInCard: i });
+      }
+    }
+    return out;
+  }, [caseSensitive, findOpen, findQuery, sortedEvents]);
+
+  const totalMatches = matches.length;
+  const clampedMatchIdx =
+    totalMatches > 0 ? ((activeMatchIdx % totalMatches) + totalMatches) % totalMatches : 0;
+  const activeMatch = totalMatches > 0 ? matches[clampedMatchIdx] : undefined;
+
+  const setFindQuery = useCallback((next: string) => {
+    setFindQueryState(next);
+    setActiveMatchIdx(0);
+  }, []);
+
+  const toggleCaseSensitive = useCallback(() => {
+    setCaseSensitiveState((prev) => !prev);
+    setActiveMatchIdx(0);
+  }, []);
+
+  const stepMatch = useCallback(
+    (delta: number) => {
+      if (totalMatches === 0) return;
+      setActiveMatchIdx((prev) => (((prev + delta) % totalMatches) + totalMatches) % totalMatches);
+    },
+    [totalMatches],
+  );
 
   return (
-    <section className="bd-feature-panel" aria-label={`Daily Note ${date}`}>
+    <section
+      ref={panelRef}
+      className="bd-feature-panel"
+      aria-label={`Daily Note ${date}`}
+      onKeyDown={(e) => {
+        if (e.key === "Escape" && findOpen) {
+          e.preventDefault();
+          e.stopPropagation();
+          closeFindBar();
+          return;
+        }
+        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "f" && !e.shiftKey) {
+          e.preventDefault();
+          e.stopPropagation();
+          openFindBar();
+        }
+      }}
+    >
       <header className="bd-feature-toolbar">
         <div className="bd-feature-controls">
           <h1
@@ -45,6 +133,16 @@ export function DailyNoteView({
           <span className="bd-pill">Read-Only</span>
         </div>
         <div className="bd-feature-controls">
+          <button
+            type="button"
+            className="bd-btn"
+            aria-label="Find in Daily Note"
+            title="Find in Daily Note (Ctrl+F)"
+            style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px" }}
+            onClick={openFindBar}
+          >
+            <ThemeIcon name="search" size={14} />
+          </button>
           <button
             type="button"
             className="bd-btn"
@@ -78,6 +176,38 @@ export function DailyNoteView({
         </div>
       </header>
 
+      {findOpen && (
+        <div
+          data-testid="daily-find-sticky"
+          style={{
+            position: "sticky",
+            top: 0,
+            zIndex: 20,
+            margin: "-14px -14px 0 -14px",
+          }}
+        >
+          <DocumentFindBar
+            findInputRef={findInputRef}
+            findQuery={findQuery}
+            replaceQuery=""
+            replaceOpen={false}
+            caseSensitive={caseSensitive}
+            totalMatches={totalMatches}
+            clampedMatchIdx={clampedMatchIdx}
+            noteMatchCount={0}
+            readOnly={true}
+            onFindQueryChange={setFindQuery}
+            onReplaceQueryChange={() => undefined}
+            onToggleReplace={() => undefined}
+            onToggleCaseSensitive={toggleCaseSensitive}
+            onStepMatch={stepMatch}
+            onReplaceCurrent={() => undefined}
+            onReplaceAll={() => undefined}
+            onClose={closeFindBar}
+          />
+        </div>
+      )}
+
       {toggleError ? (
         <div role="alert" className="bd-alert-error">
           Failed to update todo: {toggleError}
@@ -96,6 +226,9 @@ export function DailyNoteView({
             isCompleted={isCompleted}
             onToggleTodo={handleToggle}
             onOpenEvent={onOpenEvent}
+            searchQuery={findOpen ? findQuery : ""}
+            searchCaseSensitive={caseSensitive}
+            activeSearchMatchInCard={activeMatch?.eventId === event.id ? activeMatch.matchInCard : null}
           />
         ))
       )}

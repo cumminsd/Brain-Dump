@@ -176,4 +176,45 @@ describe("EventCard", () => {
     expect(contentEl?.textContent).toContain("Follow up with Alex");
     expect(contentEl?.textContent).not.toContain("**Alex**");
   });
+
+  it("auto-enables scrolling when activeSearchMatchInCard is set and re-locks it when cleared", () => {
+    const event = makeEvent({ body: "Match here", todos: [], links: [] });
+    const { container, rerender } = render(
+      <EventCard
+        event={event}
+        isCompleted={(_id, initial) => initial}
+        onToggleTodo={() => undefined}
+        onOpenEvent={() => undefined}
+        searchQuery="Match"
+        activeSearchMatchInCard={null}
+      />,
+    );
+
+    const bodyEl = container.querySelector(".bd-event-card-body") as HTMLElement;
+    expect(bodyEl).toHaveStyle({ overflowY: "hidden" });
+
+    rerender(
+      <EventCard
+        event={event}
+        isCompleted={(_id, initial) => initial}
+        onToggleTodo={() => undefined}
+        onOpenEvent={() => undefined}
+        searchQuery="Match"
+        activeSearchMatchInCard={0}
+      />,
+    );
+    expect(bodyEl).toHaveStyle({ overflowY: "auto" });
+
+    rerender(
+      <EventCard
+        event={event}
+        isCompleted={(_id, initial) => initial}
+        onToggleTodo={() => undefined}
+        onOpenEvent={() => undefined}
+        searchQuery=""
+        activeSearchMatchInCard={null}
+      />,
+    );
+    expect(bodyEl).toHaveStyle({ overflowY: "hidden" });
+  });
 });

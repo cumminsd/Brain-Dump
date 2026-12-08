@@ -2705,4 +2705,102 @@ describe("Brain Dump Workspace Shell", () => {
     });
     expect(deleteFile).not.toHaveBeenCalled();
   });
+
+  it("opens DocumentFindBar on window Ctrl+F in both note/event editors and DailyNoteView", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-08T09:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m-1", name: "Work", rootDir: "/tmp/work" },
+        minds: [{ mindId: "m-1", name: "Work", rootDir: "/tmp/work" }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue(["inbox.md"]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "inbox.md",
+        title: "Inbox",
+        content: "# Inbox\nHello world\n",
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      renameNote: vi.fn(),
+      deleteFile: vi.fn(),
+      quickCapture: vi.fn(),
+      createEvent: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      rescheduleEvent: vi.fn(),
+      resolveWikiLink: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({
+        uri: "daily://2026-12-08",
+        date: "2026-12-08",
+        cards: [
+          {
+            eventId: "events/2026-12-08T09-00-00.md",
+            eventPath: "events/2026-12-08T09-00-00.md",
+            title: "Standup",
+            occurredAt: "2026-12-08T09:00:00",
+            body: "Hello daily",
+          },
+        ],
+      }),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-left",
+            tabs: [
+              {
+                tabId: "tab-inbox",
+                uri: "inbox.md",
+                title: "Inbox",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "tab-daily",
+                uri: "daily://2026-12-08",
+                title: "2026-12-08",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/Hello world/i)).toBeInTheDocument();
+
+    // Pressing Ctrl+F on window (without focusing the editor first) opens Find in the note
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    const noteFindInput = await screen.findByLabelText("Find in document");
+    expect(noteFindInput).toBeInTheDocument();
+    fireEvent.keyDown(noteFindInput, { key: "Escape" });
+
+    // Switch to Daily Note tab and press Ctrl+F on window
+    fireEvent.click(screen.getByRole("button", { name: "2026-12-08" }));
+    expect(await screen.findByText(/Hello daily/i)).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "f", ctrlKey: true });
+    expect(await screen.findByLabelText("Find in document")).toBeInTheDocument();
+  });
 });
