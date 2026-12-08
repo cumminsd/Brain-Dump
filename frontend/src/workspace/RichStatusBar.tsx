@@ -32,7 +32,7 @@ export interface RichStatusBarProps {
   onTriggerSync?: () => void;
   onApplySignedUpdate?: (version: string) => void;
   onOpenTodos?: () => void;
-  semanticIndexState?: "disabled" | "indexing" | "indexed";
+  semanticIndexState?: "disabled" | "indexing" | "indexed" | "error";
   semanticIndexProgress?: { completed: number; total: number } | null;
   pluginItems?: StatusBarItemExtension[];
 }
@@ -276,24 +276,30 @@ export function RichStatusBar({
             title={
               semanticIndexState === "indexing"
                 ? "Building local semantic search embeddings in the background"
-                : "Local semantic search index is up to date"
+                : semanticIndexState === "error"
+                  ? "Semantic search indexing encountered an error"
+                  : "Local semantic search index is up to date"
             }
             style={{
               color:
-                semanticIndexState === "indexing"
-                  ? "var(--bd-pill-text, #e5c07b)"
-                  : "var(--bd-success-text, #98c379)",
+                semanticIndexState === "error"
+                  ? "var(--bd-danger-text, #e06c75)"
+                  : semanticIndexState === "indexing"
+                    ? "var(--bd-pill-text, #e5c07b)"
+                    : "var(--bd-success-text, #98c379)",
               display: "inline-flex",
               alignItems: "center",
               gap: "4px",
             }}
           >
             <ThemeIcon name="search" size={12} />{" "}
-            {semanticIndexState === "indexing"
-              ? semanticIndexProgress && semanticIndexProgress.total > 0
-                ? `Indexing (${semanticIndexProgress.completed}/${semanticIndexProgress.total})`
-                : "Indexing"
-              : "Indexed"}
+            {semanticIndexState === "error"
+              ? "Index Error"
+              : semanticIndexState === "indexing"
+                ? semanticIndexProgress && semanticIndexProgress.total > 0
+                  ? `Indexing (${semanticIndexProgress.completed}/${semanticIndexProgress.total})`
+                  : "Indexing"
+                : "Indexed"}
           </span>
         )}
       </div>

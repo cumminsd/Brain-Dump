@@ -247,6 +247,9 @@ func TestModelCatalogAndInstall(t *testing.T) {
 	if len(catalog) < 2 {
 		t.Fatalf("expected at least 2 built-in models, got %d", len(catalog))
 	}
+	if catalog[0].ID != "bge-small-en-v1.5" {
+		t.Fatalf("expected bge-small-en-v1.5 first in catalog, got %q", catalog[0].ID)
+	}
 
 	tmpModelDir := t.TempDir()
 	vocab := "[PAD]\n[UNK]\n[CLS]\n[SEP]\nbrain\ndump\n"

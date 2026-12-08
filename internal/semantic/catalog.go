@@ -30,20 +30,20 @@ type ModelSpec struct {
 func BuiltInModelCatalog() []ModelSpec {
 	return []ModelSpec{
 		{
-			ID:          "all-MiniLM-L6-v2",
-			Name:        "all-MiniLM-L6-v2",
-			Description: "Fast on CPU (~90 MB, 6 layers, 384 dims) — great default for notes and events.",
-			Dimensions:  384,
-			SizeMB:      90,
-			BaseURL:     "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main",
-		},
-		{
 			ID:          "bge-small-en-v1.5",
 			Name:        "bge-small-en-v1.5",
 			Description: "Higher retrieval accuracy (~133 MB, 12 layers, 384 dims, 512-token context).",
 			Dimensions:  384,
 			SizeMB:      133,
 			BaseURL:     "https://huggingface.co/BAAI/bge-small-en-v1.5/resolve/main",
+		},
+		{
+			ID:          "all-MiniLM-L6-v2",
+			Name:        "all-MiniLM-L6-v2",
+			Description: "Fast on CPU (~90 MB, 6 layers, 384 dims) — lightweight option for notes and events.",
+			Dimensions:  384,
+			SizeMB:      90,
+			BaseURL:     "https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/resolve/main",
 		},
 	}
 }

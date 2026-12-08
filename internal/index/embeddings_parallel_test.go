@@ -586,3 +586,198 @@ func TestSearchSemantic_RelevanceCutoffs(t *testing.T) {
 		t.Fatalf("expected 0 hits when all scores < 0.36, got %+v", hits3)
 	}
 }
+
+func TestSyncEmbeddingsWithProgress_HandlesEmptyAndUnreadableFilesWithoutStalling(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 8, 15, 0, 0, 0, time.UTC))
+	baseFS := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+
+	for i := 0; i < 3; i++ {
+		name := fmt.Sprintf("notes/doc-%d.md", i)
+		if err := baseFS.WriteFileAtomic(ctx, name, []byte(fmt.Sprintf("# Doc %d\nBody content %d.\n", i, i)), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Empty/whitespace-only note (0 chunks)
+	if err := baseFS.WriteFileAtomic(ctx, "notes/empty.md", []byte("   \n\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	// Note that will become unreadable during embedding
+	if err := baseFS.WriteFileAtomic(ctx, "notes/vanished.md", []byte("# Vanished\nTemp.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	fs := &errOnReadFS{
+		MindFS:  baseFS,
+		failRel: "notes/vanished.md",
+	}
+
+	store, err := index.OpenStore(ctx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	fs.armed = true
+
+	emb := &parallelCountingEmbedder{}
+	var lastCompleted, lastTotal int
+	if _, err := idx.SyncEmbeddingsWithProgress(ctx, emb, func(completed, total int) {
+		lastCompleted = completed
+		lastTotal = total
+	}); err != nil {
+		t.Fatalf("SyncEmbeddingsWithProgress failed: %v", err)
+	}
+	if lastTotal != 5 || lastCompleted != 5 {
+		t.Fatalf("expected final progress 5/5, got %d/%d", lastCompleted, lastTotal)
+	}
+
+	// Second pass: empty.md must NOT remain stale (only vanished.md could be retried).
+	fs.armed = false
+	updated2, err := idx.SyncEmbeddings(ctx, emb)
+	if err != nil {
+		t.Fatalf("second SyncEmbeddings: %v", err)
+	}
+	if updated2 != 1 {
+		t.Fatalf("expected only vanished.md (1 file) stale on second pass, got %d", updated2)
+	}
+
+	// SearchSemantic must skip sentinel rows cleanly.
+	hits, err := idx.SearchSemantic(ctx, emb, "Body content", 10)
+	if err != nil {
+		t.Fatalf("SearchSemantic failed: %v", err)
+	}
+	if len(hits) == 0 {
+		t.Fatal("expected semantic hits for normal docs")
+	}
+}
+
+type errOnReadFS struct {
+	ports.MindFS
+	failRel string
+	armed   bool
+}
+
+func (f *errOnReadFS) ReadFile(ctx context.Context, relPath string) ([]byte, error) {
+	if f.armed && relPath == f.failRel {
+		return nil, errors.New("simulated read error")
+	}
+	return f.MindFS.ReadFile(ctx, relPath)
+}
+
+func TestSyncEmbeddingsWithProgress_FlushesPartialBatchAndCapsGiantFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 8, 15, 30, 0, 0, time.UTC))
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+
+	for i := 0; i < 3; i++ {
+		if err := fs.WriteFileAtomic(ctx, fmt.Sprintf("notes/fast-%d.md", i), []byte(fmt.Sprintf("# Fast %d\nQuick body %d.\n", i, i)), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Giant file with > 40 chunks
+	var big strings.Builder
+	for i := 0; i < 50; i++ {
+		fmt.Fprintf(&big, "## Section %d\n%s\n\n", i, strings.Repeat("word ", 120))
+	}
+	if err := fs.WriteFileAtomic(ctx, "notes/giant.md", []byte(big.String()), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := index.OpenStore(ctx, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = store.Close() }()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	slowGate := make(chan struct{})
+	fastDone := make(chan struct{})
+	var fastOnce sync.Once
+	emb := &gatedSequentialEmbedder{
+		onEmbed: func(text string) {
+			if strings.Contains(text, "Section 0") {
+				<-slowGate
+			}
+		},
+	}
+
+	var mu sync.Mutex
+	var progressHistory [][2]int
+	syncDone := make(chan struct{})
+	go func() {
+		defer close(syncDone)
+		_, _ = idx.SyncEmbeddingsWithProgress(ctx, emb, func(completed, total int) {
+			mu.Lock()
+			progressHistory = append(progressHistory, [2]int{completed, total})
+			if completed >= 3 && completed < total {
+				fastOnce.Do(func() { close(fastDone) })
+			}
+			mu.Unlock()
+		})
+	}()
+
+	select {
+	case <-fastDone:
+		close(slowGate)
+	case <-time.After(2 * time.Second):
+		close(slowGate)
+		<-syncDone
+		mu.Lock()
+		histCopy := append([][2]int(nil), progressHistory...)
+		mu.Unlock()
+		t.Fatalf("expected partial batch progress for fast files before giant file finished; got %+v", histCopy)
+	}
+	<-syncDone
+
+	// Wait for giant file to finish and check chunk cap (<= 32 chunks for giant.md)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		var giantChunks int
+		if err := store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM file_embeddings WHERE path = 'notes/giant.md'`).Scan(&giantChunks); err == nil && giantChunks > 0 {
+			if giantChunks > 32 {
+				t.Fatalf("expected giant.md capped at <= 32 chunks, got %d", giantChunks)
+			}
+			return
+		}
+		time.Sleep(15 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for giant.md embeddings")
+}
+
+type gatedSequentialEmbedder struct {
+	onEmbed func(text string)
+}
+
+func (g *gatedSequentialEmbedder) ModelID() string { return "gated-seq" }
+func (g *gatedSequentialEmbedder) Dimensions() int { return 3 }
+func (g *gatedSequentialEmbedder) Embed(ctx context.Context, text string) ([]float32, error) {
+	return g.EmbedSequential(ctx, text)
+}
+func (g *gatedSequentialEmbedder) EmbedSequential(ctx context.Context, text string) ([]float32, error) {
+	if g.onEmbed != nil {
+		g.onEmbed(text)
+	}
+	if ctx.Err() != nil {
+		return nil, ctx.Err()
+	}
+	return []float32{1, 0, 0}, nil
+}

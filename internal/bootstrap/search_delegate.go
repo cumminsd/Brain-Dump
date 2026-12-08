@@ -386,6 +386,79 @@ func (d *searchDelegate) installSemanticModel(ctx context.Context, modelID strin
 	return d.getSemanticSearchStatus(), nil
 }
 
+func (d *searchDelegate) removeSemanticModel(ctx context.Context, modelID string, active *mind.Mind) (SemanticSearchStatus, error) {
+	d.mu.Lock()
+	modelsDir := d.modelsDir
+	var activeID string
+	if d.embeddingProvider != nil {
+		activeID = d.embeddingProvider.ModelID()
+	}
+	catalog := append([]semantic.ModelSpec(nil), d.currentModelCatalogLocked()...)
+	d.mu.Unlock()
+
+	if modelsDir == "" {
+		return SemanticSearchStatus{}, errors.New("models directory is not configured")
+	}
+	trimmedID := strings.TrimSpace(modelID)
+	if trimmedID == "" || strings.Contains(trimmedID, "..") || strings.ContainsAny(trimmedID, `/\`) {
+		return SemanticSearchStatus{}, fmt.Errorf("invalid semantic model id %q", modelID)
+	}
+	known := isKnownBuiltInModel(trimmedID)
+	if !known {
+		for _, spec := range catalog {
+			if spec.ID == trimmedID {
+				known = true
+				break
+			}
+		}
+	}
+	if !known {
+		return SemanticSearchStatus{}, fmt.Errorf("unknown semantic model %q", modelID)
+	}
+
+	if active != nil {
+		d.stopBackgroundEmbeddingSync(active.Manifest.MindID)
+	}
+	if activeID == trimmedID {
+		if writeErr := os.WriteFile(filepath.Join(modelsDir, "active.txt"), []byte(""), 0o644); writeErr != nil && !os.IsNotExist(writeErr) {
+			return SemanticSearchStatus{}, fmt.Errorf("clear active semantic model: %w", writeErr)
+		}
+		d.setEmbeddingProvider(nil, active)
+	}
+	if err := os.RemoveAll(filepath.Join(modelsDir, trimmedID)); err != nil {
+		return SemanticSearchStatus{}, fmt.Errorf("remove semantic model files: %w", err)
+	}
+	if active != nil {
+		if idx, idxErr := d.ensureIndexer(ctx, active); idxErr == nil {
+			if clearErr := idx.ClearEmbeddings(ctx, trimmedID); clearErr != nil {
+				d.logger.Warn("failed clearing model embeddings after removal", "modelId", trimmedID, "error", clearErr)
+			}
+		}
+	}
+	return d.getSemanticSearchStatus(), nil
+}
+
+func (d *searchDelegate) rebuildSemanticIndex(ctx context.Context, active *mind.Mind) (SemanticSearchStatus, error) {
+	if active == nil {
+		return d.getSemanticSearchStatus(), nil
+	}
+	d.stopBackgroundEmbeddingSync(active.Manifest.MindID)
+	idx, err := d.ensureIndexer(ctx, active)
+	if err != nil {
+		return SemanticSearchStatus{}, err
+	}
+	if err := idx.ClearEmbeddings(ctx, ""); err != nil {
+		return SemanticSearchStatus{}, err
+	}
+	d.mu.Lock()
+	hasEmb := d.embeddingProvider != nil
+	d.mu.Unlock()
+	if hasEmb {
+		d.triggerBackgroundEmbeddingSync(active)
+	}
+	return d.getSemanticSearchStatus(), nil
+}
+
 func (d *searchDelegate) selectSemanticModel(modelID string, active *mind.Mind) (SemanticSearchStatus, error) {
 	d.mu.Lock()
 	modelsDir := d.modelsDir

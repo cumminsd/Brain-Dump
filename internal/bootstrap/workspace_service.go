@@ -637,6 +637,24 @@ func (s *WorkspaceService) SelectSemanticModel(_ context.Context, modelID string
 	return s.search.selectSemanticModel(modelID, active)
 }
 
+// RemoveSemanticModel deletes an installed local semantic model from disk and clears its cached embeddings.
+func (s *WorkspaceService) RemoveSemanticModel(ctx context.Context, modelID string) (SemanticSearchStatus, error) {
+	var active *mind.Mind
+	if s.mindSvc != nil {
+		active = s.mindSvc.ActiveMind()
+	}
+	return s.search.removeSemanticModel(ctx, modelID, active)
+}
+
+// RebuildSemanticIndex clears cached semantic embeddings for the active Mind and triggers a fresh background index pass.
+func (s *WorkspaceService) RebuildSemanticIndex(ctx context.Context) (SemanticSearchStatus, error) {
+	var active *mind.Mind
+	if s.mindSvc != nil {
+		active = s.mindSvc.ActiveMind()
+	}
+	return s.search.rebuildSemanticIndex(ctx, active)
+}
+
 // ImportedAssetDTO describes a saved attachment routed into assets/<category>/.
 type ImportedAssetDTO struct {
 	RelPath       string `json:"relPath"`

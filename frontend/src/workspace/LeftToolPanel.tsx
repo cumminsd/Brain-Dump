@@ -71,7 +71,7 @@ export interface LeftToolPanelProps {
   renderPluginsPanel?: () => ReactNode;
   pluginRailPanels?: RailPanelExtension[];
   onRefreshCalendar?: () => void;
-  semanticIndexState?: "disabled" | "indexing" | "indexed";
+  semanticIndexState?: "disabled" | "indexing" | "indexed" | "error";
   semanticIndexProgress?: { completed: number; total: number } | null;
   /** Local `YYYY-MM-DD` used by the calendar shortcut. Defaults to the current local date. */
   todayDate?: string;

@@ -312,6 +312,20 @@ export function ReadNote(relPath: string): $CancellablePromise<$models.NoteDocum
 }
 
 /**
+ * RebuildSemanticIndex clears cached semantic embeddings for the active Mind and triggers a fresh background index pass.
+ */
+export function RebuildSemanticIndex(): $CancellablePromise<$models.SemanticSearchStatus> {
+    return $Call.ByID(4107942349);
+}
+
+/**
+ * RemoveSemanticModel deletes an installed local semantic model from disk and clears its cached embeddings.
+ */
+export function RemoveSemanticModel(modelID: string): $CancellablePromise<$models.SemanticSearchStatus> {
+    return $Call.ByID(1674906489, modelID);
+}
+
+/**
  * RenameMind renames an existing Mind by ID and returns the updated WorkspaceState.
  */
 export function RenameMind(mindID: string, newName: string): $CancellablePromise<$models.WorkspaceState> {

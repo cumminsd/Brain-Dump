@@ -239,9 +239,11 @@ export interface WorkspaceGateway {
   getSemanticSearchStatus?: () => Promise<SemanticSearchStatus>;
   installSemanticModel?: (modelId: string) => Promise<SemanticSearchStatus>;
   selectSemanticModel?: (modelId: string) => Promise<SemanticSearchStatus>;
+  removeSemanticModel?: (modelId: string) => Promise<SemanticSearchStatus>;
+  rebuildSemanticIndex?: () => Promise<SemanticSearchStatus>;
   subscribeSemanticIndexStatus?: (
     handler: (ev: {
-      state: "disabled" | "indexing" | "indexed";
+      state: "disabled" | "indexing" | "indexed" | "error";
       modelId?: string;
       completed?: number;
       total?: number;
@@ -471,7 +473,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [editingPropertiesUri, setEditingPropertiesUri] = useState<string | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [semanticStatus, setSemanticStatus] = useState<SemanticSearchStatus | null>(null);
-  const [semanticIndexState, setSemanticIndexState] = useState<"disabled" | "indexing" | "indexed">("disabled");
+  const [semanticIndexState, setSemanticIndexState] = useState<"disabled" | "indexing" | "indexed" | "error">("disabled");
   const [semanticIndexProgress, setSemanticIndexProgress] = useState<{
     completed: number;
     total: number;
@@ -480,7 +482,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   useEffect(() => {
     if (!workspaceGateway?.subscribeSemanticIndexStatus) return;
     return workspaceGateway.subscribeSemanticIndexStatus((ev) => {
-      if (ev.state === "indexing" || ev.state === "indexed" || ev.state === "disabled") {
+      if (
+        ev.state === "indexing" ||
+        ev.state === "indexed" ||
+        ev.state === "disabled" ||
+        ev.state === "error"
+      ) {
         setSemanticIndexState(ev.state);
         if (ev.state === "indexing" && typeof ev.total === "number" && ev.total > 0) {
           setSemanticIndexProgress({
@@ -552,6 +559,23 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     },
     [workspaceGateway],
   );
+
+  const handleRemoveSemanticModel = useCallback(
+    async (modelId: string) => {
+      if (!workspaceGateway?.removeSemanticModel) return;
+      const next = await workspaceGateway.removeSemanticModel(modelId);
+      setSemanticStatus(next);
+      setSemanticIndexState(!next.activeModelId ? "disabled" : next.indexing ? "indexing" : "indexed");
+    },
+    [workspaceGateway],
+  );
+
+  const handleRebuildSemanticIndex = useCallback(async () => {
+    if (!workspaceGateway?.rebuildSemanticIndex) return;
+    const next = await workspaceGateway.rebuildSemanticIndex();
+    setSemanticStatus(next);
+    setSemanticIndexState(!next.activeModelId ? "disabled" : next.indexing ? "indexing" : "indexed");
+  }, [workspaceGateway]);
 
   useEffect(() => {
     applyPreferencesToDocument(preferences);
@@ -2565,6 +2589,12 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         }
         onSelectSemanticModel={
           workspaceGateway?.selectSemanticModel ? handleSelectSemanticModel : undefined
+        }
+        onRemoveSemanticModel={
+          workspaceGateway?.removeSemanticModel ? handleRemoveSemanticModel : undefined
+        }
+        onRebuildSemanticIndex={
+          workspaceGateway?.rebuildSemanticIndex ? handleRebuildSemanticIndex : undefined
         }
         renderPluginsPanel={renderPluginsSection}
         onClose={() => setPreferencesOpen(false)}

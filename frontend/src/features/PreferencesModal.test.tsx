@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import {
   DEFAULT_PREFERENCES,
@@ -199,5 +199,45 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     expect(loadPreferences().themeMode).toBe("system");
     expect(resolveThemeMode("light")).toBe("light");
     expect(resolveThemeMode("dark")).toBe("dark");
+  });
+
+  it("invokes rebuild index and remove model callbacks in the AI tab", async () => {
+    const onRemoveSemanticModel = vi.fn().mockResolvedValue(undefined);
+    const onRebuildSemanticIndex = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="ai"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={vi.fn()}
+        onClose={vi.fn()}
+        semanticStatus={{
+          activeModelId: "bge-small-en-v1.5",
+          modelsDir: "/tmp/models",
+          indexing: false,
+          models: [
+            {
+              id: "bge-small-en-v1.5",
+              name: "bge-small-en-v1.5",
+              description: "Higher retrieval accuracy",
+              dimensions: 384,
+              sizeMb: 133,
+              installed: true,
+              active: true,
+            },
+          ],
+        }}
+        onSelectSemanticModel={vi.fn()}
+        onRemoveSemanticModel={onRemoveSemanticModel}
+        onRebuildSemanticIndex={onRebuildSemanticIndex}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Rebuild Index/i }));
+    await waitFor(() => expect(onRebuildSemanticIndex).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByRole("button", { name: /^Remove$/i })).not.toBeDisabled());
+
+    fireEvent.click(screen.getByRole("button", { name: /^Remove$/i }));
+    await waitFor(() => expect(onRemoveSemanticModel).toHaveBeenCalledWith("bge-small-en-v1.5"));
   });
 });

@@ -23,6 +23,7 @@ import (
 	"github.com/darin/braindump/internal/plugins"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/recorder"
+	"github.com/darin/braindump/internal/semantic"
 	"github.com/darin/braindump/internal/session"
 	syncpkg "github.com/darin/braindump/internal/sync"
 	"github.com/darin/braindump/internal/sync/remote"
@@ -2416,5 +2417,70 @@ func TestWorkspaceService_SearchNotesRanksExactThenKeywordThenSemantic(t *testin
 	}
 	if hits[2].Path != "notes/semantic-only.md" || hits[2].MatchType != "semantic" {
 		t.Fatalf("expected hits[2] to be notes/semantic-only.md with MatchType=semantic, got %+v", hits[2])
+	}
+}
+
+func TestWorkspaceService_RemoveSemanticModelAndRebuildIndex(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	defer c.Close(ctx)
+
+	ws := c.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "ModelMgmtMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/alpha.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/alpha.md", "# Alpha\n\nSemantic test body.\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	modelsDir := t.TempDir()
+	spec := semantic.ModelSpec{
+		ID:          "bge-small-en-v1.5",
+		Name:        "bge-small-en-v1.5",
+		Description: "Test model",
+		Dimensions:  2,
+		SizeMB:      1,
+		BaseURL:     "https://example.invalid/bge",
+	}
+	modelDir := filepath.Join(modelsDir, spec.ID)
+	if err := os.MkdirAll(modelDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "vocab.txt"), []byte("[PAD]\n[UNK]\n[CLS]\n[SEP]\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "config.json"), []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(modelDir, "model.safetensors"), []byte("stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	ws.ConfigureSemanticModels(modelsDir, nil, []semantic.ModelSpec{spec})
+	ws.SetEmbeddingProvider(&fakeTierEmbedder{})
+
+	// RebuildSemanticIndex clears cached embeddings and re-triggers background indexing.
+	rebuilt, err := ws.RebuildSemanticIndex(ctx)
+	if err != nil {
+		t.Fatalf("RebuildSemanticIndex: %v", err)
+	}
+	if rebuilt.ActiveModelID == "" {
+		t.Fatalf("expected active model after rebuild, got %+v", rebuilt)
+	}
+
+	// RemoveSemanticModel deletes the model directory from disk and clears active model if it matches.
+	afterRemove, err := ws.RemoveSemanticModel(ctx, spec.ID)
+	if err != nil {
+		t.Fatalf("RemoveSemanticModel: %v", err)
+	}
+	if _, statErr := os.Stat(modelDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected %s to be removed from disk, stat err=%v", modelDir, statErr)
+	}
+	if len(afterRemove.Models) != 1 || afterRemove.Models[0].Installed {
+		t.Fatalf("expected model to report Installed=false after removal, got %+v", afterRemove.Models)
 	}
 }

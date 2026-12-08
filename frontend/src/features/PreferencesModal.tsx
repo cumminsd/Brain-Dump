@@ -240,6 +240,8 @@ export interface PreferencesModalProps {
   semanticStatus?: SemanticSearchStatus | null;
   onInstallSemanticModel?: (modelId: string) => Promise<void>;
   onSelectSemanticModel?: (modelId: string) => Promise<void>;
+  onRemoveSemanticModel?: (modelId: string) => Promise<void>;
+  onRebuildSemanticIndex?: () => Promise<void>;
   renderPluginsPanel?: () => ReactNode;
   onClose: () => void;
 }
@@ -268,6 +270,8 @@ export function PreferencesModal({
   semanticStatus,
   onInstallSemanticModel,
   onSelectSemanticModel,
+  onRemoveSemanticModel,
+  onRebuildSemanticIndex,
   renderPluginsPanel,
   onClose,
 }: PreferencesModalProps) {
@@ -752,6 +756,24 @@ export function PreferencesModal({
                       ? `Active Model: ${semanticStatus.activeModelId}`
                       : "Active Model: FTS5 Only (No local model active)"}
                   </span>
+                  {onRebuildSemanticIndex && (
+                    <button
+                      type="button"
+                      disabled={busyModelId !== null}
+                      onClick={() => void runModelAction("__rebuild__", onRebuildSemanticIndex)}
+                      style={{
+                        background: "var(--bd-bg-control, #2c313c)",
+                        color: "var(--bd-text-primary, #d7dae0)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
+                        padding: "4px 8px",
+                        borderRadius: "4px",
+                        cursor: busyModelId !== null ? "wait" : "pointer",
+                        fontSize: "11px",
+                      }}
+                    >
+                      {busyModelId === "__rebuild__" ? "Rebuilding..." : "Rebuild Index"}
+                    </button>
+                  )}
                 </div>
                 <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
                   Data-only model files stored in <code>{semanticStatus.modelsDir}</code> (no extra
@@ -841,6 +863,24 @@ export function PreferencesModal({
                               }}
                             >
                               {isBusy ? "Disabling..." : "Disable"}
+                            </button>
+                          )}
+                          {model.installed && onRemoveSemanticModel && (
+                            <button
+                              type="button"
+                              disabled={busyModelId !== null}
+                              onClick={() => void runModelAction(model.id, () => onRemoveSemanticModel(model.id))}
+                              style={{
+                                background: "var(--bd-bg-control, #2c313c)",
+                                color: "var(--bd-text-danger, #e06c75)",
+                                border: "1px solid var(--bd-border-strong, #3e4451)",
+                                padding: "4px 8px",
+                                borderRadius: "4px",
+                                cursor: busyModelId !== null ? "wait" : "pointer",
+                                fontSize: "11px",
+                              }}
+                            >
+                              {isBusy ? "Removing..." : "Remove"}
                             </button>
                           )}
                         </div>

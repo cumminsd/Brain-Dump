@@ -15,7 +15,7 @@ export interface SearchPanelProps {
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   onOpenUri?: (uri: string, title?: string) => void;
   timeFormat?: TimeFormat;
-  semanticIndexState?: "disabled" | "indexing" | "indexed";
+  semanticIndexState?: "disabled" | "indexing" | "indexed" | "error";
   semanticIndexProgress?: { completed: number; total: number } | null;
 }
 

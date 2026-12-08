@@ -138,12 +138,16 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.InstallSemanticModel`, modelID),
   selectSemanticModel: (modelID) =>
     Call.ByName(`${WORKSPACE_SVC}.SelectSemanticModel`, modelID),
+  removeSemanticModel: (modelID) =>
+    Call.ByName(`${WORKSPACE_SVC}.RemoveSemanticModel`, modelID),
+  rebuildSemanticIndex: () =>
+    Call.ByName(`${WORKSPACE_SVC}.RebuildSemanticIndex`),
   subscribeSemanticIndexStatus: (handler) => {
     const cancel = Events.On("semantic:index", (ev: { data?: unknown }) => {
       if (ev?.data && typeof ev.data === "object") {
         handler(
           ev.data as {
-            state: "disabled" | "indexing" | "indexed";
+            state: "disabled" | "indexing" | "indexed" | "error";
             modelId?: string;
             completed?: number;
             total?: number;

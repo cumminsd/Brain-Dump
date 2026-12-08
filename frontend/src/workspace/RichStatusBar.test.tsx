@@ -253,4 +253,19 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
       /Reloading v0\.2\.0/i,
     );
   });
+
+  it("renders Index Error indicator when semanticIndexState is error", () => {
+    render(
+      <RichStatusBar
+        mindName="Work Mind"
+        saveState="saved"
+        syncStatus={{ state: "synced", label: "Synced" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets: Clean"
+        semanticIndexState="error"
+      />,
+    );
+
+    expect(screen.getByTestId("status-semantic-index")).toHaveTextContent(/Index Error/i);
+  });
 });

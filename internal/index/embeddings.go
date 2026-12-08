@@ -48,6 +48,19 @@ type sequentialEmbedder interface {
 	EmbedSequential(ctx context.Context, text string) ([]float32, error)
 }
 
+// ClearEmbeddings deletes cached file_embeddings rows for modelID (or all models if modelID is empty).
+func (idx *Indexer) ClearEmbeddings(ctx context.Context, modelID string) error {
+	idx.store.writeMu.Lock()
+	defer idx.store.writeMu.Unlock()
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" {
+		_, err := idx.store.db.ExecContext(ctx, `DELETE FROM file_embeddings`)
+		return err
+	}
+	_, err := idx.store.db.ExecContext(ctx, `DELETE FROM file_embeddings WHERE model_id = ?`, trimmed)
+	return err
+}
+
 // SyncEmbeddings updates derived chunk embeddings in file_embeddings for any Markdown file
 // whose sha256 or model_id differs from the cached rows.
 func (idx *Indexer) SyncEmbeddings(ctx context.Context, provider semantic.EmbeddingProvider) (int, error) {
@@ -120,9 +133,10 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 		vector     []byte
 	}
 	type encodedFile struct {
-		path   string
-		sha256 string
-		chunks []encodedChunk
+		path    string
+		sha256  string
+		chunks  []encodedChunk
+		skipped bool
 	}
 
 	embedFn := provider.Embed
@@ -174,10 +188,24 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 				}
 				raw, readErr := idx.mindFS.ReadFile(workerCtx, f.path)
 				if readErr != nil {
+					if workerCtx.Err() != nil {
+						setErr(workerCtx.Err())
+						return
+					}
 					idx.logger().Warn("embedding sync skipped unreadable file", "path", f.path, "modelId", modelID, "error", readErr)
+					select {
+					case results <- encodedFile{path: f.path, sha256: f.sha256, skipped: true}:
+					case <-workerCtx.Done():
+						setErr(workerCtx.Err())
+						return
+					}
 					continue
 				}
 				chunks := semantic.ChunkMarkdown(f.path, string(raw), 800)
+				const maxEmbeddingChunksPerFile = 32
+				if len(chunks) > maxEmbeddingChunksPerFile {
+					chunks = chunks[:maxEmbeddingChunksPerFile]
+				}
 				encoded := make([]encodedChunk, 0, len(chunks))
 				for _, ch := range chunks {
 					input := ch.Text
@@ -217,6 +245,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 	const commitBatchSize = 10
 	batch := make([]encodedFile, 0, commitBatchSize)
 	updatedFiles := 0
+	processedFiles := 0
 
 	flushBatch := func() error {
 		if len(batch) == 0 {
@@ -240,12 +269,27 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 			_ = tx.Rollback()
 			return err
 		}
+		batchUpdated := 0
 		for _, ef := range batch {
+			if ef.skipped {
+				continue
+			}
+			batchUpdated++
 			if _, delErr := delStmt.ExecContext(ctx, ef.path); delErr != nil {
 				_ = delStmt.Close()
 				_ = insStmt.Close()
 				_ = tx.Rollback()
 				return delErr
+			}
+			if len(ef.chunks) == 0 {
+				// Record a sentinel row for empty/whitespace-only files so they are not repeatedly re-scanned as stale.
+				if _, insErr := insStmt.ExecContext(ctx, ef.path, -1, ef.sha256, modelID, "", []byte{}); insErr != nil {
+					_ = delStmt.Close()
+					_ = insStmt.Close()
+					_ = tx.Rollback()
+					return insErr
+				}
+				continue
 			}
 			for _, ec := range ef.chunks {
 				if _, insErr := insStmt.ExecContext(ctx, ef.path, ec.chunkIndex, ef.sha256, modelID, ec.snippet, ec.vector); insErr != nil {
@@ -261,15 +305,41 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 		if commitErr := tx.Commit(); commitErr != nil {
 			return commitErr
 		}
-		updatedFiles += len(batch)
+		updatedFiles += batchUpdated
+		processedFiles += len(batch)
 		batch = batch[:0]
 		if onProgress != nil {
-			onProgress(alreadyIndexed+updatedFiles, totalFiles)
+			onProgress(alreadyIndexed+processedFiles, totalFiles)
 		}
 		return nil
 	}
 
-	for ef := range results {
+	for {
+		var (
+			ef encodedFile
+			ok bool
+		)
+		if len(batch) > 0 {
+			select {
+			case ef, ok = <-results:
+				if !ok {
+					goto doneResults
+				}
+			default:
+				if flushErr := flushBatch(); flushErr != nil {
+					cancelWorkers()
+					for range results {
+					}
+					return updatedFiles, flushErr
+				}
+				continue
+			}
+		} else {
+			ef, ok = <-results
+			if !ok {
+				break
+			}
+		}
 		batch = append(batch, ef)
 		if len(batch) >= commitBatchSize {
 			if flushErr := flushBatch(); flushErr != nil {
@@ -280,6 +350,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 			}
 		}
 	}
+doneResults:
 	if flushErr := flushBatch(); flushErr != nil {
 		return updatedFiles, flushErr
 	}
@@ -313,7 +384,7 @@ func (idx *Indexer) SearchSemantic(ctx context.Context, provider semantic.Embedd
 		SELECT fe.path, COALESCE(f.title, ''), fe.snippet, fe.vector
 		FROM file_embeddings fe
 		LEFT JOIN files f ON f.path = fe.path
-		WHERE fe.model_id = ?
+		WHERE fe.model_id = ? AND fe.chunk_index >= 0
 	`, provider.ModelID())
 	if err != nil {
 		return nil, err
