@@ -441,6 +441,13 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 	if q == "" {
 		return nil, nil
 	}
+
+	exactHits, err := d.findExactMatches(ctx, active, q)
+	if err != nil {
+		return nil, err
+	}
+
+	var rankedHits []SearchHit
 	if idx, idxErr := d.ensureIndexer(ctx, active); idxErr == nil {
 		if _, indexErr := idx.IndexAll(ctx); indexErr != nil {
 			d.logger.Warn("search index refresh failed", "error", indexErr)
@@ -478,13 +485,12 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 			}
 			if len(lexHits) > 0 || len(semHits) > 0 {
 				fused := semantic.ReciprocalRankFusion(lexHits, semHits, 50)
-				out := make([]SearchHit, 0, len(fused))
 				for _, r := range fused {
 					title := r.Title
 					if title == "" {
 						title = strings.TrimSuffix(path.Base(r.Path), ".md")
 					}
-					out = append(out, SearchHit{
+					rankedHits = append(rankedHits, SearchHit{
 						Path:       r.Path,
 						Title:      title,
 						LineNumber: 1,
@@ -493,12 +499,10 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 						Similarity: r.Similarity,
 					})
 				}
-				return out, nil
 			}
 		} else if ftsErr == nil && len(ftsHits) > 0 {
-			out := make([]SearchHit, 0, len(ftsHits))
 			for _, h := range ftsHits {
-				out = append(out, SearchHit{
+				rankedHits = append(rankedHits, SearchHit{
 					Path:       h.Path,
 					Title:      h.Title,
 					LineNumber: 1,
@@ -506,9 +510,58 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 					MatchType:  "lexical",
 				})
 			}
-			return out, nil
 		}
 	}
+
+	return mergeSearchTiers(exactHits, rankedHits), nil
+}
+
+func mergeSearchTiers(exactHits []SearchHit, rankedHits []SearchHit) []SearchHit {
+	similarityByPath := make(map[string]float64, len(rankedHits))
+	for _, h := range rankedHits {
+		if h.Similarity > 0 {
+			similarityByPath[h.Path] = h.Similarity
+		}
+	}
+
+	out := make([]SearchHit, 0, len(exactHits)+len(rankedHits))
+	seen := make(map[string]bool, len(exactHits)+len(rankedHits))
+
+	// Tier 1: Exact Match
+	for _, h := range exactHits {
+		if seen[h.Path] {
+			continue
+		}
+		if sim, ok := similarityByPath[h.Path]; ok && h.Similarity == 0 {
+			h.Similarity = sim
+		}
+		h.MatchType = "exact"
+		seen[h.Path] = true
+		out = append(out, h)
+	}
+
+	// Tier 2: Key Word (lexical / hybrid)
+	for _, h := range rankedHits {
+		if seen[h.Path] || h.MatchType == "semantic" {
+			continue
+		}
+		seen[h.Path] = true
+		out = append(out, h)
+	}
+
+	// Tier 3: Semantic-only
+	for _, h := range rankedHits {
+		if seen[h.Path] {
+			continue
+		}
+		seen[h.Path] = true
+		out = append(out, h)
+	}
+
+	return out
+}
+
+func (d *searchDelegate) findExactMatches(ctx context.Context, active *mind.Mind, q string) ([]SearchHit, error) {
 	entries, err := active.FS.ListFiles(ctx)
 	if err != nil {
 		return nil, err
@@ -546,10 +599,16 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 				Title:      strings.TrimSuffix(path.Base(clean), ".md"),
 				LineNumber: matchedLine,
 				Snippet:    snippet,
+				MatchType:  "exact",
 			})
 		}
 	}
 	sort.Slice(hits, func(i, j int) bool {
+		iPathMatch := strings.Contains(strings.ToLower(hits[i].Path), q)
+		jPathMatch := strings.Contains(strings.ToLower(hits[j].Path), q)
+		if iPathMatch != jPathMatch {
+			return iPathMatch
+		}
 		return hits[i].Path < hits[j].Path
 	})
 	return hits, nil

@@ -56,4 +56,24 @@ describe("SearchPanel", () => {
       "3",
     );
   });
+
+  it("renders Exact match badge when hit.matchType is exact", async () => {
+    const onSearch = vi.fn().mockResolvedValue([
+      {
+        path: "notes/exact.md",
+        title: "Exact",
+        snippet: "Exact phrase match",
+        lineNumber: 1,
+        matchType: "exact",
+      },
+    ]);
+
+    render(<SearchPanel onSearch={onSearch} />);
+
+    const input = screen.getByLabelText("Search notes");
+    fireEvent.change(input, { target: { value: "Exact phrase" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(await screen.findByText("Exact match")).toBeInTheDocument();
+  });
 });

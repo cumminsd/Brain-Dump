@@ -224,11 +224,13 @@ export function SearchPanel({
                 <div style={{ fontWeight: 600 }}>{displayLabel}</div>
                 {(hit.matchType || typeof hit.similarity === "number") && (
                   <div style={{ fontSize: "10px", color: "var(--bd-link-color, #61afef)", marginTop: "2px" }}>
-                    {hit.matchType === "hybrid"
-                      ? `Keyword + Semantic${typeof hit.similarity === "number" && hit.similarity > 0 ? ` (${Math.round(hit.similarity * 100)}%)` : ""}`
-                      : hit.matchType === "semantic"
-                        ? `Semantic match${typeof hit.similarity === "number" && hit.similarity > 0 ? ` (${Math.round(hit.similarity * 100)}%)` : ""}`
-                        : "Keyword match"}
+                    {hit.matchType === "exact"
+                      ? "Exact match"
+                      : hit.matchType === "hybrid"
+                        ? `Keyword + Semantic${typeof hit.similarity === "number" && hit.similarity > 0 ? ` (${Math.round(hit.similarity * 100)}%)` : ""}`
+                        : hit.matchType === "semantic"
+                          ? `Semantic match${typeof hit.similarity === "number" && hit.similarity > 0 ? ` (${Math.round(hit.similarity * 100)}%)` : ""}`
+                          : "Keyword match"}
                   </div>
                 )}
                 <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)" }}>

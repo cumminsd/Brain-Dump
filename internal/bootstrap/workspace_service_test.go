@@ -2337,3 +2337,84 @@ func TestWorkspaceService_DeleteMovesToTrashAndRestoreRecoversFile(t *testing.T)
 		t.Fatalf("unexpected restored content: %q", doc.Content)
 	}
 }
+
+type fakeTierEmbedder struct{}
+
+func (f *fakeTierEmbedder) ModelID() string { return "fake-tier" }
+func (f *fakeTierEmbedder) Dimensions() int { return 2 }
+func (f *fakeTierEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
+	lower := strings.ToLower(text)
+	if strings.Contains(lower, "alpha beta") || strings.Contains(lower, "conceptual") || strings.Contains(lower, "alpha") {
+		return []float32{1, 0}, nil
+	}
+	return []float32{0, 1}, nil
+}
+
+func TestWorkspaceService_SearchNotesRanksExactThenKeywordThenSemantic(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	defer c.Close(ctx)
+
+	ws := c.WorkspaceService
+	if _, err := ws.CreateMind(ctx, "TierMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/semantic-only.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/semantic-only.md", "# Concept\n\nPurely conceptual overlap without the literal terms.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/keyword-only.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/keyword-only.md", "# Keyword\n\nalpha appears first, then many unrelated words before beta appears here.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/exact.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/exact.md", "# Exact\n\nContains the exact phrase alpha beta right here.\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	indexed := make(chan struct{})
+	unsub := c.EventBus.Subscribe("semantic:index", func(payload any) {
+		if m, ok := payload.(map[string]any); ok && m["state"] == "indexed" {
+			select {
+			case <-indexed:
+			default:
+				close(indexed)
+			}
+		}
+	})
+	defer unsub()
+
+	ws.SetEmbeddingProvider(&fakeTierEmbedder{})
+	if _, err := ws.SearchNotes(ctx, "alpha"); err != nil {
+		t.Fatalf("warmup SearchNotes: %v", err)
+	}
+	select {
+	case <-indexed:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for semantic:index indexed state")
+	}
+
+	hits, err := ws.SearchNotes(ctx, "alpha beta")
+	if err != nil {
+		t.Fatalf("SearchNotes: %v", err)
+	}
+	if len(hits) < 3 {
+		t.Fatalf("expected at least 3 hits (exact, keyword, semantic), got %+v", hits)
+	}
+	if hits[0].Path != "notes/exact.md" || hits[0].MatchType != "exact" {
+		t.Fatalf("expected hits[0] to be notes/exact.md with MatchType=exact, got %+v", hits[0])
+	}
+	if hits[1].Path != "notes/keyword-only.md" || (hits[1].MatchType != "hybrid" && hits[1].MatchType != "lexical") {
+		t.Fatalf("expected hits[1] to be notes/keyword-only.md with keyword/hybrid MatchType, got %+v", hits[1])
+	}
+	if hits[2].Path != "notes/semantic-only.md" || hits[2].MatchType != "semantic" {
+		t.Fatalf("expected hits[2] to be notes/semantic-only.md with MatchType=semantic, got %+v", hits[2])
+	}
+}
