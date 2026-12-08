@@ -2350,4 +2350,359 @@ describe("Brain Dump Workspace Shell", () => {
     expect(await screen.findByText(/Restored content\./i)).toBeInTheDocument();
     expect(loadWorkspaceSession).toHaveBeenCalledWith("/tmp/Personal", "main");
   });
+
+  it("wires Backlinks and History drawers to backend data and restores snapshots", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.2.0-dev",
+        ready: true,
+        checkedAt: "2026-12-08T07:45:00Z",
+      }),
+    };
+    const restoreFileHistory = vi.fn().mockResolvedValue("# Target\n\nRestored Version 1.\n");
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: {
+          mindId: "mind-1",
+          name: "Personal",
+          rootDir: "/tmp/Personal",
+          active: true,
+        },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [
+          { name: "Target.md", path: "Notes/Target.md", isDir: false },
+          { name: "Source.md", path: "Notes/Source.md", isDir: false },
+        ],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([
+        { name: "Target.md", path: "Notes/Target.md", isDir: false },
+        { name: "Source.md", path: "Notes/Source.md", isDir: false },
+      ]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Notes/Target.md",
+        title: "Target",
+        content: "# Target\n\nCurrent Version 2.\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-07", date: "2026-12-07", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      getBacklinks: vi.fn().mockResolvedValue([
+        {
+          sourcePath: "Notes/Source.md",
+          sourceTitle: "Source",
+          lineNumber: 3,
+          snippet: "See [[Notes/Target]].",
+        },
+      ]),
+      listFileHistory: vi.fn().mockResolvedValue([
+        {
+          snapshotId: "snap-1",
+          createdAt: "2026-12-08T10:00:00Z",
+          sha256: "abc123def456",
+          summary: "25 bytes",
+        },
+      ]),
+      restoreFileHistory,
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "tab-target",
+                uri: "Notes/Target.md",
+                title: "Target",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/Current Version 2\./i)).toBeInTheDocument();
+
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-Notes/Target.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Toggle Backlinks Drawer/i }));
+    expect(await screen.findByText(/See \[\[Notes\/Target\]\]\./i)).toBeInTheDocument();
+
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-Notes/Target.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Toggle History Drawer/i }));
+    const restoreBtn = await screen.findByRole("button", { name: /Restore/i });
+    fireEvent.click(restoreBtn);
+
+    await waitFor(() => {
+      expect(restoreFileHistory).toHaveBeenCalledWith("Notes/Target.md", "snap-1");
+    });
+    expect(await screen.findByText(/Restored Version 1\./i)).toBeInTheDocument();
+  });
+
+  it("live-syncs open note buffers and file tree on workspace.note.saved and workspace.files.changed", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.2.0-dev",
+        ready: true,
+        checkedAt: "2026-12-08T07:46:00Z",
+      }),
+    };
+    let noteSavedListener: ((ev: { mindId?: string; relPath: string; content: string }) => void) | null = null;
+    let filesChangedListener: ((ev: { mindId?: string }) => void) | null = null;
+    const listFiles = vi
+      .fn()
+      .mockResolvedValueOnce([{ name: "Shared.md", path: "Notes/Shared.md", isDir: false }])
+      .mockResolvedValue([
+        { name: "Shared.md", path: "Notes/Shared.md", isDir: false },
+        { name: "NewFromOtherWindow.md", path: "Notes/NewFromOtherWindow.md", isDir: false },
+      ]);
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [{ name: "Shared.md", path: "Notes/Shared.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles,
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Notes/Shared.md",
+        title: "Shared",
+        content: "# Shared\n\nInitial text.\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-08", date: "2026-12-08", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      subscribeNoteSaved: (cb) => {
+        noteSavedListener = cb;
+        return () => {
+          noteSavedListener = null;
+        };
+      },
+      subscribeFilesChanged: (cb) => {
+        filesChangedListener = cb;
+        return () => {
+          filesChangedListener = null;
+        };
+      },
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "tab-shared",
+                uri: "Notes/Shared.md",
+                title: "Shared",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/Initial text\./i)).toBeInTheDocument();
+
+    act(() => {
+      noteSavedListener?.({
+        mindId: "mind-1",
+        relPath: "Notes/Shared.md",
+        content: "# Shared\n\nUpdated from detached window.\n",
+      });
+      filesChangedListener?.({ mindId: "mind-1" });
+    });
+
+    expect(await screen.findByText(/Updated from detached window\./i)).toBeInTheDocument();
+    await waitFor(() => {
+      expect(listFiles).toHaveBeenCalledTimes(2);
+    });
+  });
+
+  it("opens Trash modal from the rail and restores a deleted note", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.2.0-dev",
+        ready: true,
+        checkedAt: "2026-12-08T08:19:00Z",
+      }),
+    };
+    const restoreFromTrash = vi.fn().mockResolvedValue("Notes/Deleted.md");
+    const listTrash = vi
+      .fn()
+      .mockResolvedValueOnce([
+        {
+          id: "trash_00000001_abc",
+          originalPath: "Notes/Deleted.md",
+          kind: "note",
+          sizeBytes: 42,
+          deletedAt: "2026-12-08T08:00:00Z",
+          purgeAfter: "2026-12-15T08:00:00Z",
+        },
+      ])
+      .mockResolvedValue([]);
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn().mockResolvedValue({
+        relPath: "Notes/Deleted.md",
+        title: "Deleted",
+        content: "# Deleted\n\nRestored!\n",
+        isEvent: false,
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-08", date: "2026-12-08", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listTrash,
+      restoreFromTrash,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    expect((await screen.findAllByText(/Personal/i)).length).toBeGreaterThan(0);
+    const trashBtn = await screen.findByRole("button", { name: /^Trash$/i });
+    fireEvent.click(trashBtn);
+
+    expect(await screen.findByText("Notes/Deleted.md")).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: /^Restore$/i }));
+
+    await waitFor(() => {
+      expect(restoreFromTrash).toHaveBeenCalledWith("trash_00000001_abc");
+    });
+    expect(await screen.findByText(/Trash is empty\./i)).toBeInTheDocument();
+  });
+
+  it("deletes a newly created unmodified event if closed immediately, but keeps it if edited", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.2.0-dev",
+        ready: true,
+        checkedAt: "2026-12-08T08:30:00Z",
+      }),
+    };
+    const deleteFile = vi.fn().mockResolvedValue(undefined);
+    const quickCapture = vi
+      .fn()
+      .mockResolvedValueOnce({
+        id: "evt-1",
+        relPath: "events/2026-12-08T08-30-00.md",
+        title: "New Event",
+        occurredAt: "2026-12-08T08:30:00Z",
+        body: "",
+        rawMarkdown: "---\ntitle: New Event\n---\n\n",
+      })
+      .mockResolvedValueOnce({
+        id: "evt-2",
+        relPath: "events/2026-12-08T08-31-00.md",
+        title: "New Event",
+        occurredAt: "2026-12-08T08:31:00Z",
+        body: "",
+        rawMarkdown: "---\ntitle: New Event\n---\n\n",
+      });
+
+    const readNote = vi.fn().mockImplementation(async (relPath: string) => ({
+      relPath,
+      title: "New Event",
+      content: "---\ntitle: New Event\n---\n\n",
+      isEvent: true,
+    }));
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true },
+        minds: [{ mindId: "mind-1", name: "Personal", rootDir: "/tmp/Personal", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote,
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture,
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-08", date: "2026-12-08", cards: [] }),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      deleteFile,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+    expect((await screen.findAllByText(/Personal/i)).length).toBeGreaterThan(0);
+
+    // 1. Accidental Ctrl+Shift+N then immediate Ctrl+W deletes the unmodified event
+    fireEvent.keyDown(window, { key: "N", ctrlKey: true, shiftKey: true });
+    const tab1 = await screen.findByTestId("workspace-tab-events/2026-12-08T08-30-00.md");
+    expect(tab1).toBeInTheDocument();
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(deleteFile).toHaveBeenCalledWith("events/2026-12-08T08-30-00.md");
+    });
+
+    // 2. Ctrl+Shift+N, edit the note, then Ctrl+W keeps the event
+    deleteFile.mockClear();
+    fireEvent.keyDown(window, { key: "N", ctrlKey: true, shiftKey: true });
+    expect(await screen.findByTestId("workspace-tab-events/2026-12-08T08-31-00.md")).toBeInTheDocument();
+
+    const editor = await screen.findByRole("textbox");
+    const cmView = EditorView.findFromDOM(editor);
+    expect(cmView).not.toBeNull();
+    act(() => {
+      cmView!.dispatch({
+        changes: { from: 0, to: cmView!.state.doc.length, insert: "---\ntitle: Standup\n---\n\nNotes here.\n" },
+      });
+    });
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId("workspace-tab-events/2026-12-08T08-31-00.md")).not.toBeInTheDocument();
+    });
+    expect(deleteFile).not.toHaveBeenCalled();
+  });
 });

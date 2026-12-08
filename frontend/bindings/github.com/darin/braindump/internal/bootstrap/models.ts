@@ -31,6 +31,16 @@ export interface AISettingsDTO {
 }
 
 /**
+ * BacklinkDTO represents an incoming WikiLink/Markdown reference to a note or event.
+ */
+export interface BacklinkDTO {
+    "sourcePath": string;
+    "sourceTitle": string;
+    "lineNumber": number;
+    "snippet": string;
+}
+
+/**
  * ExplorerFile represents a file or directory entry returned to the frontend explorer.
  */
 export interface ExplorerFile {
@@ -54,6 +64,16 @@ export interface HealthReport {
     "activeMindId"?: string;
     "sqliteOk"?: boolean | null;
     "syncState"?: string;
+}
+
+/**
+ * HistorySnapshotDTO represents a 30-day local version history snapshot for a file.
+ */
+export interface HistorySnapshotDTO {
+    "snapshotId": string;
+    "createdAt": string;
+    "sha256": string;
+    "summary"?: string;
 }
 
 /**
@@ -213,6 +233,18 @@ export interface SyncStatusDTO {
 export interface SyncTestResultDTO {
     "ok": boolean;
     "message": string;
+}
+
+/**
+ * TrashItemDTO represents a soft-deleted file recoverable from .braindump/trash/.
+ */
+export interface TrashItemDTO {
+    "id": string;
+    "originalPath": string;
+    "kind": string;
+    "sizeBytes": number;
+    "deletedAt": string;
+    "purgeAfter": string;
 }
 
 /**

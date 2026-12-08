@@ -27,6 +27,9 @@ import {
 } from "./BacklinksHistoryDrawer";
 import { RichStatusBar, type RichStatusBarProps } from "./RichStatusBar";
 import { formatFileDisplayName, fromDatetimeLocalValue, type TimeFormat } from "../features/dateHelpers";
+import { QuickSwitcherModal } from "../features/QuickSwitcherModal";
+import { ShortcutsModal } from "../features/ShortcutsModal";
+import { useModalFocusGuard } from "../features/useModalFocusGuard";
 
 export interface RefactorMovedPayload {
   oldPath: string;
@@ -103,6 +106,7 @@ export interface WorkspaceLayoutProps {
   timeFormat?: TimeFormat;
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenPreferences?: () => void;
+  onOpenTrash?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
   onRefreshCalendar?: () => void;
@@ -114,6 +118,7 @@ export interface WorkspaceLayoutProps {
   requestOpenUri?: { uri: string; title?: string; seq: number } | null;
   requestRenameTab?: { oldPath: string; newPath: string; seq: number } | null;
   onOpenTabsChange?: (uris: string[]) => void;
+  onTabClosed?: (uri: string) => void;
   renderTabContent?: (
     tab: WorkspaceTab,
     helpers?: {
@@ -281,6 +286,7 @@ export function WorkspaceLayout({
   timeFormat,
   onToggleLineNumbers,
   onOpenPreferences,
+  onOpenTrash,
   onOpenMigrationWizard,
   onOpenSyncSettings,
   onRefreshCalendar,
@@ -292,11 +298,13 @@ export function WorkspaceLayout({
   requestOpenUri,
   requestRenameTab,
   onOpenTabsChange,
+  onTabClosed,
   renderTabContent,
 }: WorkspaceLayoutProps) {
   const [tabState, dispatch] = useReducer(tabReducer, undefined, () =>
     loadSavedWorkspaceTabState(windowId, mindPath, initialPanes, initialLayout),
   );
+  useModalFocusGuard();
   const [toolPanel, setToolPanel] = useState<LeftToolPanelState>(() =>
     loadSavedToolPanelState(windowId, mindPath, initialToolPanel),
   );
@@ -356,6 +364,9 @@ export function WorkspaceLayout({
     }
   }
   const [dropPreview, setDropPreview] = useState<{ paneId: string; zone: DropZone } | null>(null);
+  const [quickSwitcherOpen, setQuickSwitcherOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
+  const [focusSearchPending, setFocusSearchPending] = useState(false);
   const [openWindows, setOpenWindows] = useState<OpenWindowSummary[]>([]);
   const [mergeMenuOpen, setMergeMenuOpen] = useState(false);
   const mergeMenuRef = useRef<HTMLDivElement | null>(null);
@@ -775,6 +786,126 @@ export function WorkspaceLayout({
     });
   };
 
+  const cycleActivePaneTabRef = useRef<(direction: 1 | -1) => void>(() => {});
+  cycleActivePaneTabRef.current = (direction: 1 | -1) => {
+    if (!activePane || activePane.tabs.length <= 1) return;
+    const idx = activePane.tabs.findIndex((t) => t.isActive);
+    const currentIdx = idx >= 0 ? idx : 0;
+    const nextIdx = (currentIdx + direction + activePane.tabs.length) % activePane.tabs.length;
+    const nextTab = activePane.tabs[nextIdx];
+    if (nextTab) {
+      dispatch({ type: "ACTIVATE_TAB", paneId: activePane.paneId, tabId: nextTab.tabId });
+    }
+  };
+
+  useEffect(() => {
+    const winObj = window as unknown as { __braindumpCycleTab?: (direction: number) => void };
+    winObj.__braindumpCycleTab = (direction: number) => {
+      cycleActivePaneTabRef.current(direction < 0 ? -1 : 1);
+    };
+    return () => {
+      delete winObj.__braindumpCycleTab;
+    };
+  }, []);
+
+  const shortcutHandlerRef = useRef<(e: KeyboardEvent) => void>(() => {});
+  shortcutHandlerRef.current = (e: KeyboardEvent) => {
+    const mod = e.ctrlKey || e.metaKey;
+    if (!mod || e.altKey) {
+      return;
+    }
+    const lower = e.key.toLowerCase();
+    if ((lower === "p" || lower === "k") && !e.shiftKey) {
+      e.preventDefault();
+      setQuickSwitcherOpen((prev) => !prev);
+      return;
+    }
+    if ((e.key === "/" || e.key === "?") && !e.shiftKey) {
+      e.preventDefault();
+      setShortcutsOpen((prev) => !prev);
+      return;
+    }
+    if (!e.shiftKey && e.key >= "1" && e.key <= "9") {
+      const targetIdx = Number(e.key) - 1;
+      if (!activePane || targetIdx >= activePane.tabs.length) return;
+      e.preventDefault();
+      const targetTab = activePane.tabs[targetIdx];
+      if (targetTab) {
+        dispatch({ type: "ACTIVATE_TAB", paneId: activePane.paneId, tabId: targetTab.tabId });
+      }
+      return;
+    }
+    const isTabCycle =
+      e.key === "Tab" ||
+      e.key === "ISO_Left_Tab" ||
+      e.code === "Tab" ||
+      ((e.key === "PageDown" || e.key === "PageUp") && !e.shiftKey);
+    if (isTabCycle) {
+      if (!activePane || activePane.tabs.length <= 1) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const backward = e.shiftKey || e.key === "ISO_Left_Tab" || e.key === "PageUp";
+      cycleActivePaneTabRef.current(backward ? -1 : 1);
+      return;
+    }
+    if (lower === "w" && !e.shiftKey) {
+      if (!activePane || !activeTab || activeTab.pinned) return;
+      e.preventDefault();
+      dispatch({ type: "CLOSE_TAB", paneId: activePane.paneId, tabId: activeTab.tabId });
+      onTabClosed?.(activeTab.uri);
+      return;
+    }
+    if (e.key === "\\" && !e.shiftKey) {
+      if (!activePane) return;
+      e.preventDefault();
+      handleSplitPane(activePane.paneId, "horizontal");
+      return;
+    }
+    if (isDetachedWindow) {
+      return;
+    }
+    if (lower === "f" && e.shiftKey) {
+      e.preventDefault();
+      setToolPanel((prev) => ({ ...prev, expanded: true, activeTool: "search" }));
+      setFocusSearchPending(true);
+      return;
+    }
+    if (lower === "n" && e.shiftKey && onOpenQuickCapture) {
+      e.preventDefault();
+      onOpenQuickCapture();
+      return;
+    }
+    if (lower === "n" && !e.shiftKey) {
+      e.preventDefault();
+      setNewNotePath("");
+      setNewNoteError(null);
+      setCreatingNote(true);
+      return;
+    }
+    if (lower === "b" && !e.shiftKey) {
+      e.preventDefault();
+      setToolPanel((prev) => ({ ...prev, expanded: !prev.expanded }));
+      return;
+    }
+    if (e.key === "," && !e.shiftKey && onOpenPreferences) {
+      e.preventDefault();
+      onOpenPreferences();
+    }
+  };
+
+  useEffect(() => {
+    if (!focusSearchPending) return;
+    setFocusSearchPending(false);
+    const input = document.querySelector<HTMLInputElement>('input[aria-label="Search notes"]');
+    input?.focus();
+  }, [focusSearchPending, toolPanel.activeTool, toolPanel.expanded]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => shortcutHandlerRef.current(e);
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, []);
+
   const startSplitResize = (
     splitId: string,
     direction: "horizontal" | "vertical",
@@ -993,6 +1124,7 @@ export function WorkspaceLayout({
                   onClick={(ev) => {
                     ev.stopPropagation();
                     dispatch({ type: "CLOSE_TAB", paneId, tabId: tab.tabId });
+                    onTabClosed?.(tab.uri);
                   }}
                   style={{
                     background: "transparent",
@@ -1472,6 +1604,7 @@ export function WorkspaceLayout({
             showLineNumbers={showLineNumbers}
             onToggleLineNumbers={onToggleLineNumbers}
             onOpenPreferences={onOpenPreferences}
+            onOpenTrash={onOpenTrash}
             onOpenMigrationWizard={onOpenMigrationWizard}
             onOpenSyncSettings={onOpenSyncSettings}
             onRefreshCalendar={onRefreshCalendar}
@@ -1551,6 +1684,18 @@ export function WorkspaceLayout({
           statusBar.onOpenTodos?.();
         }}
       />
+
+      <QuickSwitcherModal
+        open={quickSwitcherOpen}
+        files={files}
+        todayDateStr={new Date().toISOString().slice(0, 10)}
+        onSelectUri={(uri, title) => {
+          dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } });
+        }}
+        onClose={() => setQuickSwitcherOpen(false)}
+      />
+
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       {tabContextMenu && (
         <div

@@ -12,7 +12,9 @@ import {
   RecorderPanel,
   SyncSettingsPanel,
   TodoBoardView,
+  TrashModal,
   useAutoSync,
+  useModalFocusGuard,
   useNoteBuffers,
   applyPreferencesToDocument,
   loadPreferences,
@@ -23,6 +25,7 @@ import {
   type DailyEventEntry,
   type MigrationExecutionResult,
   type MigrationProgress,
+  type TrashItemEntry,
   type SemanticSearchStatus,
   type UserPreferences,
   type MigrationPreviewReport,
@@ -51,7 +54,9 @@ import { DocumentViewport, createViewerDeps, detectDocumentKind, parseDocumentTa
 import {
   WorkspaceLayout,
   type ExplorerItem,
+  type FileHistorySnapshot,
   type LeftPanelSearchHit,
+  type NoteBacklinkItem,
   type PaneTabState,
   type PersistedMindWorkspacePayload,
   type WorkspaceTab,
@@ -160,6 +165,10 @@ export interface WorkspaceGateway {
   deleteFolder?: (relDir: string) => Promise<void>;
   deleteFile?: (relPath: string) => Promise<void>;
   subscribeRefactorMoved?: (handler: (event: { oldPath: string; newPath: string }) => void) => () => void;
+  subscribeNoteSaved?: (
+    handler: (event: { mindId?: string; relPath: string; content: string }) => void,
+  ) => () => void;
+  subscribeFilesChanged?: (handler: (event: { mindId?: string }) => void) => () => void;
   subscribeFilesDropped?: (
     handler: (event: {
       windowId: string;
@@ -181,6 +190,11 @@ export interface WorkspaceGateway {
   ): Promise<{ id: string; relPath: string; title: string; occurredAt: string; body: string; rawMarkdown: string }>;
   getDailyNote(dateYYYYMMDD: string): Promise<DailyNoteData>;
   listTodos(filterMode: string): Promise<BackendTodo[]>;
+  getBacklinks?: (relPath: string) => Promise<NoteBacklinkItem[]>;
+  listFileHistory?: (relPath: string) => Promise<FileHistorySnapshot[]>;
+  restoreFileHistory?: (relPath: string, snapshotId: string) => Promise<string>;
+  listTrash?: () => Promise<TrashItemEntry[]>;
+  restoreFromTrash?: (trashId: string) => Promise<string>;
   toggleTodo(
     relPath: string,
     lineNumber: number,
@@ -423,6 +437,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const openTabUrisRef = useRef<string[]>([]);
   openTabUrisRef.current = openTabUris;
   const [activeNoteUri, setActiveNoteUri] = useState<string | undefined>(undefined);
+  useModalFocusGuard();
+  const [backlinksByUri, setBacklinksByUri] = useState<Record<string, NoteBacklinkItem[]>>({});
+  const [historyByUri, setHistoryByUri] = useState<Record<string, FileHistorySnapshot[]>>({});
+  const [trashOpen, setTrashOpen] = useState(false);
+  const [trashItems, setTrashItems] = useState<TrashItemEntry[]>([]);
+  const [trashLoading, setTrashLoading] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
   const [systemThemeTick, setSystemThemeTick] = useState(0);
   const effectiveTheme = useMemo(() => {
@@ -548,6 +568,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   );
 
   const afterSaveRef = useRef<(() => Promise<void> | void) | null>(null);
+  const newlyCreatedEventsRef = useRef<Record<string, string>>({});
   const {
     noteBuffers,
     setNoteBuffers,
@@ -715,8 +736,101 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     syncKey: workspace?.activeMind?.mindId,
     onSync: runSyncPass,
   });
+  const refreshBacklinksAndHistory = useCallback(
+    async (uri: string) => {
+      if (
+        !workspaceGateway ||
+        !uri ||
+        uri.startsWith("daily://") ||
+        uri.startsWith("todos://")
+      ) {
+        return;
+      }
+      if (workspaceGateway.getBacklinks) {
+        try {
+          const links = await workspaceGateway.getBacklinks(uri);
+          if (Array.isArray(links)) {
+            setBacklinksByUri((prev) => ({ ...prev, [uri]: links }));
+          }
+        } catch {
+          // Non-fatal: backlinks drawer stays empty if index is unavailable.
+        }
+      }
+      if (workspaceGateway.listFileHistory) {
+        try {
+          const snaps = await workspaceGateway.listFileHistory(uri);
+          if (Array.isArray(snaps)) {
+            setHistoryByUri((prev) => ({ ...prev, [uri]: snaps }));
+          }
+        } catch {
+          // Non-fatal: history drawer stays empty if unavailable.
+        }
+      }
+    },
+    [workspaceGateway],
+  );
+
+  useEffect(() => {
+    for (const uri of openTabUris) {
+      void refreshBacklinksAndHistory(uri);
+    }
+  }, [openTabUris, refreshBacklinksAndHistory]);
+
+  const handleOpenTrash = useCallback(async () => {
+    setTrashOpen(true);
+    if (!workspaceGateway?.listTrash) return;
+    setTrashLoading(true);
+    try {
+      const items = await workspaceGateway.listTrash();
+      setTrashItems(Array.isArray(items) ? items : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to load trash");
+    } finally {
+      setTrashLoading(false);
+    }
+  }, [workspaceGateway]);
+
+  const handleRestoreTrashItem = useCallback(
+    async (trashId: string) => {
+      if (!workspaceGateway?.restoreFromTrash) return;
+      try {
+        const restoredPath = await workspaceGateway.restoreFromTrash(trashId);
+        if (workspaceGateway.listTrash) {
+          const items = await workspaceGateway.listTrash();
+          setTrashItems(Array.isArray(items) ? items : []);
+        }
+        await refreshWorkspaceFilesAndTodos();
+        if (restoredPath && restoredPath.toLowerCase().endsWith(".md")) {
+          queueOpenUri(restoredPath, formatTabTitle(restoredPath));
+        }
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to restore item from trash");
+      }
+    },
+    [queueOpenUri, refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
+  const handleRestoreHistorySnapshot = useCallback(
+    async (uri: string, snapshotId: string) => {
+      if (!workspaceGateway?.restoreFileHistory) return;
+      try {
+        const restored = await workspaceGateway.restoreFileHistory(uri, snapshotId);
+        setLoadedNotes((prev) => ({ ...prev, [uri]: true }));
+        setNoteBuffers((prev) => ({ ...prev, [uri]: restored }));
+        await refreshBacklinksAndHistory(uri);
+        await refreshWorkspaceFilesAndTodos();
+      } catch (err) {
+        setError(err instanceof Error ? err.message : "Failed to restore snapshot");
+      }
+    },
+    [refreshBacklinksAndHistory, refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
   afterSaveRef.current = () => {
     scheduleAutoSync();
+    for (const uri of openTabUris) {
+      void refreshBacklinksAndHistory(uri);
+    }
     return refreshWorkspaceFilesAndTodos();
   };
 
@@ -1339,6 +1453,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         return copy;
       });
       await refreshWorkspaceFilesAndTodos();
+      newlyCreatedEventsRef.current[ev.relPath] = ev.rawMarkdown;
       queueOpenUri(ev.relPath, formatTabTitle(ev.relPath));
       scheduleAutoSync();
     } catch (err: unknown) {
@@ -1384,6 +1499,48 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     },
     [openTabUris, refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
+
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeNoteSaved) {
+      return;
+    }
+    const activeMindId = workspace?.activeMind?.mindId;
+    return workspaceGateway.subscribeNoteSaved((ev) => {
+      if (ev.mindId && activeMindId && ev.mindId !== activeMindId) {
+        return;
+      }
+      if (pendingSavesRef.current[ev.relPath] !== undefined) {
+        return;
+      }
+      if (noteBuffersRef.current[ev.relPath] === ev.content) {
+        return;
+      }
+      setLoadedNotes((prev) => ({ ...prev, [ev.relPath]: true }));
+      setNoteBuffers((prev) => ({ ...prev, [ev.relPath]: ev.content }));
+      void refreshBacklinksAndHistory(ev.relPath);
+      void refreshWorkspaceFilesAndTodos();
+    });
+  }, [
+    refreshBacklinksAndHistory,
+    refreshWorkspaceFilesAndTodos,
+    setLoadedNotes,
+    setNoteBuffers,
+    workspace?.activeMind?.mindId,
+    workspaceGateway,
+  ]);
+
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeFilesChanged) {
+      return;
+    }
+    const activeMindId = workspace?.activeMind?.mindId;
+    return workspaceGateway.subscribeFilesChanged((ev) => {
+      if (ev?.mindId && activeMindId && ev.mindId !== activeMindId) {
+        return;
+      }
+      void refreshWorkspaceFilesAndTodos();
+    });
+  }, [refreshWorkspaceFilesAndTodos, workspace?.activeMind?.mindId, workspaceGateway]);
 
   useEffect(() => {
     if (!workspaceGateway?.subscribeRefactorMoved) {
@@ -2040,9 +2197,24 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         initialPanes={activeInitialPanes}
         initialLayout={activeInitialLayout}
         initialToolPanel={activeInitialToolPanel}
+        backlinksByUri={backlinksByUri}
+        historyByUri={historyByUri}
+        onRestoreHistorySnapshot={(uri, snapshotId) => {
+          void handleRestoreHistorySnapshot(uri, snapshotId);
+        }}
         requestOpenUri={requestOpenUri}
         requestRenameTab={requestRenameTab}
         onOpenTabsChange={setOpenTabUris}
+        onTabClosed={(uri) => {
+          const initialMarkdown = newlyCreatedEventsRef.current[uri];
+          if (initialMarkdown !== undefined) {
+            delete newlyCreatedEventsRef.current[uri];
+            const currentMarkdown = noteBuffersRef.current[uri];
+            if (currentMarkdown === undefined || currentMarkdown === initialMarkdown) {
+              void handleDeleteFile(uri);
+            }
+          }
+        }}
         gateway={workspaceLayoutGateway}
         onCreateNote={workspaceGateway ? handleCreateNote : undefined}
         onCreateFolder={workspaceGateway?.createFolder ? handleCreateFolder : undefined}
@@ -2070,6 +2242,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           setPreferencesInitialGroup("general");
           setPreferencesOpen(true);
         }}
+        onOpenTrash={workspaceGateway?.listTrash ? () => void handleOpenTrash() : undefined}
         onRefreshCalendar={workspaceGateway ? () => void refreshWorkspaceFilesAndTodos() : undefined}
         onOpenMigrationWizard={
           workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
@@ -2373,6 +2546,13 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         }
         renderPluginsPanel={renderPluginsSection}
         onClose={() => setPreferencesOpen(false)}
+      />
+      <TrashModal
+        open={trashOpen}
+        loading={trashLoading}
+        items={trashItems}
+        onRestore={(id) => void handleRestoreTrashItem(id)}
+        onClose={() => setTrashOpen(false)}
       />
       <MindManagerModal
         isOpen={mindManagerOpen}

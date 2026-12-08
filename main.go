@@ -110,6 +110,7 @@ func (d *wailsWindowDriver) snapshotWindow(id string, win *application.WebviewWi
 	if win == nil {
 		return
 	}
+	installCtrlTabInterceptor(win)
 	x, y := win.Position()
 	w, h := win.Size()
 
@@ -200,6 +201,7 @@ func (d *wailsWindowDriver) registerWindow(id string, win *application.WebviewWi
 	if win == nil {
 		return
 	}
+	installCtrlTabInterceptor(win)
 	for _, ev := range []events.WindowEventType{
 		events.Common.WindowDidMove,
 		events.Common.WindowDidResize,

@@ -264,6 +264,240 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(screen.getByRole("menuitem", { name: /Undock to New Window/i })).toBeInTheDocument();
   });
 
+  it("supports global daily-driver keyboard shortcuts (Ctrl+P, Ctrl+Tab, Ctrl+W, Ctrl+\\, Ctrl+B, Ctrl+N, Ctrl+,)", () => {
+    const onOpenPreferences = vi.fn();
+    render(
+      <WorkspaceLayout
+        mindName="Brain Dump"
+        mindPath="/minds/shortcuts"
+        files={[
+          { path: "Alpha.md", name: "Alpha.md" },
+          { path: "Beta.md", name: "Beta.md" },
+        ]}
+        initialPanes={[
+          {
+            paneId: "pane-left",
+            tabs: [
+              {
+                tabId: "tab-alpha",
+                uri: "Alpha.md",
+                title: "Alpha",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        onCreateNote={vi.fn()}
+        onOpenPreferences={onOpenPreferences}
+        statusBar={{
+          saveState: "saved",
+          syncStatus: { state: "disabled", label: "Local Only" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    // Ctrl+P opens Quick Switcher and opens Beta.md
+    fireEvent.keyDown(window, { key: "p", ctrlKey: true });
+    const input = screen.getByLabelText("Quick Switcher Query");
+    fireEvent.change(input, { target: { value: "Beta" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(screen.getByTestId("workspace-tab-Beta.md")).toBeInTheDocument();
+
+    // Ctrl+Tab cycles back to Alpha.md and again to Beta.md even if child editor stops bubble propagation
+    const paneBody = screen.getByTestId("workspace-pane-body-pane-left");
+    const editorHost = document.createElement("div");
+    editorHost.tabIndex = 0;
+    editorHost.addEventListener("keydown", (ev) => ev.stopPropagation());
+    paneBody.appendChild(editorHost);
+    editorHost.focus();
+
+    fireEvent.keyDown(editorHost, { key: "Tab", ctrlKey: true });
+    expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(editorHost, { key: "Tab", ctrlKey: true });
+    expect(screen.getByTestId("workspace-tab-Beta.md")).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(editorHost, { key: "Tab", ctrlKey: true, shiftKey: true });
+    expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
+    // Linux X11/GTK emits ISO_Left_Tab for Ctrl+Shift+Tab
+    fireEvent.keyDown(editorHost, { key: "ISO_Left_Tab", code: "Tab", ctrlKey: true, shiftKey: true });
+    expect(screen.getByTestId("workspace-tab-Beta.md")).toHaveAttribute("aria-selected", "true");
+    // Ctrl+PageUp / Ctrl+PageDown also cycle tabs without GTK focus conflicts
+    fireEvent.keyDown(editorHost, { key: "PageUp", ctrlKey: true });
+    expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(editorHost, { key: "PageDown", ctrlKey: true });
+    expect(screen.getByTestId("workspace-tab-Beta.md")).toHaveAttribute("aria-selected", "true");
+    fireEvent.keyDown(editorHost, { key: "PageUp", ctrlKey: true });
+    expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
+
+    // Ctrl+\ splits pane horizontally (moves active tab Alpha.md into new split pane)
+    fireEvent.keyDown(window, { key: "\\", ctrlKey: true });
+    expect(screen.getAllByTestId(/^workspace-pane-pane-/).length).toBe(2);
+
+    // Ctrl+W closes active unpinned tab
+    fireEvent.keyDown(window, { key: "w", ctrlKey: true });
+    expect(screen.queryByTestId("workspace-tab-Alpha.md")).not.toBeInTheDocument();
+
+    // Ctrl+B toggles left tool panel drawer
+    const calendarTab = screen.getByRole("button", { name: /^Calendar$/i });
+    expect(calendarTab).toHaveAttribute("aria-pressed", "true");
+    fireEvent.keyDown(window, { key: "b", ctrlKey: true });
+    expect(calendarTab).toHaveAttribute("aria-pressed", "false");
+
+    // Ctrl+, opens Preferences
+    fireEvent.keyDown(window, { key: ",", ctrlKey: true });
+    expect(onOpenPreferences).toHaveBeenCalledTimes(1);
+
+    // Ctrl+N opens New Note modal
+    fireEvent.keyDown(window, { key: "n", ctrlKey: true });
+    expect(screen.getByLabelText("Note path")).toBeInTheDocument();
+  });
+
+  it("supports Ctrl+Shift+F (global search), Ctrl+Shift+N (Quick Capture), Ctrl+1..9, and Ctrl+/ (Shortcuts)", () => {
+    const onOpenQuickCapture = vi.fn();
+    render(
+      <WorkspaceLayout
+        mindName="Brain Dump"
+        mindPath="/minds/more-shortcuts"
+        files={[
+          { path: "Alpha.md", name: "Alpha.md" },
+          { path: "Beta.md", name: "Beta.md" },
+        ]}
+        initialPanes={[
+          {
+            paneId: "pane-left",
+            tabs: [
+              {
+                tabId: "tab-alpha",
+                uri: "Alpha.md",
+                title: "Alpha",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "tab-beta",
+                uri: "Beta.md",
+                title: "Beta",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        onOpenQuickCapture={onOpenQuickCapture}
+        statusBar={{
+          saveState: "saved",
+          syncStatus: { state: "disabled", label: "Local Only" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    // Ctrl+2 jumps to 2nd tab
+    fireEvent.keyDown(window, { key: "2", ctrlKey: true });
+    expect(screen.getByTestId("workspace-tab-Beta.md")).toHaveAttribute("aria-selected", "true");
+
+    // Ctrl+1 jumps to 1st tab
+    fireEvent.keyDown(window, { key: "1", ctrlKey: true });
+    expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
+
+    // Ctrl+Shift+N triggers Quick Capture
+    fireEvent.keyDown(window, { key: "N", ctrlKey: true, shiftKey: true });
+    expect(onOpenQuickCapture).toHaveBeenCalledTimes(1);
+
+    // Ctrl+Shift+F opens Search panel and focuses Search notes input
+    fireEvent.keyDown(window, { key: "F", ctrlKey: true, shiftKey: true });
+    const searchInput = screen.getByLabelText("Search notes");
+    expect(searchInput).toBeInTheDocument();
+    expect(document.activeElement).toBe(searchInput);
+
+    // Ctrl+/ opens Keyboard Shortcuts modal
+    fireEvent.keyDown(window, { key: "/", ctrlKey: true });
+    expect(screen.getByRole("dialog", { name: /Keyboard Shortcuts/i })).toBeInTheDocument();
+  });
+
+  it("moves focus out of the background editor into modal dialogs immediately on open", async () => {
+    render(
+      <WorkspaceLayout
+        mindName="Brain Dump"
+        mindPath="/minds/focus"
+        files={[{ path: "Alpha.md", name: "Alpha.md" }]}
+        initialPanes={[
+          {
+            paneId: "pane-left",
+            tabs: [
+              {
+                tabId: "tab-alpha",
+                uri: "Alpha.md",
+                title: "Alpha",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        onCreateNote={vi.fn()}
+        onCreateFolder={vi.fn()}
+        onDeleteFile={vi.fn()}
+        statusBar={{
+          saveState: "saved",
+          syncStatus: { state: "disabled", label: "Local Only" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    const paneBody = screen.getByTestId("workspace-pane-body-pane-left");
+    const editorHost = document.createElement("div");
+    editorHost.tabIndex = 0;
+    paneBody.appendChild(editorHost);
+
+    // 1. New Note (Ctrl+N) steals focus from background editor immediately
+    editorHost.focus();
+    expect(document.activeElement).toBe(editorHost);
+    fireEvent.keyDown(editorHost, { key: "n", ctrlKey: true });
+    expect(document.activeElement).toBe(screen.getByLabelText("Note path"));
+    fireEvent.click(screen.getByRole("button", { name: /Close New Note/i }));
+
+    // 2. Quick Switcher (Ctrl+P) steals focus from background editor immediately
+    editorHost.focus();
+    fireEvent.keyDown(editorHost, { key: "p", ctrlKey: true });
+    expect(document.activeElement).toBe(screen.getByLabelText("Quick Switcher Query"));
+    fireEvent.keyDown(screen.getByLabelText("Quick Switcher Query"), { key: "Escape" });
+
+    // 3. Delete File confirmation dialog (button-only dialog) blurs background editor immediately
+    editorHost.focus();
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-Alpha.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+    const deleteDialog = screen.getByRole("dialog", { name: /Delete/i });
+    await waitFor(() => {
+      expect(deleteDialog.contains(document.activeElement)).toBe(true);
+    });
+    expect(document.activeElement).not.toBe(editorHost);
+  });
+
   describe("window operation failures", () => {
     const statusBar = {
       saveState: "saved" as const,

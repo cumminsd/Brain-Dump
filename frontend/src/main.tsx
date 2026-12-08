@@ -70,6 +70,12 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   toggleTodo: (relPath, lineNumber, lineFingerprint, checked) =>
     Call.ByName(`${WORKSPACE_SVC}.ToggleTodo`, relPath, lineNumber, lineFingerprint, checked),
   searchNotes: (query) => Call.ByName(`${WORKSPACE_SVC}.SearchNotes`, query),
+  getBacklinks: (relPath) => Call.ByName(`${WORKSPACE_SVC}.GetBacklinks`, relPath),
+  listFileHistory: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ListFileHistory`, relPath),
+  restoreFileHistory: (relPath, snapshotID) =>
+    Call.ByName(`${WORKSPACE_SVC}.RestoreFileHistory`, relPath, snapshotID),
+  listTrash: () => Call.ByName(`${WORKSPACE_SVC}.ListTrash`),
+  restoreFromTrash: (trashID) => Call.ByName(`${WORKSPACE_SVC}.RestoreFromTrash`, trashID),
   rescheduleEvent: (oldEventPath, newOccurredAtISO) =>
     Call.ByName(`${WORKSPACE_SVC}.RescheduleEvent`, oldEventPath, newOccurredAtISO),
   resolveWikiLink: (target) => Call.ByName(`${WORKSPACE_SVC}.ResolveWikiLink`, target),
@@ -225,6 +231,35 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     const cancel = Events.On("workspace.windows.changed", (ev: { data?: unknown }) => {
       if (Array.isArray(ev?.data)) {
         handler(ev.data as Parameters<typeof handler>[0]);
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
+  subscribeNoteSaved: (handler) => {
+    const cancel = Events.On("workspace.note.saved", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        const data = ev.data as { mindId?: string; relPath?: string; content?: string };
+        if (data.relPath && typeof data.content === "string") {
+          handler({ mindId: data.mindId, relPath: data.relPath, content: data.content });
+        }
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
+  subscribeFilesChanged: (handler) => {
+    const cancel = Events.On("workspace.files.changed", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(ev.data as { mindId?: string });
+      } else {
+        handler({});
       }
     });
     return () => {

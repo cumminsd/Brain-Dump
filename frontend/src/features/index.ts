@@ -12,6 +12,10 @@ export {
 } from "./FrontmatterModal";
 export { NoteEventsFooter } from "./NoteEventsFooter";
 export { QuickCaptureModal } from "./QuickCaptureModal";
+export { QuickSwitcherModal, type QuickSwitcherModalProps } from "./QuickSwitcherModal";
+export { ShortcutsModal, type ShortcutsModalProps } from "./ShortcutsModal";
+export { TrashModal, type TrashItemEntry, type TrashModalProps } from "./TrashModal";
+export { useModalFocusGuard } from "./useModalFocusGuard";
 export { MigrationWizardModal } from "./MigrationWizardModal";
 export { MindManagerModal, type MindManagerModalProps, type MindSummaryItem } from "./MindManagerModal";
 export { ConflictResolutionModal } from "./ConflictResolutionModal";

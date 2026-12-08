@@ -2186,3 +2186,154 @@ func TestWorkspaceService_ResolveSyncConflictsWithMerge(t *testing.T) {
 		t.Fatalf("unexpected merged note content: %q", noteContent.Content)
 	}
 }
+
+func TestWorkspaceService_GetBacklinksAndFileHistoryRestore(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	ws := c.WorkspaceService
+
+	if _, err := ws.CreateMind(ctx, "Work"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/Target.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/Target.md", "# Target\n\nVersion 1.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/Target.md", "# Target\n\nVersion 2.\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := ws.CreateNote(ctx, "notes/Source.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/Source.md", "# Source\n\nReference to [[notes/Target|Target]].\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	// Ensure SQLite index is up to date (e.g. via SearchNotes or EnsureIndexer)
+	if _, err := ws.SearchNotes(ctx, "Target"); err != nil {
+		t.Fatal(err)
+	}
+
+	backlinks, err := ws.GetBacklinks(ctx, "notes/Target.md")
+	if err != nil {
+		t.Fatalf("GetBacklinks: %v", err)
+	}
+	if len(backlinks) != 1 || backlinks[0].SourcePath != "notes/Source.md" || backlinks[0].LineNumber != 3 {
+		t.Fatalf("expected 1 backlink from notes/Source.md:3, got %+v", backlinks)
+	}
+	if !strings.Contains(backlinks[0].Snippet, "[[notes/Target") {
+		t.Fatalf("expected snippet to contain link, got %q", backlinks[0].Snippet)
+	}
+
+	snaps, err := ws.ListFileHistory(ctx, "notes/Target.md")
+	if err != nil {
+		t.Fatalf("ListFileHistory: %v", err)
+	}
+	if len(snaps) < 2 {
+		t.Fatalf("expected at least 2 history snapshots for notes/Target.md, got %d", len(snaps))
+	}
+
+	// Oldest snapshot is Version 1 (snaps are newest-first)
+	oldest := snaps[len(snaps)-1]
+	restored, err := ws.RestoreFileHistory(ctx, "notes/Target.md", oldest.SnapshotID)
+	if err != nil {
+		t.Fatalf("RestoreFileHistory: %v", err)
+	}
+	if restored != "# Target\n\nVersion 1.\n" {
+		t.Fatalf("expected Version 1 restored, got %q", restored)
+	}
+	readBack, err := ws.ReadNote(ctx, "notes/Target.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if readBack.Content != "# Target\n\nVersion 1.\n" {
+		t.Fatalf("expected file on disk updated to Version 1, got %q", readBack.Content)
+	}
+}
+
+func TestWorkspaceService_EmitsNoteSavedAndFilesChangedEvents(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	ws := c.WorkspaceService
+
+	var savedEvents []bootstrap.NoteSavedEvent
+	var filesChangedCount int
+	unsubSaved := c.EventBus.Subscribe(bootstrap.TopicNoteSaved, func(p any) {
+		if ev, ok := p.(bootstrap.NoteSavedEvent); ok {
+			savedEvents = append(savedEvents, ev)
+		}
+	})
+	defer unsubSaved()
+	unsubFiles := c.EventBus.Subscribe(bootstrap.TopicFilesChanged, func(any) {
+		filesChangedCount++
+	})
+	defer unsubFiles()
+
+	if _, err := ws.CreateMind(ctx, "Sync"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/Live.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/Live.md", "# Live\n\nSynced across windows.\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	if len(savedEvents) != 1 || savedEvents[0].RelPath != "notes/Live.md" || savedEvents[0].Content != "# Live\n\nSynced across windows.\n" {
+		t.Fatalf("expected 1 NoteSavedEvent for notes/Live.md, got %+v", savedEvents)
+	}
+	if filesChangedCount < 1 {
+		t.Fatalf("expected TopicFilesChanged emitted on CreateNote, got %d", filesChangedCount)
+	}
+}
+
+func TestWorkspaceService_DeleteMovesToTrashAndRestoreRecoversFile(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	ws := c.WorkspaceService
+
+	if _, err := ws.CreateMind(ctx, "Trash"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/RecoverMe.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "notes/RecoverMe.md", "# Recover Me\n\nImportant text.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.DeleteFile(ctx, "notes/RecoverMe.md"); err != nil {
+		t.Fatalf("DeleteFile: %v", err)
+	}
+	if _, err := ws.ReadNote(ctx, "notes/RecoverMe.md"); err == nil {
+		t.Fatal("expected deleted note to be unreadable before restore")
+	}
+
+	items, err := ws.ListTrash(ctx)
+	if err != nil {
+		t.Fatalf("ListTrash: %v", err)
+	}
+	if len(items) != 1 || items[0].OriginalPath != "notes/RecoverMe.md" {
+		t.Fatalf("expected 1 trash item for notes/RecoverMe.md, got %+v", items)
+	}
+
+	restoredPath, err := ws.RestoreFromTrash(ctx, items[0].ID)
+	if err != nil {
+		t.Fatalf("RestoreFromTrash: %v", err)
+	}
+	if restoredPath != "notes/RecoverMe.md" {
+		t.Fatalf("expected restored path notes/RecoverMe.md, got %q", restoredPath)
+	}
+	doc, err := ws.ReadNote(ctx, "notes/RecoverMe.md")
+	if err != nil {
+		t.Fatalf("ReadNote after restore: %v", err)
+	}
+	if doc.Content != "# Recover Me\n\nImportant text.\n" {
+		t.Fatalf("unexpected restored content: %q", doc.Content)
+	}
+}

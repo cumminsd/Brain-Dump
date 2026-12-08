@@ -60,6 +60,7 @@ export interface LeftToolPanelProps {
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenPreferences?: () => void;
+  onOpenTrash?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
   onNewNote?: (initialFolder?: string) => void;
@@ -126,6 +127,7 @@ export function LeftToolPanel({
   showLineNumbers = false,
   onToggleLineNumbers,
   onOpenPreferences,
+  onOpenTrash,
   onOpenMigrationWizard,
   onOpenSyncSettings,
   onNewNote,
@@ -300,34 +302,66 @@ export function LeftToolPanel({
           const isActive = state.activeTool === tool.id && state.expanded;
           const isBottomSettings = tool.id === "settings";
           return (
-            <button
+            <div
               key={tool.id}
-              type="button"
-              aria-label={tool.label}
-              aria-pressed={isActive}
-              title={tool.label}
-              onClick={() => handleToolClick(tool.id)}
               style={{
                 width: "100%",
-                height: "34px",
                 marginTop: isBottomSettings ? "auto" : undefined,
-                background: "transparent",
-                border: "none",
-                borderLeft: isActive ? "2px solid var(--bd-link-color, #61afef)" : "2px solid transparent",
-                color:
-                  tool.id === "recorder" && isRecording
-                    ? "var(--bd-danger-text, #e06c75)"
-                    : isActive
-                      ? "var(--bd-text-strong, #ffffff)"
-                      : "var(--bd-text-muted, #9da5b4)",
-                cursor: "pointer",
-                fontSize: "16px",
+                display: "flex",
+                flexDirection: "column",
+                alignItems: "center",
+                gap: "10px",
               }}
             >
-              <span>
-                <ThemeIcon name={tool.icon} size={17} />
-              </span>
-            </button>
+              {isBottomSettings && onOpenTrash && (
+                <button
+                  type="button"
+                  aria-label="Trash"
+                  title="Trash"
+                  onClick={onOpenTrash}
+                  style={{
+                    width: "100%",
+                    height: "34px",
+                    background: "transparent",
+                    border: "none",
+                    borderLeft: "2px solid transparent",
+                    color: "var(--bd-text-muted, #9da5b4)",
+                    cursor: "pointer",
+                    fontSize: "16px",
+                  }}
+                >
+                  <span>
+                    <ThemeIcon name="trash" size={17} />
+                  </span>
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label={tool.label}
+                aria-pressed={isActive}
+                title={tool.label}
+                onClick={() => handleToolClick(tool.id)}
+                style={{
+                  width: "100%",
+                  height: "34px",
+                  background: "transparent",
+                  border: "none",
+                  borderLeft: isActive ? "2px solid var(--bd-link-color, #61afef)" : "2px solid transparent",
+                  color:
+                    tool.id === "recorder" && isRecording
+                      ? "var(--bd-danger-text, #e06c75)"
+                      : isActive
+                        ? "var(--bd-text-strong, #ffffff)"
+                        : "var(--bd-text-muted, #9da5b4)",
+                  cursor: "pointer",
+                  fontSize: "16px",
+                }}
+              >
+                <span>
+                  <ThemeIcon name={tool.icon} size={17} />
+                </span>
+              </button>
+            </div>
           );
         })}
         {pluginRailPanels.map((panel) => {

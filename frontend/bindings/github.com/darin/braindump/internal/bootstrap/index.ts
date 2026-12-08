@@ -12,8 +12,10 @@ export {
 
 export type {
     AISettingsDTO,
+    BacklinkDTO,
     ExplorerFile,
     HealthReport,
+    HistorySnapshotDTO,
     ImportedAssetDTO,
     LoadWorkspaceSessionResult,
     MigrationExecutionResult,
@@ -28,6 +30,7 @@ export type {
     SyncSettingsDTO,
     SyncStatusDTO,
     SyncTestResultDTO,
+    TrashItemDTO,
     UndockPaneRequest,
     UndockPaneResult,
     WorkspaceState

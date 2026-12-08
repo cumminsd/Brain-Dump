@@ -103,6 +103,9 @@ func (s *WorkspaceService) Close(ctx context.Context) error {
 	if err := s.search.closeAll(); err != nil {
 		errs = append(errs, err)
 	}
+	if err := s.closeAllHistoryServices(); err != nil {
+		errs = append(errs, err)
+	}
 
 	s.logger.Info("workspace local teardown completed", "durationMs", s.clock.Now().Sub(localStart).Milliseconds())
 

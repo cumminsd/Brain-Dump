@@ -158,6 +158,13 @@ export function GetAISettings(): $CancellablePromise<$models.AISettingsDTO> {
 }
 
 /**
+ * GetBacklinks returns incoming WikiLink/Markdown references to relPath from SQLite.
+ */
+export function GetBacklinks(relPath: string): $CancellablePromise<$models.BacklinkDTO[] | null> {
+    return $Call.ByID(4269168648, relPath);
+}
+
+/**
  * GetDailyNote compiles the chronological Daily Note for YYYY-MM-DD.
  */
 export function GetDailyNote(dateYYYYMMDD: string): $CancellablePromise<events$0.DailyNote> {
@@ -228,6 +235,13 @@ export function InvokePlugin(pluginID: string, fnName: string, payload: string):
 }
 
 /**
+ * ListFileHistory returns 30-day zstd-compressed version history snapshots for relPath, newest first.
+ */
+export function ListFileHistory(relPath: string): $CancellablePromise<$models.HistorySnapshotDTO[] | null> {
+    return $Call.ByID(772761078, relPath);
+}
+
+/**
  * ListFiles returns visible files and folders in the active Mind (excluding .braindump/).
  */
 export function ListFiles(): $CancellablePromise<$models.ExplorerFile[] | null> {
@@ -246,6 +260,13 @@ export function ListPlugins(): $CancellablePromise<plugins$0.PluginSummary[] | n
  */
 export function ListTodos(filterMode: string): $CancellablePromise<todos$0.Todo[] | null> {
     return $Call.ByID(1211682041, filterMode);
+}
+
+/**
+ * ListTrash returns all recoverable soft-deleted files in .braindump/trash/.
+ */
+export function ListTrash(): $CancellablePromise<$models.TrashItemDTO[] | null> {
+    return $Call.ByID(271292914);
 }
 
 /**
@@ -330,6 +351,20 @@ export function ResolveSyncConflictsWithMerge(resolutions: { [_ in string]?: str
  */
 export function ResolveWikiLink(target: string): $CancellablePromise<string> {
     return $Call.ByID(3313480656, target);
+}
+
+/**
+ * RestoreFileHistory restores relPath to the given snapshotID and returns the restored content.
+ */
+export function RestoreFileHistory(relPath: string, snapshotID: string): $CancellablePromise<string> {
+    return $Call.ByID(2719444324, relPath, snapshotID);
+}
+
+/**
+ * RestoreFromTrash restores a soft-deleted file from .braindump/trash/ back to its original path.
+ */
+export function RestoreFromTrash(trashID: string): $CancellablePromise<string> {
+    return $Call.ByID(967041036, trashID);
 }
 
 /**

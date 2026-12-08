@@ -16,6 +16,8 @@ import (
 
 	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/assets"
+	"github.com/darin/braindump/internal/durability/history"
+	"github.com/darin/braindump/internal/durability/trash"
 	"github.com/darin/braindump/internal/events"
 	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/migrate"
@@ -28,6 +30,20 @@ import (
 	"github.com/darin/braindump/internal/transcriber"
 	"github.com/darin/braindump/internal/weblinks"
 )
+
+const (
+	// TopicNoteSaved is emitted when a note or event file is saved atomically.
+	TopicNoteSaved = "workspace.note.saved"
+	// TopicFilesChanged is emitted when the Mind's file/folder tree changes.
+	TopicFilesChanged = "workspace.files.changed"
+)
+
+// NoteSavedEvent carries the updated Markdown content for live cross-window buffer sync.
+type NoteSavedEvent struct {
+	MindID  string `json:"mindId"`
+	RelPath string `json:"relPath"`
+	Content string `json:"content"`
+}
 
 // ExplorerFile represents a file or directory entry returned to the frontend explorer.
 type ExplorerFile struct {
@@ -112,7 +128,37 @@ type WorkspaceService struct {
 	s3RegionClient      *http.Client
 	syncLocksMu         stdsync.Mutex
 	syncLocks           map[string]*stdsync.Mutex
+	historyMu           stdsync.Mutex
+	historyServices     map[string]*history.Service
+	trashMu             stdsync.Mutex
+	trashServices       map[string]*trash.Service
 	bgSyncWg            stdsync.WaitGroup
+}
+
+// TrashItemDTO represents a soft-deleted file recoverable from .braindump/trash/.
+type TrashItemDTO struct {
+	ID           string `json:"id"`
+	OriginalPath string `json:"originalPath"`
+	Kind         string `json:"kind"`
+	SizeBytes    int64  `json:"sizeBytes"`
+	DeletedAt    string `json:"deletedAt"`
+	PurgeAfter   string `json:"purgeAfter"`
+}
+
+// BacklinkDTO represents an incoming WikiLink/Markdown reference to a note or event.
+type BacklinkDTO struct {
+	SourcePath  string `json:"sourcePath"`
+	SourceTitle string `json:"sourceTitle"`
+	LineNumber  int    `json:"lineNumber"`
+	Snippet     string `json:"snippet"`
+}
+
+// HistorySnapshotDTO represents a 30-day local version history snapshot for a file.
+type HistorySnapshotDTO struct {
+	SnapshotID string `json:"snapshotId"`
+	CreatedAt  string `json:"createdAt"`
+	SHA256     string `json:"sha256"`
+	Summary    string `json:"summary,omitempty"`
 }
 
 // NewWorkspaceService constructs a WorkspaceService from wired domain services with default media adapters.
@@ -222,6 +268,8 @@ func NewWorkspaceServiceWithMedia(
 		s3RegionEndpoint:    strings.TrimRight(strings.TrimSpace(media.S3RegionEndpoint), "/"),
 		s3RegionClient:      s3RegionClient,
 		syncLocks:           make(map[string]*stdsync.Mutex),
+		historyServices:     make(map[string]*history.Service),
+		trashServices:       make(map[string]*trash.Service),
 	}
 	svc.assets = newAssetDelegate(clock, bus, logger, searchDel, svc)
 	return svc, nil
@@ -703,6 +751,7 @@ func (s *WorkspaceService) CreateNote(ctx context.Context, relPath string) (Note
 		s.logger.Error("create note write failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return NoteDocument{}, err
 	}
+	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	return NoteDocument{
 		RelPath: clean,
 		Title:   title,
@@ -737,6 +786,13 @@ func (s *WorkspaceService) SaveNote(ctx context.Context, relPath string, content
 		s.logger.Error("save note write failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return err
 	}
+	if histSvc, histErr := s.ensureHistoryService(active); histErr == nil {
+		if _, _, snapErr := histSvc.CaptureSnapshot(ctx, clean, []byte(content)); snapErr != nil {
+			s.logger.Warn("capture file history snapshot failed", "mindId", active.Manifest.MindID, "path", clean, "error", snapErr)
+		}
+	} else {
+		s.logger.Warn("init file history service failed", "mindId", active.Manifest.MindID, "error", histErr)
+	}
 	s.setDirtyBufferForMind(active.Manifest.MindID, clean, "", false)
 	if isEvent {
 		if err := s.eventSvc.ReconcileEventEdits(ctx, active.FS, clean, string(oldEventBytes), content, func(raw string) string {
@@ -750,6 +806,11 @@ func (s *WorkspaceService) SaveNote(ctx context.Context, relPath string, content
 			return err
 		}
 	}
+	s.bus.Emit(TopicNoteSaved, NoteSavedEvent{
+		MindID:  active.Manifest.MindID,
+		RelPath: clean,
+		Content: content,
+	})
 	return nil
 }
 
@@ -824,7 +885,11 @@ func (s *WorkspaceService) CreateFolder(ctx context.Context, relDir string) erro
 	if err != nil {
 		return err
 	}
-	return active.FS.CreateDir(ctx, clean, ports.WriteScopeUser)
+	if err := active.FS.CreateDir(ctx, clean, ports.WriteScopeUser); err != nil {
+		return err
+	}
+	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
+	return nil
 }
 
 // DeleteFolder removes a user directory, its files, and incoming WikiLinks to any deleted notes.
@@ -841,13 +906,18 @@ func (s *WorkspaceService) DeleteFolder(ctx context.Context, relDir string) erro
 	if err != nil {
 		return err
 	}
+	trashSvc, trashErr := s.ensureTrashService(active)
 	prefix := clean + "/"
 	for _, entry := range entries {
 		norm := path.Clean(strings.ReplaceAll(entry.RelPath, "\\", "/"))
 		if !strings.HasPrefix(norm, prefix) {
 			continue
 		}
-		if err := active.FS.Remove(ctx, norm, ports.WriteScopeUser); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
+		if trashErr == nil {
+			if _, delErr := trashSvc.SoftDelete(ctx, norm); delErr != nil && !errors.Is(delErr, ports.ErrFileNotFound) {
+				return delErr
+			}
+		} else if err := active.FS.Remove(ctx, norm, ports.WriteScopeUser); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
 			return err
 		}
 		if strings.HasSuffix(strings.ToLower(norm), ".md") && s.refactorSvc != nil {
@@ -856,7 +926,11 @@ func (s *WorkspaceService) DeleteFolder(ctx context.Context, relDir string) erro
 			}
 		}
 	}
-	return active.FS.RemoveDir(ctx, clean, ports.WriteScopeUser)
+	if err := active.FS.RemoveDir(ctx, clean, ports.WriteScopeUser); err != nil {
+		return err
+	}
+	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
+	return nil
 }
 
 // DeleteNote removes a user note from the active Mind and cleans up incoming links (events/ cannot be deleted directly here).
@@ -869,7 +943,16 @@ func (s *WorkspaceService) DeleteNote(ctx context.Context, relPath string) error
 	if err != nil {
 		return err
 	}
-	if err := active.FS.Remove(ctx, clean, ports.WriteScopeUser); err != nil {
+	if strings.HasPrefix(clean, "events/") {
+		return ports.ErrProtectedEventsDir
+	}
+	trashSvc, trashErr := s.ensureTrashService(active)
+	if trashErr == nil {
+		if _, err := trashSvc.SoftDelete(ctx, clean); err != nil {
+			s.logger.Error("soft-delete note failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
+			return err
+		}
+	} else if err := active.FS.Remove(ctx, clean, ports.WriteScopeUser); err != nil {
 		s.logger.Error("delete note failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return err
 	}
@@ -879,6 +962,7 @@ func (s *WorkspaceService) DeleteNote(ctx context.Context, relPath string) error
 			return linkErr
 		}
 	}
+	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	return nil
 }
 
@@ -894,6 +978,7 @@ func (s *WorkspaceService) DeleteFile(ctx context.Context, relPath string) error
 			s.logger.Error("delete event failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 			return err
 		}
+		s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 		return nil
 	}
 	return s.DeleteNote(ctx, clean)
@@ -1050,12 +1135,23 @@ func (s *WorkspaceService) ToggleTodo(
 	if err != nil {
 		return todos.Todo{}, err
 	}
-	return todoSvc.ToggleTodo(ctx, todos.ToggleRequest{
+	toggled, err := todoSvc.ToggleTodo(ctx, todos.ToggleRequest{
 		SourcePath:      clean,
 		LineNumber:      lineNumber,
 		LineFingerprint: lineFingerprint,
 		Completed:       checked,
 	})
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
+		s.bus.Emit(TopicNoteSaved, NoteSavedEvent{
+			MindID:  active.Manifest.MindID,
+			RelPath: clean,
+			Content: string(raw),
+		})
+	}
+	return toggled, nil
 }
 
 // SearchNotes performs a case-insensitive search across Markdown filenames and contents.
@@ -1189,4 +1285,197 @@ func (s *WorkspaceService) PreviewObsidianMigration(ctx context.Context, sourceD
 // ExecuteObsidianMigration creates a new Mind, migrates the Obsidian vault into it, and verifies integrity.
 func (s *WorkspaceService) ExecuteObsidianMigration(ctx context.Context, sourceDir, mindName string, scratchDecisions map[string]string) (MigrationExecutionResult, error) {
 	return s.migration.execute(ctx, sourceDir, mindName, scratchDecisions, s.createMindRecord)
+}
+
+func (s *WorkspaceService) ensureHistoryService(active *mind.Mind) (*history.Service, error) {
+	s.historyMu.Lock()
+	defer s.historyMu.Unlock()
+	if svc, ok := s.historyServices[active.Manifest.MindID]; ok {
+		return svc, nil
+	}
+	svc, err := history.NewService(active.FS, s.clock)
+	if err != nil {
+		return nil, err
+	}
+	s.historyServices[active.Manifest.MindID] = svc
+	return svc, nil
+}
+
+func (s *WorkspaceService) closeAllHistoryServices() error {
+	s.historyMu.Lock()
+	services := make([]*history.Service, 0, len(s.historyServices))
+	for id, svc := range s.historyServices {
+		services = append(services, svc)
+		delete(s.historyServices, id)
+	}
+	s.historyMu.Unlock()
+	var errs []error
+	for _, svc := range services {
+		if err := svc.Close(); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
+}
+
+// GetBacklinks returns incoming WikiLink/Markdown references to relPath from SQLite.
+func (s *WorkspaceService) GetBacklinks(ctx context.Context, relPath string) ([]BacklinkDTO, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := s.search.ensureIndexer(ctx, active)
+	if err != nil {
+		return nil, err
+	}
+	links, err := idx.GetIncomingLinks(ctx, clean)
+	if err != nil {
+		return nil, err
+	}
+	lineCache := make(map[string][]string)
+	out := make([]BacklinkDTO, 0, len(links))
+	for _, link := range links {
+		lines, ok := lineCache[link.SourcePath]
+		if !ok {
+			raw, readErr := active.FS.ReadFile(ctx, link.SourcePath)
+			if readErr == nil {
+				lines = strings.Split(string(raw), "\n")
+			}
+			lineCache[link.SourcePath] = lines
+		}
+		snippet := link.SourcePath
+		if link.LineNumber > 0 && link.LineNumber <= len(lines) {
+			trimmed := strings.TrimSpace(lines[link.LineNumber-1])
+			if trimmed != "" {
+				snippet = trimmed
+			}
+		}
+		base := path.Base(link.SourcePath)
+		title := strings.TrimSuffix(base, ".md")
+		out = append(out, BacklinkDTO{
+			SourcePath:  link.SourcePath,
+			SourceTitle: title,
+			LineNumber:  link.LineNumber,
+			Snippet:     snippet,
+		})
+	}
+	return out, nil
+}
+
+// ListFileHistory returns 30-day zstd-compressed version history snapshots for relPath, newest first.
+func (s *WorkspaceService) ListFileHistory(ctx context.Context, relPath string) ([]HistorySnapshotDTO, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return nil, err
+	}
+	histSvc, err := s.ensureHistoryService(active)
+	if err != nil {
+		return nil, err
+	}
+	snaps, err := histSvc.ListSnapshots(ctx, clean)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]HistorySnapshotDTO, 0, len(snaps))
+	for _, snap := range snaps {
+		out = append(out, HistorySnapshotDTO{
+			SnapshotID: snap.ID,
+			CreatedAt:  snap.CreatedAt.UTC().Format(time.RFC3339),
+			SHA256:     snap.SHA256,
+			Summary:    fmt.Sprintf("%d bytes", snap.SizeBytes),
+		})
+	}
+	return out, nil
+}
+
+// RestoreFileHistory restores relPath to the given snapshotID and returns the restored content.
+func (s *WorkspaceService) RestoreFileHistory(ctx context.Context, relPath, snapshotID string) (string, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return "", err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return "", err
+	}
+	histSvc, err := s.ensureHistoryService(active)
+	if err != nil {
+		return "", err
+	}
+	_, content, err := histSvc.RestoreSnapshot(ctx, strings.TrimSpace(snapshotID))
+	if err != nil {
+		return "", err
+	}
+	if err := s.SaveNote(ctx, clean, string(content)); err != nil {
+		return "", err
+	}
+	return string(content), nil
+}
+
+func (s *WorkspaceService) ensureTrashService(active *mind.Mind) (*trash.Service, error) {
+	s.trashMu.Lock()
+	defer s.trashMu.Unlock()
+	if svc, ok := s.trashServices[active.Manifest.MindID]; ok {
+		return svc, nil
+	}
+	svc, err := trash.NewService(active.FS, s.clock, nil)
+	if err != nil {
+		return nil, err
+	}
+	s.trashServices[active.Manifest.MindID] = svc
+	return svc, nil
+}
+
+// ListTrash returns all recoverable soft-deleted files in .braindump/trash/.
+func (s *WorkspaceService) ListTrash(ctx context.Context) ([]TrashItemDTO, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	trashSvc, err := s.ensureTrashService(active)
+	if err != nil {
+		return nil, err
+	}
+	items, err := trashSvc.ListTrash(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]TrashItemDTO, 0, len(items))
+	for _, it := range items {
+		out = append(out, TrashItemDTO{
+			ID:           it.ID,
+			OriginalPath: it.OriginalPath,
+			Kind:         string(it.ItemKind),
+			SizeBytes:    it.SizeBytes,
+			DeletedAt:    it.TrashedAt.UTC().Format(time.RFC3339),
+			PurgeAfter:   it.PurgeAfter.UTC().Format(time.RFC3339),
+		})
+	}
+	return out, nil
+}
+
+// RestoreFromTrash restores a soft-deleted file from .braindump/trash/ back to its original path.
+func (s *WorkspaceService) RestoreFromTrash(ctx context.Context, trashID string) (string, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return "", err
+	}
+	trashSvc, err := s.ensureTrashService(active)
+	if err != nil {
+		return "", err
+	}
+	restored, err := trashSvc.Restore(ctx, strings.TrimSpace(trashID))
+	if err != nil {
+		return "", err
+	}
+	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
+	return restored.OriginalPath, nil
 }
