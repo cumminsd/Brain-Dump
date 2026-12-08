@@ -392,6 +392,27 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(view.state.doc.toString()).toBe("> First quote line\n");
   });
 
+  it("continues a todo item when pressing Enter on a non-empty todo and exits on an empty todo", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={editorRef} value="- [ ] First todo" onChange={vi.fn()} />);
+    const view = editorRef.current!.getView()!;
+
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+    });
+
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(view.state.doc.toString()).toBe("- [ ] First todo\n- [ ] ");
+
+    // Pressing Enter again on the empty `- [ ] ` line exits the todo list
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(view.state.doc.toString()).toBe("- [ ] First todo\n");
+  });
+
   it("fills pane height on editor and drop target so drops below the last line target the end of the document", () => {
     const editorRef = createRef<MarkdownLiveEditorHandle>();
     const { container } = render(

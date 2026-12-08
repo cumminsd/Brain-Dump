@@ -360,11 +360,14 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                   key: "Enter",
                   run: (edView) => {
                     const sel = edView.state.selection.main;
-                    if (!sel.empty) return false;
+                    if (!sel.empty || isSelectionInFencedCodeBlock(edView.state.doc, sel.from, sel.to)) {
+                      return false;
+                    }
                     const line = edView.state.doc.lineAt(sel.head);
-                    const match = /^(\s*(?:>\s*)+)(.*)$/.exec(line.text);
+                    const todoMatch = /^(\s*[-*])\s+\[[ xX]\]\s*(.*)$/.exec(line.text);
+                    const quoteMatch = todoMatch ? null : /^(\s*(?:>\s*)+)(.*)$/.exec(line.text);
+                    const match = todoMatch ?? quoteMatch;
                     if (!match) return false;
-                    const rawPrefix = match[1];
                     const rest = match[2];
                     if (rest.trim().length === 0) {
                       edView.dispatch({
@@ -373,8 +376,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                       });
                       return true;
                     }
-                    const prefix = rawPrefix.endsWith(" ") ? rawPrefix : `${rawPrefix} `;
-                    const insert = `\n${prefix}`;
+                    const nextPrefix = todoMatch
+                      ? `${todoMatch[1]} [ ] `
+                      : quoteMatch![1].endsWith(" ")
+                        ? quoteMatch![1]
+                        : `${quoteMatch![1]} `;
+                    const insert = `\n${nextPrefix}`;
                     edView.dispatch({
                       changes: { from: sel.head, to: sel.head, insert },
                       selection: { anchor: sel.head + insert.length },
