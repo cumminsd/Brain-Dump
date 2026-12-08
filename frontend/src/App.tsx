@@ -2418,10 +2418,6 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             : undefined,
           openTodoCount,
           assetTrashSummary: "Assets: Clean",
-          formatStatus: {
-            ok: true,
-            message: "Format Verified",
-          },
         }}
       />
       <FrontmatterModal

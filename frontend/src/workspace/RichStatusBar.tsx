@@ -23,7 +23,7 @@ export interface RichStatusBarProps {
   recordingTimer?: string | null;
   openTodoCount: number;
   assetTrashSummary: string;
-  formatStatus: { ok: boolean; message: string };
+  formatStatus?: { ok: boolean; message: string };
   undockedWindowCount?: number;
   appVersion?: string;
   signedUpdateReady?: SignedUpdateBadge | null;
@@ -165,6 +165,14 @@ export function RichStatusBar({
           </span>
         )}
 
+        {recordingTimer && (
+          <span style={{ color: "var(--bd-danger-text, #e06c75)", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <ThemeIcon name="recorder" size={12} /> Recording Active ({recordingTimer})
+          </span>
+        )}
+      </div>
+
+      <div style={{ display: "flex", gap: "14px", alignItems: "center", justifyContent: "center" }}>
         <span
           style={{
             color: saveState === "saved" ? "var(--bd-success-text, #98c379)" : "var(--bd-pill-text, #e5c07b)",
@@ -258,28 +266,9 @@ export function RichStatusBar({
           </span>
         )}
 
-        {recordingTimer && (
-          <span style={{ color: "var(--bd-danger-text, #e06c75)", fontWeight: 600, display: "inline-flex", alignItems: "center", gap: "4px" }}>
-            <ThemeIcon name="recorder" size={12} /> Recording Active ({recordingTimer})
-          </span>
-        )}
-
-        <button
-          type="button"
-          onClick={onOpenTodos}
-          style={{
-            background: "transparent",
-            border: "none",
-            color: "var(--bd-text-muted, #9da5b4)",
-            fontSize: "inherit",
-            cursor: "pointer",
-            display: "inline-flex",
-            alignItems: "center",
-            gap: "4px",
-          }}
-        >
-          <ThemeIcon name="todos" size={12} /> {openTodoCount} Open Todos
-        </button>
+        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
+          <ThemeIcon name="trash" size={12} /> {assetTrashSummary}
+        </span>
 
         {semanticIndexState && semanticIndexState !== "disabled" && (
           <span
@@ -310,13 +299,28 @@ export function RichStatusBar({
       </div>
 
       <div style={{ display: "flex", gap: "14px", alignItems: "center" }}>
-        <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>
-          <ThemeIcon name="trash" size={12} /> {assetTrashSummary}
-        </span>
+        <button
+          type="button"
+          onClick={onOpenTodos}
+          style={{
+            background: "transparent",
+            border: "none",
+            color: "var(--bd-text-muted, #9da5b4)",
+            fontSize: "inherit",
+            cursor: "pointer",
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "4px",
+          }}
+        >
+          <ThemeIcon name="todos" size={12} /> {openTodoCount} Open Todos
+        </button>
 
-        <span style={{ color: formatStatus.ok ? "var(--bd-success-text, #98c379)" : "var(--bd-danger-text, #e06c75)", display: "inline-flex", alignItems: "center", gap: "4px" }}>
-          <ThemeIcon name={formatStatus.ok ? "check" : "warning"} size={12} /> {formatStatus.message}
-        </span>
+        {formatStatus && (
+          <span style={{ color: formatStatus.ok ? "var(--bd-success-text, #98c379)" : "var(--bd-danger-text, #e06c75)", display: "inline-flex", alignItems: "center", gap: "4px" }}>
+            <ThemeIcon name={formatStatus.ok ? "check" : "warning"} size={12} /> {formatStatus.message}
+          </span>
+        )}
 
         {undockedWindowCount > 0 && (
           <span style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}>

@@ -34,6 +34,12 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     expect(screen.getByText(/14:22/)).toBeInTheDocument();
     expect(screen.getByText(/4 Open Todos/i)).toBeInTheDocument();
     expect(screen.getByText(/Assets: Clean \(2 in 7d trash\)/i)).toBeInTheDocument();
+    const footer = screen.getByRole("contentinfo", { name: "Workspace Status Bar" });
+    expect(footer.children[0]).toHaveTextContent(/Work Mind/i);
+    expect(footer.children[1]).toHaveTextContent(/Saved \(WAL Active\)/i);
+    expect(footer.children[1]).toHaveTextContent(/1 Sync Conflict/i);
+    expect(footer.children[1]).toHaveTextContent(/Assets: Clean \(2 in 7d trash\)/i);
+    expect(footer.children[2]).toHaveTextContent(/4 Open Todos/i);
     expect(screen.getByText(/Format OK/i)).toBeInTheDocument();
     expect(screen.getByTestId("status-app-version")).toHaveTextContent("v0.1.1-dev");
 

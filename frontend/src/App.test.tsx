@@ -23,7 +23,8 @@ describe("Brain Dump Workspace Shell", () => {
 
     expect(screen.getByTestId("status-mind-name")).toHaveTextContent("Work Mind");
     expect(screen.getByLabelText("Activity Rail")).toBeInTheDocument();
-    expect(await screen.findByText(/Format Verified/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Format Verified/i)).not.toBeInTheDocument();
+    expect(await screen.findByText(/Saved \(WAL Active\)/i)).toBeInTheDocument();
     expect(fakeGateway.getHealthStatus).toHaveBeenCalledTimes(1);
   });
 
@@ -36,7 +37,7 @@ describe("Brain Dump Workspace Shell", () => {
 
     const dialog = await screen.findByRole("alertdialog", { name: /Error/i });
     expect(dialog).toHaveTextContent(/backend offline/i);
-    expect(screen.getByText(/Format Verified/i)).toBeInTheDocument();
+    expect(screen.getByTestId("status-mind-name")).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Dismiss error/i }));
     expect(screen.queryByRole("alertdialog", { name: /Error/i })).not.toBeInTheDocument();
@@ -74,7 +75,7 @@ describe("Brain Dump Workspace Shell", () => {
     };
 
     const { container } = render(<App gateway={fakeGateway} />);
-    expect(await screen.findByText(/Format Verified/i)).toBeInTheDocument();
+    expect(await screen.findByTestId("status-mind-name")).toBeInTheDocument();
 
     // Open Today's Virtual Daily Note via the default Calendar pane -> Open Daily Note
     const openTodayBtn = await screen.findByRole("button", { name: /Open Daily Note/i });
