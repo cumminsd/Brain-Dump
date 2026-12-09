@@ -1017,7 +1017,9 @@ describe("Brain Dump Workspace Shell", () => {
     fireEvent.click(screen.getByText("Linker.md"));
 
     await waitFor(() => {
-      expect(document.body.textContent).toContain("notes/Alpha");
+      const chip = document.querySelector('[data-wikilink-target="notes/Alpha"]');
+      expect(chip).not.toBeNull();
+      expect(chip?.textContent).toBe("Alpha");
     });
 
     // Simulate backend refactor.moved after Alpha.md was renamed to Alpha Prime.md
@@ -1031,7 +1033,9 @@ describe("Brain Dump Workspace Shell", () => {
 
     await waitFor(() => {
       expect(screen.getByTestId("workspace-tab-notes/Alpha Prime.md")).toBeInTheDocument();
-      expect(document.body.textContent).toContain("notes/Alpha Prime");
+      const chip = document.querySelector('[data-wikilink-target="notes/Alpha Prime"]');
+      expect(chip).not.toBeNull();
+      expect(chip?.textContent).toBe("Alpha Prime");
     });
     // Ensure only Linker.md was reloaded (oldPath was never re-read) and no error popup appeared
     expect(readNote).toHaveBeenCalledTimes(1);

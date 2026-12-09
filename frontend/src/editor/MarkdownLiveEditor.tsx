@@ -1,7 +1,7 @@
-import { defaultKeymap, history, historyKeymap } from "@codemirror/commands";
+import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { HighlightStyle, syntaxHighlighting } from "@codemirror/language";
+import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import {
   Annotation,
   Compartment,
@@ -12,7 +12,18 @@ import {
   StateField,
   Text,
 } from "@codemirror/state";
-import { Decoration, type DecorationSet, EditorView, dropCursor, keymap, lineNumbers } from "@codemirror/view";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType,
+  drawSelection,
+  dropCursor,
+  keymap,
+  lineNumbers,
+} from "@codemirror/view";
 import { tags } from "@lezer/highlight";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
@@ -29,8 +40,17 @@ import {
   type AssetImportMode,
   type ImportedAsset,
 } from "./clipboardHandler";
+import { autoCloseMarkdownExtension } from "./autoCloseMarkdown";
 import { emojiCompletionExtension } from "./emojiCompletion";
+import {
+  orderedListRenumberExtension,
+  skipOrderedListRenumber,
+} from "./orderedListRenumber";
 import { createTodoPropertyCompletionSource } from "./todoPropertyCompletion";
+import {
+  createWikiLinkCompletionSource,
+  wikiLinkAddToOptions,
+} from "./wikiLinkCompletion";
 import { HighlightToolbar } from "./HighlightToolbar";
 import {
   highlightExtension,
@@ -148,9 +168,18 @@ function buildEditorTheme(isDark: boolean, isSource = false) {
         borderLeftColor: "var(--bd-link-color, #61afef)",
         borderLeftWidth: "2px",
       },
-      ".cm-content ::selection": {
-        backgroundColor: "rgba(97, 175, 239, 0.35)",
+      ".cm-bd-selection-cursor": {
+        display: "inline-block",
+        width: "0",
+        height: "1.15em",
+        verticalAlign: "text-bottom",
+        borderLeft: "2px solid var(--bd-link-color, #61afef)",
+        pointerEvents: "none",
       },
+      ".cm-content ::selection, .cm-selectionBackground, .cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
+        {
+          backgroundColor: "rgba(97, 175, 239, 0.35)",
+        },
       ".cm-gutters": {
         backgroundColor: "var(--bd-bg-app, #181a1f)",
         color: "var(--bd-text-faint, #5c6370)",
@@ -169,12 +198,69 @@ function buildEditorTheme(isDark: boolean, isSource = false) {
       ".cm-tooltip.cm-tooltip-autocomplete": {
         backgroundColor: "var(--bd-bg-elevated, #21252b)",
         border: "1px solid var(--bd-border-strong, #3e4451)",
+        borderRadius: "8px",
         color: "var(--bd-text, #dcdfe4)",
+        fontFamily: SYSTEM_UI_FONT_FAMILY,
         fontSize: "var(--bd-font-size-system, 13px)",
+        maxWidth: "420px",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul": {
+        padding: "8px",
+        fontFamily: SYSTEM_UI_FONT_FAMILY,
+        maxHeight: "260px",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li": {
+        padding: "8px 12px",
+        borderRadius: "5px",
+        marginBottom: "8px",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li:last-child": {
+        marginBottom: "0",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li:has(.cm-bd-wiki-subtitle), .cm-tooltip.cm-tooltip-autocomplete > ul > li:has(.cm-bd-wiki-alias-icon)":
+        {
+          display: "flex",
+          flexWrap: "wrap",
+          alignItems: "center",
+          columnGap: "12px",
+          rowGap: "4px",
+        },
+      ".cm-completionIcon-wiki-file, .cm-completionIcon-wiki-alias": {
+        display: "none",
+      },
+      ".cm-tooltip.cm-tooltip-autocomplete > ul > li:has(.cm-bd-wiki-subtitle) .cm-completionLabel, .cm-tooltip.cm-tooltip-autocomplete > ul > li:has(.cm-bd-wiki-alias-icon) .cm-completionLabel":
+        {
+          order: "1",
+          fontFamily: SYSTEM_UI_FONT_FAMILY,
+          fontSize: "13px",
+          lineHeight: "1.35",
+        },
+      ".cm-tooltip-autocomplete .cm-completionMatchedText": {
+        fontWeight: "700",
+        textDecoration: "none",
+        color: isDark ? "#ffffff" : "#111827",
       },
       ".cm-tooltip-autocomplete ul li[aria-selected]": {
         backgroundColor: "rgba(97, 175, 239, 0.3)",
         color: isDark ? "#ffffff" : "#111827",
+      },
+      ".cm-bd-wiki-subtitle": {
+        order: "3",
+        flexBasis: "100%",
+        fontSize: "11px",
+        lineHeight: "1.25",
+        color: "var(--bd-text-muted, #9da5b4)",
+        whiteSpace: "nowrap",
+        overflow: "hidden",
+        textOverflow: "ellipsis",
+      },
+      ".cm-bd-wiki-alias-icon": {
+        order: "2",
+        marginLeft: "auto",
+        display: "inline-flex",
+        alignItems: "center",
+        flexShrink: "0",
+        color: "var(--bd-text-muted, #9da5b4)",
       },
     },
     { dark: isDark },
@@ -200,6 +286,44 @@ const editorDarkSourceTheme = buildEditorTheme(true, true);
 const editorLightSourceTheme = buildEditorTheme(false, true);
 
 const externalValue = Annotation.define<boolean>();
+
+class SelectionHeadCursorWidget extends WidgetType {
+  eq(): boolean {
+    return true;
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-bd-selection-cursor";
+    span.setAttribute("aria-hidden", "true");
+    return span;
+  }
+}
+
+const selectionHeadWidget = Decoration.widget({
+  widget: new SelectionHeadCursorWidget(),
+  side: 1,
+});
+
+function buildSelectionHeadDecorations(state: EditorState): DecorationSet {
+  const sel = state.selection.main;
+  if (sel.empty) return Decoration.none;
+  return Decoration.set([selectionHeadWidget.range(sel.head)]);
+}
+
+const selectionHeadCursorPlugin = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = buildSelectionHeadDecorations(view.state);
+    }
+    update(update: ViewUpdate) {
+      if (update.docChanged || update.selectionSet) {
+        this.decorations = buildSelectionHeadDecorations(update.view.state);
+      }
+    }
+  },
+  { decorations: (v) => v.decorations },
+);
 
 const hiddenEventsFooterField = StateField.define<DecorationSet>({
   create(state) {
@@ -366,9 +490,31 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                     const line = edView.state.doc.lineAt(sel.head);
                     const todoMatch = /^(\s*[-*])\s+\[[ xX]\]\s*(.*)$/.exec(line.text);
                     const quoteMatch = todoMatch ? null : /^(\s*(?:>\s*)+)(.*)$/.exec(line.text);
-                    const match = todoMatch ?? quoteMatch;
-                    if (!match) return false;
-                    const rest = match[2];
+                    const bulletMatch =
+                      todoMatch || quoteMatch ? null : /^(\s*[-*+])\s+(.*)$/.exec(line.text);
+                    const orderedMatch =
+                      todoMatch || quoteMatch || bulletMatch
+                        ? null
+                        : /^(\s*)(\d+)\.\s+(.*)$/.exec(line.text);
+
+                    let rest: string | null = null;
+                    let nextPrefix = "";
+                    if (todoMatch) {
+                      rest = todoMatch[2];
+                      nextPrefix = `${todoMatch[1]} [ ] `;
+                    } else if (quoteMatch) {
+                      rest = quoteMatch[2];
+                      nextPrefix = quoteMatch[1].endsWith(" ")
+                        ? quoteMatch[1]
+                        : `${quoteMatch[1]} `;
+                    } else if (bulletMatch) {
+                      rest = bulletMatch[2];
+                      nextPrefix = `${bulletMatch[1]} `;
+                    } else if (orderedMatch) {
+                      rest = orderedMatch[3];
+                      nextPrefix = `${orderedMatch[1]}${Number(orderedMatch[2]) + 1}. `;
+                    }
+                    if (rest === null) return false;
                     if (rest.trim().length === 0) {
                       edView.dispatch({
                         changes: { from: line.from, to: line.to, insert: "" },
@@ -376,11 +522,6 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                       });
                       return true;
                     }
-                    const nextPrefix = todoMatch
-                      ? `${todoMatch[1]} [ ] `
-                      : quoteMatch![1].endsWith(" ")
-                        ? quoteMatch![1]
-                        : `${quoteMatch![1]} `;
                     const insert = `\n${nextPrefix}`;
                     edView.dispatch({
                       changes: { from: sel.head, to: sel.head, insert },
@@ -391,7 +532,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 },
               ]),
             ),
-            keymap.of([...defaultKeymap, ...historyKeymap]),
+            indentUnit.of("  "),
+            autoCloseMarkdownExtension(),
+            orderedListRenumberExtension(),
+            keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
+            drawSelection(),
+            selectionHeadCursorPlugin,
             dropCursor(),
             EditorView.lineWrapping,
             readOnlyCompartmentRef.current.of([
@@ -483,70 +629,46 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               });
               return !touchesFooter;
             }),
-            emojiCompletionExtension([
-              (context: CompletionContext): CompletionResult | null => {
-                const match = context.matchBefore(/\[\[[^\]\n]*/);
-                if (!match) return null;
-                const query = match.text.slice(2).toLowerCase();
-                const targets = latest().availableWikiTargets ?? [];
-                if (targets.length === 0) return null;
-                const hasClosing =
-                  context.state.doc.sliceString(context.pos, context.pos + 2) === "]]";
-                const options: Array<{ label: string; apply: string }> = [];
-                for (const raw of targets) {
-                  const path = typeof raw === "string" ? raw : raw.path;
-                  const aliases = typeof raw === "string" ? [] : raw.aliases ?? [];
-                  const matchesPath = path.toLowerCase().includes(query);
-                  const matchedAlias = aliases.find((a) => a.toLowerCase().includes(query));
-                  if (!matchesPath && !matchedAlias) continue;
-                  const insertTarget = aliases.length > 0 ? `${path}|${aliases[0]}` : path;
-                  options.push({
-                    label: aliases.length > 0 ? `${aliases[0]} (${path})` : path,
-                    apply: hasClosing ? insertTarget : `${insertTarget}]]`,
-                  });
-                  if (options.length >= 12) break;
-                }
-                return {
-                  from: match.from + 2,
-                  options,
-                  validFor: /^[^\]\n]*$/,
-                };
-              },
-              (context: CompletionContext): CompletionResult | null => {
-                const match = context.matchBefore(/\/[a-z0-9_-]*/i);
-                if (!match) return null;
-                const builtInCmds = [
-                  {
-                    id: "todo",
-                    label: "New Todo",
-                    description: "Insert a todo checkbox (- [ ])",
-                    insertText: "- [ ] ",
-                  },
-                ];
-                const cmds = [...builtInCmds, ...(latest().slashCommands ?? [])];
-                const query = match.text.slice(1).toLowerCase();
-                const options = cmds
-                  .filter(
-                    (c) =>
-                      c.label.toLowerCase().includes(query) || c.id.toLowerCase().includes(query),
-                  )
-                  .map((c) => ({
-                    label: `/${c.id}`,
-                    detail: c.description ?? c.label,
-                    apply: (view: EditorView, _completion: unknown, from: number, to: number) => {
-                      view.dispatch({ changes: { from, to, insert: c.insertText } });
-                      if ("onExecute" in c && typeof c.onExecute === "function") {
-                        c.onExecute();
-                      }
+            emojiCompletionExtension(
+              [
+                createWikiLinkCompletionSource(() => latest().availableWikiTargets ?? []),
+                (context: CompletionContext): CompletionResult | null => {
+                  const match = context.matchBefore(/\/[a-z0-9_-]*/i);
+                  if (!match) return null;
+                  const builtInCmds = [
+                    {
+                      id: "todo",
+                      label: "New Todo",
+                      description: "Insert a todo checkbox (- [ ])",
+                      insertText: "- [ ] ",
                     },
-                  }));
-                if (options.length === 0) return null;
-                return { from: match.from, options };
-              },
-              createTodoPropertyCompletionSource({
-                getCategories: () => latest().availableTodoCategories ?? [],
-              }),
-            ]),
+                  ];
+                  const cmds = [...builtInCmds, ...(latest().slashCommands ?? [])];
+                  const query = match.text.slice(1).toLowerCase();
+                  const options = cmds
+                    .filter(
+                      (c) =>
+                        c.label.toLowerCase().includes(query) || c.id.toLowerCase().includes(query),
+                    )
+                    .map((c) => ({
+                      label: `/${c.id}`,
+                      detail: c.description ?? c.label,
+                      apply: (view: EditorView, _completion: unknown, from: number, to: number) => {
+                        view.dispatch({ changes: { from, to, insert: c.insertText } });
+                        if ("onExecute" in c && typeof c.onExecute === "function") {
+                          c.onExecute();
+                        }
+                      },
+                    }));
+                  if (options.length === 0) return null;
+                  return { from: match.from, options };
+                },
+                createTodoPropertyCompletionSource({
+                  getCategories: () => latest().availableTodoCategories ?? [],
+                }),
+              ],
+              { addToOptions: wikiLinkAddToOptions },
+            ),
             clipboardHandlerExtension({
               onImportClipboardAsset: initial.onImportClipboardAsset
                 ? (file, mode) => latest().onImportClipboardAsset!(file, mode)
@@ -630,7 +752,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       lastEmittedRef.current = null;
       view.dispatch({
         changes: { from: 0, to: view.state.doc.length, insert: props.value },
-        annotations: externalValue.of(true),
+        annotations: [externalValue.of(true), skipOrderedListRenumber.of(true)],
       });
     }, [props.value]);
 

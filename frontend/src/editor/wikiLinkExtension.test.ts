@@ -35,10 +35,10 @@ describe("wikiLinkExtension — Create-on-Click WikiLinks, Embeds & External Web
     // Move cursor to end of line 2 and back to line 1 — still ZERO file creation calls!
     expect(onOpenOrCreateWikiLink).not.toHaveBeenCalled();
 
-    // Check rendered chips on inactive line 2
+    // Check rendered chips on inactive line 2 (folder prefix hidden when not editing)
     const chips = parent.querySelectorAll(".cm-bd-wikilink");
     expect(chips.length).toBe(2);
-    expect(chips[0].textContent).toBe("Projects/Project-Alpha");
+    expect(chips[0].textContent).toBe("Project-Alpha");
     expect(chips[1].textContent).toBe("Sarah");
 
     // Clicking the chip invokes onOpenOrCreateWikiLink(target, { newTab: true })
@@ -174,6 +174,71 @@ describe("wikiLinkExtension — Create-on-Click WikiLinks, Embeds & External Web
     expect(onOpenOrCreateWikiLink).toHaveBeenCalledWith("events/2026-12-01T14-30-00", {
       newTab: true,
     });
+
+    view.destroy();
+  });
+
+  it("renders bare http/https URLs as clickable external links while ignoring inline code and trailing punctuation", () => {
+    const onOpenExternalUrl = vi.fn();
+    const parent = document.createElement("div");
+    const doc = [
+      "Cursor line",
+      "Visit https://example.com/docs?q=1&x=2, or http://localhost:8080. Ignore `https://code.example.com`.",
+    ].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [wikiLinkExtension({ onOpenExternalUrl })],
+      }),
+      parent,
+    });
+
+    const links = parent.querySelectorAll(".cm-bd-external-link");
+    expect(links.length).toBe(2);
+    expect(links[0].textContent).toBe("https://example.com/docs?q=1&x=2");
+    expect(links[1].textContent).toBe("http://localhost:8080");
+
+    fireEvent.click(links[0]);
+    expect(onOpenExternalUrl).toHaveBeenNthCalledWith(1, "https://example.com/docs?q=1&x=2");
+
+    fireEvent.click(links[1]);
+    expect(onOpenExternalUrl).toHaveBeenNthCalledWith(2, "http://localhost:8080");
+
+    view.destroy();
+  });
+
+  it("renders markdown links even when the target inside () has spaces, missing scheme, or garbage", () => {
+    const onOpenExternalUrl = vi.fn();
+    const parent = document.createElement("div");
+    const doc = [
+      "Cursor line",
+      "Check [Spaced Link](https://example.com/path with spaces?a=1) and [Rough](example.com/garbage<>#%).",
+    ].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [wikiLinkExtension({ onOpenExternalUrl })],
+      }),
+      parent,
+    });
+
+    const links = parent.querySelectorAll(".cm-bd-external-link");
+    expect(links.length).toBe(2);
+    expect(links[0].textContent).toBe("Spaced Link");
+    expect(links[1].textContent).toBe("Rough");
+
+    fireEvent.click(links[0]);
+    expect(onOpenExternalUrl).toHaveBeenNthCalledWith(
+      1,
+      "https://example.com/path with spaces?a=1",
+    );
+
+    fireEvent.click(links[1]);
+    expect(onOpenExternalUrl).toHaveBeenNthCalledWith(2, "example.com/garbage<>#%");
 
     view.destroy();
   });

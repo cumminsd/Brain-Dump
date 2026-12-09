@@ -413,6 +413,107 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(view.state.doc.toString()).toBe("- [ ] First todo\n");
   });
 
+  it("continues bullet and numbered list items on Enter and exits on an empty item", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={editorRef} value="  - First bullet" onChange={vi.fn()} />);
+    const view = editorRef.current!.getView()!;
+
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+    });
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(view.state.doc.toString()).toBe("  - First bullet\n  - ");
+
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(view.state.doc.toString()).toBe("  - First bullet\n");
+
+    const orderedRef = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={orderedRef} value="1. Step one" onChange={vi.fn()} />);
+    const ordView = orderedRef.current!.getView()!;
+
+    act(() => {
+      ordView.dispatch({ selection: { anchor: ordView.state.doc.length } });
+    });
+    act(() => {
+      fireEvent.keyDown(ordView.contentDOM, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(ordView.state.doc.toString()).toBe("1. Step one\n2. ");
+
+    act(() => {
+      fireEvent.keyDown(ordView.contentDOM, { key: "Enter", code: "Enter", keyCode: 13 });
+    });
+    expect(ordView.state.doc.toString()).toBe("1. Step one\n");
+  });
+
+  it("indents and outdents bullet and numbered lists with Tab and Shift-Tab without leaving the editor", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={editorRef} value={"- Bullet\n1. Numbered"} onChange={vi.fn()} />);
+    const view = editorRef.current!.getView()!;
+
+    // Cursor at end of line 1 (- Bullet)
+    act(() => {
+      view.dispatch({ selection: { anchor: 8 } });
+    });
+    const tabBullet = new KeyboardEvent("keydown", {
+      key: "Tab",
+      code: "Tab",
+      keyCode: 9,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      view.contentDOM.dispatchEvent(tabBullet);
+    });
+    expect(tabBullet.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe("  - Bullet\n1. Numbered");
+
+    // Shift-Tab outdents line 1 back
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Tab", code: "Tab", keyCode: 9, shiftKey: true });
+    });
+    expect(view.state.doc.toString()).toBe("- Bullet\n1. Numbered");
+
+    // Cursor at end of line 2 (1. Numbered)
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.length } });
+    });
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Tab", code: "Tab", keyCode: 9 });
+    });
+    expect(view.state.doc.toString()).toBe("- Bullet\n  1. Numbered");
+
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, { key: "Tab", code: "Tab", keyCode: 9, shiftKey: true });
+    });
+    expect(view.state.doc.toString()).toBe("- Bullet\n1. Numbered");
+  });
+
+  it("keeps a visible head cursor at the selection endpoint including across empty lines", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={editorRef} value={"Line 1\n\n\nLine 4"} onChange={vi.fn()} />);
+    const view = editorRef.current!.getView()!;
+
+    expect(view.dom.querySelector(".cm-bd-selection-cursor")).toBeNull();
+
+    // Select from start of Line 1 onto empty Line 3 (offset 8)
+    act(() => {
+      view.dispatch({ selection: { anchor: 0, head: 8 } });
+    });
+    const headCursor = view.dom.querySelector(".cm-bd-selection-cursor");
+    expect(headCursor).not.toBeNull();
+    expect(headCursor?.closest(".cm-line")).toBe(view.dom.querySelectorAll(".cm-line")[2]);
+
+    // Collapsing selection removes the selection-head widget (normal cursor takes over)
+    act(() => {
+      view.dispatch({ selection: { anchor: 8, head: 8 } });
+    });
+    expect(view.dom.querySelector(".cm-bd-selection-cursor")).toBeNull();
+  });
+
   it("fills pane height on editor and drop target so drops below the last line target the end of the document", () => {
     const editorRef = createRef<MarkdownLiveEditorHandle>();
     const { container } = render(

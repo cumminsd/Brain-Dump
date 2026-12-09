@@ -95,6 +95,7 @@ function filterExplorerFiles(
 export interface ExplorerPanelProps {
   files: ExplorerItem[];
   expandedFolders: string[];
+  activeUri?: string | null;
   onToggleFolder: (folderPath: string) => void;
   onOpenUri?: (uri: string, title?: string) => void;
   onNewFolder?: (parentDir: string) => void;
@@ -105,6 +106,7 @@ export interface ExplorerPanelProps {
 export function ExplorerPanel({
   files,
   expandedFolders,
+  activeUri,
   onToggleFolder,
   onOpenUri,
   onNewFolder,
@@ -332,10 +334,12 @@ export function ExplorerPanel({
                 </li>
               );
             }
+            const isSelected = Boolean(activeUri && activeUri === item.path);
             return (
               <li key={item.path}>
                 <button
                   type="button"
+                  aria-current={isSelected ? "true" : undefined}
                   draggable={Boolean(onMoveFile)}
                   onDragStart={(ev) => {
                     ev.stopPropagation();
@@ -361,10 +365,16 @@ export function ExplorerPanel({
                   style={{
                     width: "100%",
                     textAlign: "left",
-                    background: "transparent",
+                    background: isSelected ? "rgba(97, 175, 239, 0.18)" : "transparent",
                     border: "none",
-                    color: "var(--bd-text, #dcdfe4)",
-                    padding: `4px 8px 4px ${indentPx}px`,
+                    borderLeft: isSelected
+                      ? "2px solid var(--bd-link-color, #61afef)"
+                      : "2px solid transparent",
+                    color: isSelected
+                      ? "var(--bd-text-strong, #ffffff)"
+                      : "var(--bd-text, #dcdfe4)",
+                    fontWeight: isSelected ? 600 : undefined,
+                    padding: `4px 8px 4px ${Math.max(0, indentPx - 2)}px`,
                     borderRadius: "4px",
                     cursor: "pointer",
                   }}

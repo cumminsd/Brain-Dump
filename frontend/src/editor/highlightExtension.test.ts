@@ -72,6 +72,7 @@ describe("highlightExtension — Colored & Obsidian Highlights", () => {
 
   it("decorates highlights in CodeMirror 6 and supports Mod-Shift-h toggle command", () => {
     const parent = document.createElement("div");
+    parent.style.color = "rgb(220, 223, 228)";
     const initialDoc = "Review =={green}approved spec== and plain target";
     const plainFrom = initialDoc.indexOf("plain target");
     const plainTo = plainFrom + "plain target".length;
@@ -88,6 +89,7 @@ describe("highlightExtension — Colored & Obsidian Highlights", () => {
     const greenEl = parent.querySelector('[data-highlight-color="green"]');
     expect(greenEl).not.toBeNull();
     expect(greenEl?.textContent).toContain("approved spec");
+    expect(getComputedStyle(greenEl as Element).color).toBe("rgb(26, 29, 35)");
 
     // Trigger toggleHighlightCommand (bound to Mod-Shift-h) on "plain target"
     const handled = toggleHighlightCommand(view);

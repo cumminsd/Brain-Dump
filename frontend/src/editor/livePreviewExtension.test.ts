@@ -101,7 +101,11 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
       parent,
     });
 
-    expect(parent.querySelector(".cm-bd-hr")).not.toBeNull();
+    const hr = parent.querySelector(".cm-bd-hr");
+    expect(hr).not.toBeNull();
+    const style = getComputedStyle(hr as Element);
+    expect(style.marginTop).toBe("3px");
+    expect(style.marginBottom).toBe("3px");
 
     const hrPos = view.state.doc.line(2).from;
     view.dispatch({ selection: EditorSelection.cursor(hrPos) });
@@ -139,6 +143,177 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
 
     expect(lines[3].querySelector(".cm-bd-bullet")?.textContent).toBe("•");
     expect(lines[4].querySelector(".cm-bd-list-num")?.textContent).toBe("1.");
+
+    view.destroy();
+  });
+
+  it("renders subscript (~text~, <sub>text</sub>) and superscript (^text^, <sup>text</sup>) without breaking strikethrough or inline code", () => {
+    const parent = document.createElement("div");
+    const doc = [
+      "Active line",
+      "Water is H~2~O, area is x^2^, ~~struck~~, <sub>a</sub>, <sup>b</sup>, and `c^d^`.",
+    ].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const line = parent.querySelectorAll(".cm-line")[1];
+    expect(line.textContent).toBe("Water is H2O, area is x2, struck, a, b, and c^d^.");
+    const subs = Array.from(line.querySelectorAll(".cm-bd-sub")).map((el) => el.textContent);
+    const sups = Array.from(line.querySelectorAll(".cm-bd-sup")).map((el) => el.textContent);
+    expect(subs).toEqual(["2", "a"]);
+    expect(sups).toEqual(["2", "b"]);
+    expect(line.querySelector(".cm-bd-strike")?.textContent).toBe("struck");
+
+    // Moving cursor onto line 2 reveals raw Markdown
+    view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(2).from) });
+    expect(parent.querySelectorAll(".cm-line")[1].textContent).toBe(doc.split("\n")[1]);
+    view.destroy();
+  });
+
+  it("renders extended cheat-sheet syntax: emojis, footnotes, heading IDs, and definition lists", () => {
+    const parent = document.createElement("div");
+    const doc = [
+      "Active line",
+      "### Custom Heading {#custom-id}",
+      "Gone camping :tent: :joy: and `not :tent:`.",
+      "Sentence with footnote[^1].",
+      "[^1]: Footnote body.",
+      "Term",
+      ": Definition text",
+    ].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const lines = parent.querySelectorAll(".cm-line");
+    expect(lines[1].textContent).toBe("Custom Heading");
+    expect(lines[2].textContent).toBe("Gone camping ⛺ 😂 and not :tent:.");
+    expect(lines[3].querySelector(".cm-bd-footnote-ref")?.textContent).toBe("1");
+    expect(lines[4].querySelector(".cm-bd-footnote-def")?.textContent).toBe("[^1]:");
+    expect(lines[6].className).toContain("cm-bd-def-item");
+    expect(lines[6].textContent).toBe("Definition text");
+
+    view.destroy();
+  });
+
+  it("applies generous top spacing above headers except the first visible line", () => {
+    const parent = document.createElement("div");
+    const doc = ["# Top", "## Second", "### Third", "#### Fourth"].join("\n");
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const lines = parent.querySelectorAll(".cm-line");
+    expect(getComputedStyle(lines[0]).paddingTop).toBe("0px");
+    expect(getComputedStyle(lines[1]).paddingTop).toBe("30px");
+    expect(getComputedStyle(lines[2]).paddingTop).toBe("24px");
+    expect(getComputedStyle(lines[3]).paddingTop).toBe("18px");
+
+    view.dispatch({ selection: EditorSelection.cursor(doc.length) });
+    const updatedLines = parent.querySelectorAll(".cm-line");
+    expect(getComputedStyle(updatedLines[0]).paddingTop).toBe("0px");
+    view.destroy();
+  });
+
+  it("indents unordered and ordered lists across multiple nesting levels", () => {
+    const parent = document.createElement("div");
+    const doc = [
+      "Cursor line",
+      "- Level 0",
+      "  - Level 1",
+      "    - Level 2",
+      "1. Ordered 0",
+      "  1. Ordered 1",
+      "\t1. Tab ordered 1",
+    ].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const lines = parent.querySelectorAll(".cm-line");
+    expect(lines[1].className).toContain("cm-bd-list-item");
+    expect((lines[1] as HTMLElement).style.paddingLeft).toBe("18px");
+    expect(lines[1].querySelector(".cm-bd-bullet")?.textContent).toBe("•");
+
+    expect((lines[2] as HTMLElement).style.paddingLeft).toBe("40px");
+    expect(lines[2].querySelector(".cm-bd-bullet")?.textContent).toBe("◦");
+
+    expect((lines[3] as HTMLElement).style.paddingLeft).toBe("62px");
+    expect(lines[3].querySelector(".cm-bd-bullet")?.textContent).toBe("▪");
+
+    expect((lines[4] as HTMLElement).style.paddingLeft).toBe("18px");
+    expect(lines[4].querySelector(".cm-bd-list-num")?.textContent).toBe("1.");
+
+    expect((lines[5] as HTMLElement).style.paddingLeft).toBe("40px");
+    expect(lines[5].querySelector(".cm-bd-list-num")?.textContent).toBe("1.");
+
+    expect((lines[6] as HTMLElement).style.paddingLeft).toBe("40px");
+
+    view.destroy();
+  });
+
+  it("adds top and bottom spacing around list blocks without spacing between consecutive items", () => {
+    const parent = document.createElement("div");
+    const doc = [
+      "Intro paragraph",
+      "- First item",
+      "  - Middle item",
+      "- Last item",
+      "Outro paragraph",
+    ].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const lines = parent.querySelectorAll(".cm-line");
+    expect(lines[1].className).toContain("cm-bd-list-first");
+    expect(lines[1].className).not.toContain("cm-bd-list-last");
+    expect(getComputedStyle(lines[1]).paddingTop).toBe("10px");
+
+    expect(lines[2].className).not.toContain("cm-bd-list-first");
+    expect(lines[2].className).not.toContain("cm-bd-list-last");
+
+    expect(lines[3].className).toContain("cm-bd-list-last");
+    expect(lines[3].className).not.toContain("cm-bd-list-first");
+    expect(getComputedStyle(lines[3]).paddingBottom).toBe("10px");
+
+    // Moving cursor onto a list item keeps its indentation and list-boundary padding steady
+    view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(2).from + 2) });
+    const activeLines = parent.querySelectorAll(".cm-line");
+    expect(activeLines[1].className).toContain("cm-bd-list-item");
+    expect(activeLines[1].className).toContain("cm-bd-list-first");
+    expect((activeLines[1] as HTMLElement).style.paddingLeft).toBe("18px");
+    expect(activeLines[1].textContent).toBe("- First item");
 
     view.destroy();
   });

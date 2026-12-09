@@ -45,6 +45,7 @@ export interface LeftToolPanelProps {
   onOpenMindManager?: () => void;
   state: LeftToolPanelState;
   files?: ExplorerItem[];
+  activeUri?: string | null;
   openTodoCount?: number;
   isRecording?: boolean;
   timeFormat?: TimeFormat;
@@ -141,6 +142,7 @@ export function LeftToolPanel({
   semanticIndexState,
   semanticIndexProgress,
   todayDate,
+  activeUri,
 }: LeftToolPanelProps) {
   const effectiveWidth = clampDrawerWidth(state.drawerWidth);
   const [itemContextMenu, setItemContextMenu] = useState<ItemContextMenuTarget | null>(null);
@@ -457,6 +459,7 @@ export function LeftToolPanel({
             <ExplorerPanel
               files={files}
               expandedFolders={state.expandedFolders}
+              activeUri={activeUri}
               onToggleFolder={toggleFolder}
               onOpenUri={onOpenUri}
               onNewFolder={onNewFolder}

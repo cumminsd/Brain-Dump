@@ -1536,6 +1536,7 @@ export function WorkspaceLayout({
             onOpenMindManager={onOpenMindManager}
             state={toolPanel}
             files={files}
+            activeUri={activeUri}
             openTodoCount={statusBar.openTodoCount}
             semanticIndexState={statusBar.semanticIndexState}
             semanticIndexProgress={statusBar.semanticIndexProgress}

@@ -32,4 +32,29 @@ describe("ExplorerPanel", () => {
     fireEvent.click(fileBtn);
     expect(onOpenUri).toHaveBeenCalledWith("notes/alpha.md", "alpha.md");
   });
+
+  it("highlights the active file matching activeUri", () => {
+    render(
+      <ExplorerPanel
+        files={[
+          { path: "notes", name: "notes", isDir: true },
+          { path: "notes/alpha.md", name: "alpha.md" },
+          { path: "notes/beta.md", name: "beta.md" },
+        ]}
+        expandedFolders={["notes"]}
+        activeUri="notes/alpha.md"
+        onToggleFolder={vi.fn()}
+        onOpenUri={vi.fn()}
+        onOpenItemContextMenu={vi.fn()}
+      />,
+    );
+
+    const alphaBtn = screen.getByRole("button", { name: "alpha.md" });
+    const betaBtn = screen.getByRole("button", { name: "beta.md" });
+
+    expect(alphaBtn).toHaveAttribute("aria-current", "true");
+    expect(alphaBtn.style.background).not.toBe("transparent");
+    expect(betaBtn).not.toHaveAttribute("aria-current");
+    expect(betaBtn.style.background).toBe("transparent");
+  });
 });

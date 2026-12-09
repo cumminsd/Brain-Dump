@@ -23,31 +23,77 @@ import {
 } from "../blocks/highlighter";
 import { tokenizeSourceSync } from "../blocks/sourceTokenizer";
 import { createThemeIconElement } from "../theme";
+import { EMOJI_SHORTCODES } from "./emojiCompletion";
 import { inactiveViewportLines, maskInlineCode } from "./markdownScan";
+import { markdownTableExtension } from "./markdownTable";
 
 const HEADING = /^(#{1,6})[ \t]+/;
+const HEADING_ID = /[ \t]+\{#[a-zA-Z0-9_-]+\}[ \t]*$/;
 const HORIZONTAL_RULE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/;
 const BLOCKQUOTE = /^(\s*>+\s?)/;
+const DEFINITION_ITEM = /^(\s*:[ \t]+)(?=\S)/;
+const FOOTNOTE_DEF = /^(\[\^[^\]\n]+\]:)(?=[ \t]+\S)/;
+const FOOTNOTE_REF = /\[\^([^\]\n]+)\](?!:)/g;
+const EMOJI_TOKEN = /(^|[^\w:/]):([a-z0-9_+-]+):/gi;
 const UNORDERED_LIST = /^(\s*)([-*+])(\s+)(?!\[[ xX]\])/;
 const ORDERED_LIST = /^(\s*)(\d+\.)(\s+)/;
 const BOLD_ITALIC = /(\*\*\*|___)(?!\s)(.+?)(?<!\s)\1/g;
 const BOLD = /(\*\*|__)(?!\s)(.+?)(?<!\s)\1/g;
 const ITALIC = /(?<![\w*_\uE000])([*_])(?![\s*_])([^*_\n]+?)(?<![\s*_])\1(?![\w*_])/g;
 const STRIKE = /~~(?!\s)(.+?)(?<!\s)~~/g;
+const SUPERSCRIPT = /(?<!\^)\^(?!\s|\^)([^^\n]+?)(?<!\s|\^)\^(?!\^)/g;
+const SUBSCRIPT = /(?<![~\uE000])~(?!\s|~)([^~\n]+?)(?<!\s|~)~(?![~\uE000])/g;
+const HTML_SUP = /<sup>([^<\n]+?)<\/sup>/gi;
+const HTML_SUB = /<sub>([^<\n]+?)<\/sub>/gi;
 const INLINE_CODE = /(`+)(?!`)([\s\S]*?[^`])\1(?!`)/g;
 
 const hidden = Decoration.replace({});
 
+const BULLET_GLYPHS = ["•", "◦", "▪"] as const;
+
 class BulletWidget extends WidgetType {
+  constructor(private readonly level: number) {
+    super();
+  }
+  eq(other: BulletWidget): boolean {
+    return this.level === other.level;
+  }
   toDOM(): HTMLElement {
     const span = document.createElement("span");
     span.className = "cm-bd-bullet";
-    span.textContent = "•";
+    span.textContent = BULLET_GLYPHS[this.level % BULLET_GLYPHS.length];
     return span;
   }
 }
 
-const bulletWidget = Decoration.replace({ widget: new BulletWidget() });
+const bulletWidgets = BULLET_GLYPHS.map((_, idx) =>
+  Decoration.replace({ widget: new BulletWidget(idx) }),
+);
+
+class EmojiWidget extends WidgetType {
+  constructor(private readonly emoji: string) {
+    super();
+  }
+  eq(other: EmojiWidget): boolean {
+    return this.emoji === other.emoji;
+  }
+  toDOM(): HTMLElement {
+    const span = document.createElement("span");
+    span.className = "cm-bd-emoji";
+    span.textContent = this.emoji;
+    return span;
+  }
+}
+
+function listIndentLevel(leading: string): number {
+  let spaces = 0;
+  let tabs = 0;
+  for (const ch of leading) {
+    if (ch === "\t") tabs += 1;
+    else if (ch === " ") spaces += 1;
+  }
+  return tabs + Math.floor(spaces / 2);
+}
 
 function extractFenceCode(
   view: EditorView,
@@ -438,6 +484,20 @@ class HorizontalRuleWidget extends WidgetType {
 
 const horizontalRule = Decoration.replace({ widget: new HorizontalRuleWidget() });
 
+/** Hide asymmetric delimiters of `[from, to)` and style the content between them. */
+function wrappedAsym(
+  out: Range<Decoration>[],
+  from: number,
+  to: number,
+  openLen: number,
+  closeLen: number,
+  className: string,
+): void {
+  out.push(hidden.range(from, from + openLen));
+  out.push(Decoration.mark({ class: className }).range(from + openLen, to - closeLen));
+  out.push(hidden.range(to - closeLen, to));
+}
+
 /** Hide the delimiters of `[from, to)` and style the content between them. */
 function wrapped(
   out: Range<Decoration>[],
@@ -446,9 +506,7 @@ function wrapped(
   markerLength: number,
   className: string,
 ): void {
-  out.push(hidden.range(from, from + markerLength));
-  out.push(Decoration.mark({ class: className }).range(from + markerLength, to - markerLength));
-  out.push(hidden.range(to - markerLength, to));
+  wrappedAsym(out, from, to, markerLength, markerLength, className);
 }
 
 function firstVisibleLineNumber(doc: EditorState["doc"]): number {
@@ -464,12 +522,23 @@ function firstVisibleLineNumber(doc: EditorState["doc"]): number {
   return 1;
 }
 
+function isListLine(text: string): boolean {
+  return UNORDERED_LIST.test(text) || ORDERED_LIST.test(text);
+}
+
+function listBoundaryClass(doc: EditorState["doc"], lineNum: number, topLineNum: number): string {
+  const isFirst = lineNum > topLineNum && !isListLine(doc.line(lineNum - 1).text);
+  const isLast = lineNum === doc.lines || !isListLine(doc.line(lineNum + 1).text);
+  return `${isFirst ? " cm-bd-list-first" : ""}${isLast ? " cm-bd-list-last" : ""}`;
+}
+
 function decorateLine(
   text: string,
   lineFrom: number,
   isActive: boolean,
   out: Range<Decoration>[],
   isTopLine = false,
+  listBoundary = "",
 ): void {
   const heading = HEADING.exec(text);
   if (heading) {
@@ -477,6 +546,10 @@ function decorateLine(
     out.push(Decoration.line({ class: cls }).range(lineFrom));
     if (!isActive) {
       out.push(hidden.range(lineFrom, lineFrom + heading[0].length));
+      const hid = HEADING_ID.exec(text);
+      if (hid && hid.index >= heading[0].length) {
+        out.push(hidden.range(lineFrom + hid.index, lineFrom + text.length));
+      }
     }
   }
   const bq = BLOCKQUOTE.exec(text);
@@ -484,6 +557,43 @@ function decorateLine(
     out.push(Decoration.line({ class: "cm-bd-blockquote" }).range(lineFrom));
     if (!isActive) {
       out.push(hidden.range(lineFrom, lineFrom + bq[1].length));
+    }
+  }
+  const ul = UNORDERED_LIST.exec(text);
+  const ol = ul ? null : ORDERED_LIST.exec(text);
+  if (ul) {
+    const level = listIndentLevel(ul[1]);
+    out.push(
+      Decoration.line({
+        class: `cm-bd-list-item${listBoundary}`,
+        attributes: { style: `padding-left: ${18 + level * 22}px` },
+      }).range(lineFrom),
+    );
+    if (!isActive) {
+      if (ul[1].length > 0) {
+        out.push(hidden.range(lineFrom, lineFrom + ul[1].length));
+      }
+      const markerStart = lineFrom + ul[1].length;
+      out.push(
+        bulletWidgets[level % BULLET_GLYPHS.length].range(markerStart, markerStart + ul[2].length),
+      );
+    }
+  } else if (ol) {
+    const level = listIndentLevel(ol[1]);
+    out.push(
+      Decoration.line({
+        class: `cm-bd-list-item${listBoundary}`,
+        attributes: { style: `padding-left: ${18 + level * 22}px` },
+      }).range(lineFrom),
+    );
+    if (!isActive) {
+      if (ol[1].length > 0) {
+        out.push(hidden.range(lineFrom, lineFrom + ol[1].length));
+      }
+      const numStart = lineFrom + ol[1].length;
+      out.push(
+        Decoration.mark({ class: "cm-bd-list-num" }).range(numStart, numStart + ol[2].length),
+      );
     }
   }
   if (isActive) {
@@ -495,17 +605,17 @@ function decorateLine(
     return;
   }
 
-  const ul = UNORDERED_LIST.exec(text);
-  if (ul) {
-    const markerStart = lineFrom + ul[1].length;
-    out.push(bulletWidget.range(markerStart, markerStart + ul[2].length));
+  const fnDef = FOOTNOTE_DEF.exec(text);
+  if (fnDef) {
+    out.push(Decoration.line({ class: "cm-bd-footnote-line" }).range(lineFrom));
+    out.push(
+      Decoration.mark({ class: "cm-bd-footnote-def" }).range(lineFrom, lineFrom + fnDef[1].length),
+    );
   } else {
-    const ol = ORDERED_LIST.exec(text);
-    if (ol) {
-      const numStart = lineFrom + ol[1].length;
-      out.push(
-        Decoration.mark({ class: "cm-bd-list-num" }).range(numStart, numStart + ol[2].length),
-      );
+    const defItem = DEFINITION_ITEM.exec(text);
+    if (defItem) {
+      out.push(Decoration.line({ class: "cm-bd-def-item" }).range(lineFrom));
+      out.push(hidden.range(lineFrom, lineFrom + defItem[1].length));
     }
   }
 
@@ -530,6 +640,30 @@ function decorateLine(
   for (const m of masked.matchAll(STRIKE)) {
     wrapped(out, lineFrom + m.index, lineFrom + m.index + m[0].length, 2, "cm-bd-strike");
   }
+  masked = masked.replace(STRIKE, (m) => "\uE000\uE000" + m.slice(2, -2) + "\uE000\uE000");
+
+  for (const m of masked.matchAll(SUPERSCRIPT)) {
+    wrapped(out, lineFrom + m.index, lineFrom + m.index + m[0].length, 1, "cm-bd-sup");
+  }
+  for (const m of masked.matchAll(SUBSCRIPT)) {
+    wrapped(out, lineFrom + m.index, lineFrom + m.index + m[0].length, 1, "cm-bd-sub");
+  }
+  for (const m of masked.matchAll(HTML_SUP)) {
+    wrappedAsym(out, lineFrom + m.index, lineFrom + m.index + m[0].length, 5, 6, "cm-bd-sup");
+  }
+  for (const m of masked.matchAll(HTML_SUB)) {
+    wrappedAsym(out, lineFrom + m.index, lineFrom + m.index + m[0].length, 5, 6, "cm-bd-sub");
+  }
+  for (const m of masked.matchAll(FOOTNOTE_REF)) {
+    wrappedAsym(out, lineFrom + m.index, lineFrom + m.index + m[0].length, 2, 1, "cm-bd-footnote-ref");
+  }
+  for (const m of masked.matchAll(EMOJI_TOKEN)) {
+    const emoji = EMOJI_SHORTCODES[m[2].toLowerCase()];
+    if (!emoji) continue;
+    const colonFrom = lineFrom + m.index + m[1].length;
+    const colonTo = colonFrom + m[2].length + 2;
+    out.push(Decoration.replace({ widget: new EmojiWidget(emoji) }).range(colonFrom, colonTo));
+  }
 }
 
 function buildDecorations(
@@ -538,19 +672,35 @@ function buildDecorations(
   resolveTokens?: TokenResolver,
 ): DecorationSet {
   const out: Range<Decoration>[] = [];
-  const topLineFrom = view.state.doc.line(firstVisibleLineNumber(view.state.doc)).from;
+  const doc = view.state.doc;
+  const topLineNum = firstVisibleLineNumber(doc);
+  const topLineFrom = doc.line(topLineNum).from;
   const inactiveSet = new Set<number>();
   for (const line of inactiveViewportLines(view)) {
     inactiveSet.add(line.from);
-    decorateLine(line.text, line.from, false, out, line.from === topLineFrom);
+    decorateLine(
+      line.text,
+      line.from,
+      false,
+      out,
+      line.from === topLineFrom,
+      isListLine(line.text) ? listBoundaryClass(doc, line.number, topLineNum) : "",
+    );
   }
   // Keep heading size/weight on active cursor lines too (while leaving `# ` visible).
   const { from, to } = view.viewport;
   let pos = from;
   while (pos <= to) {
-    const line = view.state.doc.lineAt(pos);
+    const line = doc.lineAt(pos);
     if (!inactiveSet.has(line.from)) {
-      decorateLine(line.text, line.from, true, out, line.from === topLineFrom);
+      decorateLine(
+        line.text,
+        line.from,
+        true,
+        out,
+        line.from === topLineFrom,
+        isListLine(line.text) ? listBoundaryClass(doc, line.number, topLineNum) : "",
+      );
     }
     if (line.to >= view.state.doc.length) break;
     pos = line.to + 1;
@@ -621,26 +771,45 @@ function createLivePreviewPlugin(options?: LivePreviewOptions) {
 }
 
 const livePreviewTheme = EditorView.theme({
-  ".cm-line.cm-bd-h1": { fontSize: "1.8em", fontWeight: "700", lineHeight: "1.3", paddingTop: "16px" },
-  ".cm-line.cm-bd-h2": { fontSize: "1.5em", fontWeight: "700", lineHeight: "1.3", paddingTop: "14px" },
-  ".cm-line.cm-bd-h3": { fontSize: "1.25em", fontWeight: "600", lineHeight: "1.35", paddingTop: "10px" },
+  ".cm-line.cm-bd-h1": { fontSize: "1.8em", fontWeight: "700", lineHeight: "1.3", paddingTop: "36px" },
+  ".cm-line.cm-bd-h2": { fontSize: "1.5em", fontWeight: "700", lineHeight: "1.3", paddingTop: "30px" },
+  ".cm-line.cm-bd-h3": { fontSize: "1.25em", fontWeight: "600", lineHeight: "1.35", paddingTop: "24px" },
   ".cm-line.cm-bd-h4, .cm-line.cm-bd-h5, .cm-line.cm-bd-h6": {
     fontSize: "1.1em",
     fontWeight: "600",
-    paddingTop: "8px",
+    paddingTop: "18px",
   },
   ".cm-line.cm-bd-no-top-pad": {
     paddingTop: "0",
   },
-  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h1": { paddingTop: "16px" },
-  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h2": { paddingTop: "14px" },
-  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h3": { paddingTop: "10px" },
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h1": { paddingTop: "36px" },
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h2": { paddingTop: "30px" },
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h3": { paddingTop: "24px" },
   ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h4, .cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h5, .cm-lineNumbers .cm-gutterElement.cm-bd-gutter-h6":
-    { paddingTop: "8px" },
+    { paddingTop: "18px" },
   ".cm-bd-bold-italic": { fontWeight: "700", fontStyle: "italic" },
   ".cm-bd-bold": { fontWeight: "700" },
   ".cm-bd-italic": { fontStyle: "italic" },
   ".cm-bd-strike": { textDecoration: "line-through", opacity: "0.75" },
+  ".cm-bd-sup": { fontSize: "0.75em", verticalAlign: "super", lineHeight: "0" },
+  ".cm-bd-sub": { fontSize: "0.75em", verticalAlign: "sub", lineHeight: "0" },
+  ".cm-bd-footnote-ref": {
+    fontSize: "0.75em",
+    verticalAlign: "super",
+    lineHeight: "0",
+    color: "var(--bd-link-color, #61afef)",
+    fontWeight: "600",
+  },
+  ".cm-bd-footnote-def": {
+    color: "var(--bd-link-color, #61afef)",
+    fontWeight: "600",
+    fontSize: "0.9em",
+  },
+  ".cm-line.cm-bd-def-item": {
+    paddingLeft: "20px",
+    borderLeft: "2px solid var(--bd-border-strong, #3e4451)",
+    marginLeft: "4px",
+  },
   ".cm-line.cm-bd-blockquote": {
     borderLeft: "3px solid var(--bd-link-color, #61afef)",
     paddingLeft: "12px",
@@ -649,6 +818,8 @@ const livePreviewTheme = EditorView.theme({
   },
   ".cm-bd-bullet": { color: "var(--bd-link-color, #61afef)", fontWeight: "700" },
   ".cm-bd-list-num": { color: "var(--bd-link-color, #61afef)", fontWeight: "600" },
+  ".cm-line.cm-bd-list-first": { paddingTop: "10px" },
+  ".cm-line.cm-bd-list-last": { paddingBottom: "10px" },
   ".cm-bd-inline-code": {
     fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
     backgroundColor: "rgba(127, 127, 127, 0.18)",
@@ -658,7 +829,7 @@ const livePreviewTheme = EditorView.theme({
   ".cm-bd-hr": {
     border: "none",
     borderTop: "1px solid var(--bd-border-strong, #3e4451)",
-    margin: "6px 0",
+    margin: "3px 0",
   },
   ".cm-line.cm-bd-codeblock-open": {
     backgroundColor: "var(--bd-bg-code, #111317)",
@@ -813,6 +984,7 @@ const headingGutterLineClass = gutterLineClass.compute(["doc"], (state) => {
 export function livePreviewExtension(options?: LivePreviewOptions) {
   const exts = [
     fencedCodeBlocksField,
+    markdownTableExtension(),
     createLivePreviewPlugin(options),
     headingGutterLineClass,
     livePreviewTheme,

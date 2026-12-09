@@ -34,7 +34,35 @@ export interface WikiLinkOptions {
 const WIKILINK = /(?<!!)\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g;
 const INTERNAL_EMBED = /!\[\[([^\]|\n]+)(?:\|([^\]\n]*))?\]\]/g;
 const WEB_EMBED = /!\[([^\]\n]*)\]\((https?:\/\/[^\s)]+)\)/g;
-const EXTERNAL_LINK = /(?<!!)\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/g;
+const EXTERNAL_LINK = /(?<!!)\[([^\]\n]+)\]\(([^)\n]+)\)/g;
+const BARE_URL = /\bhttps?:\/\/[^\s<>\]"'`]+/g;
+const UNSAFE_URL_SCHEME = /^\s*(javascript|data|vbscript):/i;
+
+function trimTrailingUrlPunctuation(url: string): string {
+  let end = url.length;
+  while (end > 0) {
+    const ch = url[end - 1];
+    if (".,;:!?".includes(ch)) {
+      end--;
+      continue;
+    }
+    if (ch === ")") {
+      const slice = url.slice(0, end);
+      const opens = (slice.match(/\(/g) ?? []).length;
+      const closes = (slice.match(/\)/g) ?? []).length;
+      if (closes > opens) {
+        end--;
+        continue;
+      }
+    }
+    break;
+  }
+  return url.slice(0, end);
+}
+
+function overlapsAny(start: number, end: number, spans: ReadonlyArray<[number, number]>): boolean {
+  return spans.some(([s, e]) => start < e && end > s);
+}
 
 const hidden = Decoration.replace({});
 
@@ -100,13 +128,18 @@ function decorateLine(
 ): void {
   const masked = maskInlineCode(text);
   const { renderEmbedWidget } = options;
+  const occupied: Array<[number, number]> = [];
 
-  if (renderEmbedWidget) {
-    for (const m of masked.matchAll(INTERNAL_EMBED)) {
+  for (const m of masked.matchAll(INTERNAL_EMBED)) {
+    occupied.push([m.index, m.index + m[0].length]);
+    if (renderEmbedWidget) {
       const widget = new EmbedWidget(internalEmbed(m[1], m[2]), renderEmbedWidget);
       out.push(Decoration.replace({ widget }).range(lineFrom + m.index, lineFrom + m.index + m[0].length));
     }
-    for (const m of masked.matchAll(WEB_EMBED)) {
+  }
+  for (const m of masked.matchAll(WEB_EMBED)) {
+    occupied.push([m.index, m.index + m[0].length]);
+    if (renderEmbedWidget) {
       const embed: EmbedDescriptor = { kind: "web-bookmark", target: m[2] };
       if (m[1]) embed.title = m[1];
       const widget = new EmbedWidget(embed, renderEmbedWidget);
@@ -115,6 +148,7 @@ function decorateLine(
   }
 
   for (const m of masked.matchAll(WIKILINK)) {
+    occupied.push([m.index, m.index + m[0].length]);
     const from = lineFrom + m.index;
     const to = from + m[0].length;
     const target = m[1].trim();
@@ -126,7 +160,15 @@ function decorateLine(
       out.push(Decoration.replace({ widget }).range(from, to));
       continue;
     }
-    const labelFrom = alias ? from + 2 + m[1].length + 1 : from + 2;
+    let labelFrom = from + 2;
+    if (alias) {
+      labelFrom = from + 2 + m[1].length + 1;
+    } else {
+      const lastSlash = m[1].lastIndexOf("/");
+      if (lastSlash >= 0 && lastSlash < m[1].trimEnd().length - 1) {
+        labelFrom = from + 2 + lastSlash + 1;
+      }
+    }
     const labelTo = to - 2;
     out.push(hidden.range(from, labelFrom));
     out.push(
@@ -139,6 +181,8 @@ function decorateLine(
   }
 
   for (const m of masked.matchAll(EXTERNAL_LINK)) {
+    occupied.push([m.index, m.index + m[0].length]);
+    if (UNSAFE_URL_SCHEME.test(m[2])) continue;
     const from = lineFrom + m.index;
     const labelTo = from + 1 + m[1].length;
     out.push(hidden.range(from, from + 1));
@@ -149,6 +193,20 @@ function decorateLine(
       }).range(from + 1, labelTo),
     );
     out.push(hidden.range(labelTo, from + m[0].length));
+  }
+
+  for (const m of masked.matchAll(BARE_URL)) {
+    const trimmed = trimTrailingUrlPunctuation(m[0]);
+    if (!trimmed) continue;
+    const start = m.index;
+    const end = start + trimmed.length;
+    if (overlapsAny(start, end, occupied)) continue;
+    out.push(
+      Decoration.mark({
+        class: "cm-bd-external-link",
+        attributes: { "data-external-url": trimmed },
+      }).range(lineFrom + start, lineFrom + end),
+    );
   }
 }
 

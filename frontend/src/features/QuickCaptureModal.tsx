@@ -33,22 +33,25 @@ export function QuickCaptureModal({
     const results: Array<{ display: string; value: string }> = [];
     for (const raw of availableNotes) {
       const path = typeof raw === "string" ? raw : raw.path;
-      const aliases = typeof raw === "string" ? [] : raw.aliases ?? [];
-      const value = aliases.length > 0 ? `${path}|${aliases[0]}` : path;
-      if (linkedNotes.includes(value) || linkedNotes.includes(path)) {
+      const aliases = typeof raw === "string" ? [] : (raw.aliases ?? []);
+      if (linkedNotes.includes(path)) {
         continue;
       }
-      const matchesPath = path.toLowerCase().includes(q);
-      const matchedAlias = aliases.find((a) => a.toLowerCase().includes(q));
-      if (matchesPath || matchedAlias) {
-        results.push({
-          display: aliases.length > 0 ? `${aliases[0]} (${path})` : path,
-          value,
-        });
+      if (path.toLowerCase().includes(q)) {
+        results.push({ display: path, value: path });
+        if (results.length >= 8) break;
       }
-      if (results.length >= 8) {
-        break;
+      for (const rawAlias of aliases) {
+        const alias = rawAlias.trim();
+        if (!alias) continue;
+        const value = `${path}|${alias}`;
+        if (linkedNotes.includes(value)) continue;
+        if (alias.toLowerCase().includes(q)) {
+          results.push({ display: `${alias} (${path})`, value });
+          if (results.length >= 8) break;
+        }
       }
+      if (results.length >= 8) break;
     }
     return results;
   }, [availableNotes, linkQuery, linkedNotes]);
