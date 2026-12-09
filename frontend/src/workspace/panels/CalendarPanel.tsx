@@ -1,11 +1,14 @@
 import { useEffect, useState } from "react";
 import { formatTimePart, normalizeDisplayPath, type TimeFormat } from "../../features/dateHelpers";
+import { getEventCategoryMeta } from "../../features/eventCategories";
+import { ThemeIcon } from "../../theme";
 import type { ExplorerItem, ItemContextMenuTarget } from "./types";
 
 interface CalendarEventEntry {
   date: string;
   time: string;
   title: string;
+  category?: string;
   name: string;
   path: string;
 }
@@ -58,6 +61,7 @@ function parseEventFileMetadata(item: ExplorerItem): CalendarEventEntry | null {
     date,
     time: `${hh}:${mm}`,
     title: item.title?.trim() || fallbackTitle,
+    category: item.category,
     name: clean.split("/").pop() || item.name,
     path: clean,
   };
@@ -422,59 +426,75 @@ export function CalendarPanel({
             gap: "6px",
           }}
         >
-          {selectedDayEvents.map((ev) => (
-            <button
-              key={ev.path}
-              type="button"
-              data-testid="calendar-event-item"
-              onClick={() => onOpenUri?.(ev.path, ev.name)}
-              onContextMenu={(e) => {
-                e.preventDefault();
-                e.stopPropagation();
-                onOpenItemContextMenu({
-                  path: ev.path,
-                  title: ev.title,
-                  openTitle: ev.name,
-                  x: e.clientX,
-                  y: e.clientY,
-                });
-              }}
-              style={{
-                display: "flex",
-                alignItems: "baseline",
-                gap: "8px",
-                width: "100%",
-                textAlign: "left",
-                background: "var(--bd-bg-hover, #252932)",
-                color: "var(--bd-text, #d7dae0)",
-                border: "1px solid var(--bd-border, #282c34)",
-                borderRadius: "4px",
-                padding: "6px 8px",
-                cursor: "pointer",
-                fontSize: "inherit",
-              }}
-            >
-              <span
+          {selectedDayEvents.map((ev) => {
+            const categoryMeta = getEventCategoryMeta(ev.category);
+            return (
+              <button
+                key={ev.path}
+                type="button"
+                data-testid="calendar-event-item"
+                onClick={() => onOpenUri?.(ev.path, ev.name)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  onOpenItemContextMenu({
+                    path: ev.path,
+                    title: ev.title,
+                    openTitle: ev.name,
+                    x: e.clientX,
+                    y: e.clientY,
+                  });
+                }}
                 style={{
-                  color: "var(--bd-link-color, #61afef)",
-                  fontVariantNumeric: "tabular-nums",
-                  fontSize: "0.85em",
-                  flexShrink: 0,
+                  display: "flex",
+                  alignItems: "center",
+                  gap: "6px",
+                  width: "100%",
+                  textAlign: "left",
+                  background: "var(--bd-bg-hover, #252932)",
+                  color: "var(--bd-text, #d7dae0)",
+                  border: "1px solid var(--bd-border, #282c34)",
+                  borderRadius: "4px",
+                  padding: "6px 8px",
+                  cursor: "pointer",
+                  fontSize: "inherit",
                 }}
               >
-                {formatTimePart(ev.time, timeFormat)}
-              </span>
-              <span
-                style={{
-                  overflow: "hidden",
-                  textOverflow: "ellipsis",
-                  whiteSpace: "nowrap",
-                }}
-              >
-                {ev.title}
-              </span>
-            </button>
-          ))}
+                <span
+                  data-testid="calendar-event-category-icon"
+                  aria-label={`Category: ${categoryMeta.label}`}
+                  title={categoryMeta.label}
+                  style={{
+                    display: "inline-flex",
+                    alignItems: "center",
+                    color: "var(--bd-link-color, #61afef)",
+                    flexShrink: 0,
+                  }}
+                >
+                  <ThemeIcon name={categoryMeta.icon} size={13} />
+                </span>
+                <span
+                  style={{
+                    color: "var(--bd-link-color, #61afef)",
+                    fontVariantNumeric: "tabular-nums",
+                    fontSize: "0.85em",
+                    flexShrink: 0,
+                  }}
+                >
+                  {formatTimePart(ev.time, timeFormat)}
+                </span>
+                <span
+                  style={{
+                    overflow: "hidden",
+                    textOverflow: "ellipsis",
+                    whiteSpace: "nowrap",
+                  }}
+                >
+                  {ev.title}
+                </span>
+              </button>
+            );
+          })}
         </div>
       </div>
     </div>

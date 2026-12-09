@@ -331,4 +331,28 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     });
     expect(state.panes[leftPane].tabs.map((t) => t.uri)).toEqual(["notes/b.md", "notes/a.md"]);
   });
+
+  it("activates the most recently accessed tab when closing the current active tab", () => {
+    let state = createInitialTabModelState();
+    const paneId = state.activePaneId;
+    state = openOrFocusTab(state, { uri: "notes/a.md", title: "a" });
+    state = openOrFocusTab(state, { uri: "notes/b.md", title: "b" });
+    state = openOrFocusTab(state, { uri: "notes/c.md", title: "c" });
+
+    const tabA = state.panes[paneId].tabs.find((t) => t.uri === "notes/a.md")!;
+    const tabB = state.panes[paneId].tabs.find((t) => t.uri === "notes/b.md")!;
+    const tabC = state.panes[paneId].tabs.find((t) => t.uri === "notes/c.md")!;
+
+    // Access order: A -> C (so MRU is C, A, B)
+    state = tabReducer(state, { type: "ACTIVATE_TAB", paneId, tabId: tabA.tabId });
+    state = tabReducer(state, { type: "ACTIVATE_TAB", paneId, tabId: tabC.tabId });
+
+    // Closing C should return to A (not neighbor B)
+    state = tabReducer(state, { type: "CLOSE_TAB", paneId, tabId: tabC.tabId });
+    expect(state.panes[paneId].tabs.find((t) => t.isActive)?.tabId).toBe(tabA.tabId);
+
+    // Closing A should then return to B
+    state = tabReducer(state, { type: "CLOSE_TAB", paneId, tabId: tabA.tabId });
+    expect(state.panes[paneId].tabs.find((t) => t.isActive)?.tabId).toBe(tabB.tabId);
+  });
 });

@@ -40,6 +40,7 @@ var (
 // CreateEventRequest configures a new guarded Event file.
 type CreateEventRequest struct {
 	Title          string
+	Category       string
 	Body           string
 	OccurredAt     time.Time
 	Links          []string
@@ -53,6 +54,7 @@ type EventRecord struct {
 	ID             string    `json:"id"`
 	RelPath        string    `json:"relPath"`
 	Title          string    `json:"title"`
+	Category       string    `json:"category,omitempty"`
 	OccurredAt     time.Time `json:"occurredAt"`
 	Links          []string  `json:"links,omitempty"`
 	Tags           []string  `json:"tags,omitempty"`
@@ -101,6 +103,7 @@ type DailyNoteCard struct {
 	EventPath      string    `json:"eventPath"`
 	EventID        string    `json:"eventId"`
 	Title          string    `json:"title"`
+	Category       string    `json:"category,omitempty"`
 	OccurredAt     time.Time `json:"occurredAt"`
 	TimeLabel      string    `json:"timeLabel"`
 	AudioAssetPath string    `json:"audioAssetPath,omitempty"`

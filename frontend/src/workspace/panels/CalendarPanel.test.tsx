@@ -61,4 +61,30 @@ describe("CalendarPanel", () => {
     fireEvent.click(btn);
     expect(onOpenUri).not.toHaveBeenCalled();
   });
+
+  it("renders event category icon on calendar event items", () => {
+    render(
+      <CalendarPanel
+        todayDate="2026-12-07"
+        timeFormat="24h"
+        files={[
+          {
+            path: "events/2026-12-07T09-30-00.md",
+            name: "2026-12-07T09-30-00.md",
+            title: "Incident Review",
+            category: "incident",
+          },
+        ]}
+        onOpenUri={vi.fn()}
+        onOpenItemContextMenu={vi.fn()}
+      />,
+    );
+
+    const icon = screen.getByTestId("calendar-event-category-icon");
+    expect(icon).toHaveAttribute(
+      "aria-label",
+      "Category: Incident",
+    );
+    expect(icon).toHaveStyle({ color: "var(--bd-link-color, #61afef)" });
+  });
 });

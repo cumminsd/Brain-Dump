@@ -217,4 +217,20 @@ describe("EventCard", () => {
     );
     expect(bodyEl).toHaveStyle({ overflowY: "hidden" });
   });
+
+  it("renders event category icon with accessible label", () => {
+    const event = makeEvent({ category: "doctor-medical" });
+    render(
+      <EventCard
+        event={event}
+        isCompleted={(_id, initial) => initial}
+        onToggleTodo={() => undefined}
+        onOpenEvent={() => undefined}
+      />,
+    );
+
+    const icon = screen.getByTestId("event-category-icon");
+    expect(icon).toHaveAttribute("aria-label", "Category: Doctor / Medical");
+    expect(icon).toHaveStyle({ color: "var(--bd-link-color, #61afef)" });
+  });
 });

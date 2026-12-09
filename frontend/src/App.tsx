@@ -6,6 +6,8 @@ import {
   ConflictResolutionModal,
   DailyNoteView,
   FrontmatterModal,
+  applyFrontmatter,
+  parseFrontmatter,
   MarkdownPreviewProvider,
   MigrationWizardModal,
   MindManagerModal,
@@ -121,6 +123,7 @@ export interface DailyNoteCard {
   eventPath: string;
   eventId: string;
   title: string;
+  category?: string;
   occurredAt: string;
   timeLabel: string;
   body: string;
@@ -1220,6 +1223,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
             id: c.eventId,
             path: c.eventPath,
             title: c.title,
+            category: c.category,
             createdAt: c.occurredAt,
             body: c.body,
           }));
@@ -1257,6 +1261,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
           return null;
         }
       }
+      const fm = parseFrontmatter(content);
+      const categoryEntry = fm.entries.find((e) => e.key.toLowerCase() === "category");
       const withoutFrontmatter = content.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
       const titleMatch = /^#\s+(.+)$/m.exec(withoutFrontmatter);
       const body = withoutFrontmatter.replace(/^#\s+.+(?:\r?\n)?/, "").trim();
@@ -1267,6 +1273,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         id: eventPath,
         path: eventPath,
         title: titleMatch?.[1]?.trim() || eventPath,
+        category: categoryEntry?.value,
         createdAt,
         body,
         todos: eventTodos && eventTodos.length > 0 ? eventTodos : undefined,
@@ -2024,12 +2031,15 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           if (typeof liveContent !== "string") {
             return ev;
           }
+          const fm = parseFrontmatter(liveContent);
+          const category = fm.entries.find((e) => e.key.toLowerCase() === "category")?.value;
           const withoutFrontmatter = liveContent.replace(/^---\r?\n[\s\S]*?\r?\n---(?:\r?\n)?/, "");
           const titleMatch = /^#\s+(.+)$/m.exec(withoutFrontmatter);
           const body = withoutFrontmatter.replace(/^#\s+.+(?:\r?\n)?/, "").trim();
           return {
             ...ev,
             title: titleMatch?.[1]?.trim() || ev.title,
+            category: category ?? ev.category,
             body,
           };
         });
@@ -2124,6 +2134,9 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         );
       }
       const value = noteBuffers[tab.uri] ?? `# ${tab.title}\n`;
+      const isEventTab = tab.uri.startsWith("events/");
+      const eventFm = isEventTab ? parseFrontmatter(value) : null;
+      const eventCategory = eventFm?.entries.find((e) => e.key.toLowerCase() === "category")?.value;
       return (
         <MarkdownLiveEditor
           key={tab.tabId}
@@ -2138,7 +2151,37 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           timeFormat={preferences.timeFormat}
           noteEventsSortOrder={preferences.noteEventsSortOrder}
           onOpenProperties={() => setEditingPropertiesUri(tab.uri)}
-          isEvent={tab.uri.startsWith("events/")}
+          isEvent={isEventTab}
+          eventCategory={eventCategory}
+          onChangeEventCategory={
+            isEventTab && eventFm
+              ? (nextCategory) => {
+                  const nextEntries = eventFm.entries.filter((e) => e.key.toLowerCase() !== "category");
+                  const createdIdx = nextEntries.findIndex((e) => e.key.toLowerCase() === "created_at");
+                  const catEntry = { key: "category", value: nextCategory };
+                  if (createdIdx >= 0) {
+                    nextEntries.splice(createdIdx + 1, 0, catEntry);
+                  } else {
+                    nextEntries.push(catEntry);
+                  }
+                  const nextMarkdown = applyFrontmatter(value, nextEntries);
+                  delete eventCardCacheRef.current[tab.uri];
+                  handleNoteChange(tab.uri, nextMarkdown);
+                  if (workspaceGateway?.saveNote) {
+                    void workspaceGateway
+                      .saveNote(tab.uri, nextMarkdown)
+                      .then(() => {
+                        setDailyNotesByDate({});
+                        return refreshWorkspaceFilesAndTodos();
+                      })
+                      .catch((err: unknown) => {
+                        console.error(`Failed to save event category for ${tab.uri}:`, err);
+                        setError(err instanceof Error ? err.message : `Failed to save ${tab.uri}`);
+                      });
+                  }
+                }
+              : undefined
+          }
           themeMode={effectiveTheme}
           availableWikiTargets={availableWikiTargets}
           availableTodoCategories={availableTodoCategories}
@@ -2516,7 +2559,12 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             if (workspaceGateway?.saveNote) {
               void workspaceGateway
                 .saveNote(targetUri, nextMarkdown)
-                .then(() => refreshWorkspaceFilesAndTodos())
+                .then(() => {
+                  if (targetUri.startsWith("events/")) {
+                    setDailyNotesByDate({});
+                  }
+                  return refreshWorkspaceFilesAndTodos();
+                })
                 .catch((err: unknown) => {
                   console.error(`Failed to save frontmatter for ${targetUri}:`, err);
                   setError(err instanceof Error ? err.message : `Failed to save ${targetUri}`);

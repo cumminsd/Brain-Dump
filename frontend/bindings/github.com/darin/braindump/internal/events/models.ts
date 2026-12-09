@@ -18,6 +18,7 @@ export interface DailyNoteCard {
     "eventPath": string;
     "eventId": string;
     "title": string;
+    "category"?: string;
     "occurredAt": string;
     "timeLabel": string;
     "audioAssetPath"?: string;
@@ -32,6 +33,7 @@ export interface EventRecord {
     "id": string;
     "relPath": string;
     "title": string;
+    "category"?: string;
     "occurredAt": string;
     "links"?: string[] | null;
     "tags"?: string[] | null;

@@ -2881,4 +2881,129 @@ describe("Brain Dump Workspace Shell", () => {
     fireEvent.keyDown(window, { key: "f", ctrlKey: true });
     expect(await screen.findByLabelText("Find in document")).toBeInTheDocument();
   });
+
+  it("updates daily note event category icon when category is changed in event editor", async () => {
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-09T10:00:00Z",
+      }),
+    };
+    const eventPath = "events/2026-12-08T09-00-00.md";
+    let eventContent = "---\ntype: event\nid: evt-1\ncreated_at: 2026-12-08T09:00:00Z\n---\n# Call\n\nNotes";
+    let savedCategory: string | undefined;
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true },
+        minds: [{ mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true }],
+        files: [{ path: eventPath, name: "2026-12-08T09-00-00.md", title: "Call" }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([
+        { path: eventPath, name: "2026-12-08T09-00-00.md", title: "Call" },
+      ]),
+      readNote: vi.fn().mockImplementation(async (relPath: string) => ({
+        relPath,
+        title: "Call",
+        content: eventContent,
+        isEvent: true,
+      })),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockImplementation(async (_relPath: string, content: string) => {
+        eventContent = content;
+        const m = /category:\s*(\S+)/.exec(content);
+        savedCategory = m?.[1];
+      }),
+      renameNote: vi.fn(),
+      deleteFile: vi.fn(),
+      quickCapture: vi.fn(),
+      createEvent: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      rescheduleEvent: vi.fn(),
+      resolveWikiLink: vi.fn(),
+      getDailyNote: vi.fn().mockImplementation(async () => ({
+        uri: "daily://2026-12-08",
+        date: "2026-12-08",
+        readOnly: true,
+        cards: [
+          {
+            eventPath,
+            eventId: "evt-1",
+            title: "Call",
+            category: savedCategory,
+            occurredAt: "2026-12-08T09:00:00Z",
+            timeLabel: "09:00",
+            body: "Notes",
+            rawMarkdown: eventContent,
+          },
+        ],
+      })),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-left",
+            tabs: [
+              {
+                tabId: "tab-daily",
+                uri: "daily://2026-12-08",
+                title: "2026-12-08",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "tab-event",
+                uri: eventPath,
+                title: "Call",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByTestId("event-category-icon")).toHaveAttribute("aria-label", "Category: Other");
+
+    // Switch to the event tab and change category to phone-call
+    fireEvent.click(screen.getByRole("button", { name: "Call" }));
+    const trigger = await screen.findByRole("button", { name: "Event category" });
+    fireEvent.click(trigger);
+    fireEvent.click(screen.getByRole("option", { name: "Phone Call" }));
+
+    await waitFor(() => {
+      expect(fakeWorkspace.saveNote).toHaveBeenCalledWith(
+        eventPath,
+        expect.stringContaining("category: phone-call"),
+      );
+    });
+
+    // Switch back to the daily note tab and verify the category icon updated
+    fireEvent.click(screen.getByRole("button", { name: "2026-12-08" }));
+    await waitFor(() => {
+      expect(screen.getByTestId("event-category-icon")).toHaveAttribute(
+        "aria-label",
+        "Category: Phone Call",
+      );
+    });
+  });
 });

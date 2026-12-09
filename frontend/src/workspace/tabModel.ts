@@ -31,6 +31,7 @@ export interface WorkspaceTab {
 export interface PaneTabState {
   paneId: string;
   tabs: WorkspaceTab[];
+  mruTabIds?: string[];
 }
 
 export type SplitDirection = "horizontal" | "vertical";
@@ -172,6 +173,13 @@ export function orderTabsPinnedFirst(tabs: WorkspaceTab[]): WorkspaceTab[] {
     }
   }
   return [...pinned, ...unpinned];
+}
+
+function touchMruTabIds(pane: PaneTabState, tabId: string, tabsOverride?: WorkspaceTab[]): string[] {
+  const tabs = tabsOverride ?? pane.tabs;
+  const existingIds = new Set(tabs.map((t) => t.tabId));
+  const base = (pane.mruTabIds ?? tabs.map((t) => t.tabId)).filter((id) => existingIds.has(id));
+  return [tabId, ...base.filter((id) => id !== tabId)];
 }
 
 function ensureSingleActiveTab(tabs: WorkspaceTab[], preferredTabId?: string): WorkspaceTab[] {
@@ -433,6 +441,7 @@ export function openOrFocusTab(
         [focusPaneId]: {
           ...focusPane,
           tabs: nextTabs,
+          mruTabIds: touchMruTabIds(focusPane, existing.tabId, nextTabs),
         },
       },
     };
@@ -463,6 +472,7 @@ export function openOrFocusTab(
       [targetPaneId]: {
         ...pane,
         tabs: ordered,
+        mruTabIds: touchMruTabIds(pane, created.tabId, ordered),
       },
     },
   };
@@ -485,6 +495,7 @@ export function activateTab(
       [paneId]: {
         ...pane,
         tabs: pane.tabs.map((t) => ({ ...t, isActive: t.tabId === tabId })),
+        mruTabIds: touchMruTabIds(pane, tabId),
       },
     },
   };
@@ -580,10 +591,15 @@ export function closeTab(
   }
 
   const remaining = pane.tabs.filter((t) => t.tabId !== tabId);
+  const remainingIds = new Set(remaining.map((t) => t.tabId));
+  let prunedMru = (pane.mruTabIds ?? []).filter((id) => remainingIds.has(id));
   let nextTabs = remaining;
   if (target.isActive && remaining.length > 0) {
-    const neighborIdx = Math.min(idx, remaining.length - 1);
-    nextTabs = ensureSingleActiveTab(remaining, remaining[neighborIdx].tabId);
+    const mruNextId = prunedMru[0];
+    const fallbackId = remaining[Math.min(idx, remaining.length - 1)].tabId;
+    const nextActiveId = mruNextId ?? fallbackId;
+    nextTabs = ensureSingleActiveTab(remaining, nextActiveId);
+    prunedMru = [nextActiveId, ...prunedMru.filter((id) => id !== nextActiveId)];
   }
 
   return collapsePaneIfEmpty(
@@ -594,6 +610,7 @@ export function closeTab(
         [paneId]: {
           ...pane,
           tabs: nextTabs,
+          mruTabIds: prunedMru,
         },
       },
     },

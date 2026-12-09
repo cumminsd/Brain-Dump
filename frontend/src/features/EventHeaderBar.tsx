@@ -1,5 +1,6 @@
 import { ThemeIcon } from "../theme";
 import { formatDisplayTimestamp } from "./dateHelpers";
+import { EventCategorySelect } from "./EventCategorySelect";
 import type { EventHeaderBarProps } from "./types";
 
 function renderSaveStatusLabel(
@@ -22,6 +23,8 @@ function renderSaveStatusLabel(
 
 export function EventHeaderBar({
   createdAt,
+  category,
+  onChangeCategory,
   saveStatus = "saved",
   errorMessage,
 }: EventHeaderBarProps) {
@@ -29,10 +32,12 @@ export function EventHeaderBar({
 
   return (
     <div className="bd-event-header-bar">
-      <div className="bd-feature-controls">
+      <div className="bd-feature-controls" style={{ gap: "10px" }}>
         <span style={{ color: "var(--bd-text-strong, #ffffff)", fontWeight: 600 }}>
           {formatDisplayTimestamp(createdAt)}
         </span>
+
+        <EventCategorySelect category={category} onChange={onChangeCategory} />
       </div>
 
       {statusInfo ? (

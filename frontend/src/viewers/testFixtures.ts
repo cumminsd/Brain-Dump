@@ -1,5 +1,4 @@
 import JSZip from "jszip";
-import ExcelJS from "exceljs";
 
 export const PNG_1X1 = Uint8Array.from(
   atob("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="),
@@ -10,13 +9,73 @@ export function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-export async function buildXlsx(sheets: Record<string, string[][]>): Promise<ArrayBuffer> {
-  const wb = new ExcelJS.Workbook();
-  for (const [name, rows] of Object.entries(sheets)) {
-    wb.addWorksheet(name).addRows(rows);
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function colIndexToLetter(idx: number): string {
+  let n = idx + 1;
+  let out = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    out = String.fromCharCode(65 + rem) + out;
+    n = Math.floor((n - 1) / 26);
   }
-  const out = await wb.xlsx.writeBuffer();
-  return toArrayBuffer(new Uint8Array(out as ArrayBuffer));
+  return out;
+}
+
+export async function buildXlsx(sheets: Record<string, string[][]>): Promise<ArrayBuffer> {
+  const zip = new JSZip();
+  zip.file(
+    "[Content_Types].xml",
+    '<?xml version="1.0" encoding="UTF-8"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">' +
+      '<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>' +
+      '<Default Extension="xml" ContentType="application/xml"/></Types>',
+  );
+  const entries = Object.entries(sheets);
+  const sheetXmlRefs = entries
+    .map(
+      ([name], idx) =>
+        `<sheet name="${escapeXml(name)}" sheetId="${idx + 1}" r:id="rId${idx + 1}"/>`,
+    )
+    .join("");
+  const relsXml = entries
+    .map(
+      (_entry, idx) =>
+        `<Relationship Id="rId${idx + 1}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet${idx + 1}.xml"/>`,
+    )
+    .join("");
+  zip.file(
+    "xl/workbook.xml",
+    '<?xml version="1.0" encoding="UTF-8"?><workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">' +
+      `<sheets>${sheetXmlRefs}</sheets></workbook>`,
+  );
+  zip.file(
+    "xl/_rels/workbook.xml.rels",
+    `<?xml version="1.0" encoding="UTF-8"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${relsXml}</Relationships>`,
+  );
+  entries.forEach(([, rows], sheetIdx) => {
+    const rowsXml = rows
+      .map((row, rowIdx) => {
+        const cellsXml = row
+          .map(
+            (val, colIdx) =>
+              `<c r="${colIndexToLetter(colIdx)}${rowIdx + 1}" t="inlineStr"><is><t>${escapeXml(val)}</t></is></c>`,
+          )
+          .join("");
+        return `<row r="${rowIdx + 1}">${cellsXml}</row>`;
+      })
+      .join("");
+    zip.file(
+      `xl/worksheets/sheet${sheetIdx + 1}.xml`,
+      `<?xml version="1.0" encoding="UTF-8"?><worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData>${rowsXml}</sheetData></worksheet>`,
+    );
+  });
+  return toArrayBuffer(await zip.generateAsync({ type: "uint8array" }));
 }
 
 export function buildCsv(text: string): ArrayBuffer {

@@ -1004,6 +1004,10 @@ export function WorkspaceLayout({
               role="tab"
               aria-selected={tab.isActive}
               data-testid={`workspace-tab-${tab.uri}`}
+              onClick={(ev) => {
+                ev.stopPropagation();
+                dispatch({ type: "ACTIVATE_TAB", paneId, tabId: tab.tabId });
+              }}
               onContextMenu={(ev) => {
                 ev.preventDefault();
                 ev.stopPropagation();
@@ -1078,7 +1082,7 @@ export function WorkspaceLayout({
                   ? "2px solid var(--bd-link-color, #61afef)"
                   : "2px solid transparent",
                 borderRight: "1px solid var(--bd-border, #282c34)",
-                cursor: "grab",
+                cursor: "pointer",
               }}
             >
               <button

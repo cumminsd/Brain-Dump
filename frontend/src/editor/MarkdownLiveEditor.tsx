@@ -34,6 +34,7 @@ import {
 import { tags } from "@lezer/highlight";
 import { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
+import { EventCategorySelect } from "../features/EventCategorySelect";
 import { ThemeIcon } from "../theme";
 import { getDefaultHighlighter } from "../blocks/highlighter";
 import {
@@ -117,6 +118,8 @@ export interface MarkdownLiveEditorProps {
   sourceMode?: boolean;
   onOpenProperties?: () => void;
   isEvent?: boolean;
+  eventCategory?: string;
+  onChangeEventCategory?: (category: string) => void;
   initialScrollTop?: number;
   onScrollChange?: (scrollTop: number) => void;
   initialCursor?: { line: number; column: number };
@@ -1231,6 +1234,13 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             >
               <ThemeIcon name="calendar" size={14} />
             </button>
+          )}
+          {props.isEvent && props.onChangeEventCategory && (
+            <EventCategorySelect
+              compact
+              category={props.eventCategory}
+              onChange={props.onChangeEventCategory}
+            />
           )}
           {props.onOpenProperties && (
             <button

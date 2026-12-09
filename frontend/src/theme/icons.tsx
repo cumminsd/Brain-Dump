@@ -2,6 +2,7 @@ import {
   AlertTriangle,
   AppWindow,
   ArrowLeftToLine,
+  BookOpen,
   Brain,
   Calendar,
   CalendarPlus,
@@ -22,14 +23,19 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  Heart,
   HelpCircle,
   History,
   Image,
+  Lightbulb,
   Link2,
   Lock,
   Mic,
+  MonitorSmartphone,
+  NotebookPen,
   Paperclip,
   Pencil,
+  Phone,
   Pin,
   Plus,
   Rows2,
@@ -40,7 +46,14 @@ import {
   Search,
   Settings,
   Sparkles,
+  Stethoscope,
+  Tag,
   Trash2,
+  UserCheck,
+  UserSearch,
+  Users,
+  Video,
+  Workflow,
   X,
   XCircle,
   type LucideIcon,
@@ -94,7 +107,22 @@ export type AppIconName =
   | "fileSheet"
   | "filePresentation"
   | "paperclip"
-  | "help";
+  | "help"
+  | "catPhoneCall"
+  | "catInPersonMeeting"
+  | "catOnlineMeeting"
+  | "catCombinedMeeting"
+  | "catOneOnOne"
+  | "catWorkshop"
+  | "catInterview"
+  | "catPresentation"
+  | "catIncident"
+  | "catResearch"
+  | "catJournalEntry"
+  | "catIdea"
+  | "catPersonal"
+  | "catDoctorMedical"
+  | "catOther";
 
 export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   explorer: Folder,
@@ -144,6 +172,21 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   fileSheet: FileSpreadsheet,
   filePresentation: Presentation,
   paperclip: Paperclip,
+  catPhoneCall: Phone,
+  catInPersonMeeting: Users,
+  catOnlineMeeting: Video,
+  catCombinedMeeting: MonitorSmartphone,
+  catOneOnOne: UserCheck,
+  catWorkshop: Workflow,
+  catInterview: UserSearch,
+  catPresentation: Presentation,
+  catIncident: AlertTriangle,
+  catResearch: BookOpen,
+  catJournalEntry: NotebookPen,
+  catIdea: Lightbulb,
+  catPersonal: Heart,
+  catDoctorMedical: Stethoscope,
+  catOther: Tag,
 };
 
 export interface ThemeIconProps {

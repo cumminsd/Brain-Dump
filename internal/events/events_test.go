@@ -781,3 +781,33 @@ func TestService_UsesSQLiteIndexQuerierForDailyNoteAndDelete(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateEvent_PersistsCategoryAndPropagatesToDailyNote(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	svc, _, _, fs := newTestService(t)
+
+	rec, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
+		Title:      "Doctor Checkup",
+		Category:   "doctor-medical",
+		OccurredAt: time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC),
+		Body:       "Annual physical",
+	})
+	if err != nil {
+		t.Fatalf("CreateEvent failed: %v", err)
+	}
+	if rec.Category != "doctor-medical" {
+		t.Fatalf("expected Category 'doctor-medical', got %q", rec.Category)
+	}
+	if !strings.Contains(rec.RawMarkdown, "category: doctor-medical") {
+		t.Fatalf("expected frontmatter category in RawMarkdown, got:\n%s", rec.RawMarkdown)
+	}
+
+	dn, err := svc.CompileDailyNote(ctx, fs, "2026-12-09")
+	if err != nil {
+		t.Fatalf("CompileDailyNote failed: %v", err)
+	}
+	if len(dn.Cards) != 1 || dn.Cards[0].Category != "doctor-medical" {
+		t.Fatalf("expected DailyNoteCard Category 'doctor-medical', got %+v", dn.Cards)
+	}
+}

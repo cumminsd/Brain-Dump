@@ -4,6 +4,7 @@ export interface ExplorerItem {
   isDir?: boolean;
   isProtectedEvents?: boolean;
   title?: string;
+  category?: string;
   aliases?: string[];
 }
 

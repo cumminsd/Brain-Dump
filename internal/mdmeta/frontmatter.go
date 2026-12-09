@@ -19,6 +19,7 @@ type Frontmatter struct {
 	ID           string
 	CreatedAt    string
 	Title        string
+	Category     string
 	Audio        string
 	Links        []string
 	Tags         []string
@@ -197,6 +198,8 @@ func ParseFrontmatterLines(lines []string) FrontmatterResult {
 			res.Frontmatter.CreatedAt = UnquoteYAMLValue(rest)
 		case "title":
 			res.Frontmatter.Title = UnquoteYAMLValue(rest)
+		case "category":
+			res.Frontmatter.Category = UnquoteYAMLValue(rest)
 		case "audio":
 			res.Frontmatter.Audio = UnquoteYAMLValue(rest)
 			res.AudioLine = lineNum

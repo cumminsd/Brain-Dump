@@ -52,6 +52,7 @@ type ExplorerFile struct {
 	IsDir             bool     `json:"isDir"`
 	IsProtectedEvents bool     `json:"isProtectedEvents,omitempty"`
 	Title             string   `json:"title,omitempty"`
+	Category          string   `json:"category,omitempty"`
 	Aliases           []string `json:"aliases,omitempty"`
 }
 
@@ -475,10 +476,13 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 		}
 		var aliases []string
 		var title string
+		var category string
 		if strings.HasSuffix(strings.ToLower(clean), ".md") {
 			if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
 				if strings.HasPrefix(clean, "events/") {
-					title = events.ExtractEventTitle(clean, string(raw))
+					rawStr := string(raw)
+					title = events.ExtractEventTitle(clean, rawStr)
+					category = mdmeta.ParseFrontmatter(rawStr).Frontmatter.Category
 				} else {
 					aliases = mdmeta.ParseFrontmatter(string(raw)).Frontmatter.Aliases
 				}
@@ -487,11 +491,12 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 			}
 		}
 		out = append(out, ExplorerFile{
-			Path:    clean,
-			Name:    path.Base(clean),
-			IsDir:   false,
-			Title:   title,
-			Aliases: aliases,
+			Path:     clean,
+			Name:     path.Base(clean),
+			IsDir:    false,
+			Title:    title,
+			Category: category,
+			Aliases:  aliases,
 		})
 	}
 	if dirs, dirErr := active.FS.ListDirs(ctx); dirErr == nil {

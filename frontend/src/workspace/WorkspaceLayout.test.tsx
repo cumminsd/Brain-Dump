@@ -331,9 +331,21 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     // Ctrl+PageUp / Ctrl+PageDown also cycle tabs without GTK focus conflicts
     fireEvent.keyDown(editorHost, { key: "PageUp", ctrlKey: true });
     expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
+
+    // Clicking anywhere on the outer tab element (e.g. upper padding area) activates it
+    fireEvent.click(screen.getByTestId("workspace-tab-Beta.md"));
+    expect(screen.getByTestId("workspace-tab-Beta.md")).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByTestId("workspace-tab-Alpha.md"));
+    expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(editorHost, { key: "PageDown", ctrlKey: true });
     expect(screen.getByTestId("workspace-tab-Beta.md")).toHaveAttribute("aria-selected", "true");
     fireEvent.keyDown(editorHost, { key: "PageUp", ctrlKey: true });
+    expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
+
+    // Clicking anywhere on the outer tab element (e.g. upper padding area) activates it
+    fireEvent.click(screen.getByTestId("workspace-tab-Beta.md"));
+    expect(screen.getByTestId("workspace-tab-Beta.md")).toHaveAttribute("aria-selected", "true");
+    fireEvent.click(screen.getByTestId("workspace-tab-Alpha.md"));
     expect(screen.getByTestId("workspace-tab-Alpha.md")).toHaveAttribute("aria-selected", "true");
 
     // Ctrl+\ splits pane horizontally (moves active tab Alpha.md into new split pane)

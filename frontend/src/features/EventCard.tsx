@@ -2,6 +2,7 @@ import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { MarkdownLiveEditor } from "../editor/MarkdownLiveEditor";
 import { ThemeIcon } from "../theme";
 import { formatDisplayTimestamp, formatShortTime } from "./dateHelpers";
+import { getEventCategoryMeta } from "./eventCategories";
 import { findMatchOffsets, renderHighlightedText } from "./highlightText";
 import { useMarkdownPreviewContext } from "./MarkdownPreviewContext";
 import type { DailyEventEntry, LinkedEventEntry } from "./types";
@@ -205,21 +206,38 @@ export const EventCard = memo(function EventCard({
     [externalSearch, activeBodyMatch],
   );
 
+  const categoryMeta = getEventCategoryMeta(event.category);
+
   return (
     <article ref={cardRef} className="bd-daily-card" data-testid={testId}>
       <div className="bd-daily-card-header">
-        <button
-          type="button"
-          className="bd-btn-link"
-          style={{ fontSize: "15px" }}
-          onClick={() => onOpenEvent(event.path)}
-        >
-          <strong>
-            {searchQuery
-              ? renderHighlightedText(event.title, searchQuery, searchCaseSensitive, activeTitleMatch)
-              : event.title}
-          </strong>
-        </button>
+        <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", minWidth: 0 }}>
+          <span
+            data-testid="event-category-icon"
+            aria-label={`Category: ${categoryMeta.label}`}
+            title={categoryMeta.label}
+            style={{
+              display: "inline-flex",
+              alignItems: "center",
+              color: "var(--bd-link-color, #61afef)",
+              flexShrink: 0,
+            }}
+          >
+            <ThemeIcon name={categoryMeta.icon} size={14} />
+          </span>
+          <button
+            type="button"
+            className="bd-btn-link"
+            style={{ fontSize: "15px" }}
+            onClick={() => onOpenEvent(event.path)}
+          >
+            <strong>
+              {searchQuery
+                ? renderHighlightedText(event.title, searchQuery, searchCaseSensitive, activeTitleMatch)
+                : event.title}
+            </strong>
+          </button>
+        </div>
         <button
           type="button"
           className="bd-btn"

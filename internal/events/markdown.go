@@ -17,6 +17,7 @@ type parsedEvent struct {
 	CreatedAt      time.Time
 	HasCreatedAt   bool
 	Title          string
+	Category       string
 	Links          []string
 	Tags           []string
 	AudioAssetPath string
@@ -33,6 +34,7 @@ func parseEventMarkdown(eventPath, raw string) parsedEvent {
 		fm := res.Frontmatter
 		out.ID = fm.ID
 		out.Title = fm.Title
+		out.Category = fm.Category
 		out.Links = fm.Links
 		out.Tags = fm.Tags
 		if fm.CreatedAt != "" {
@@ -115,6 +117,9 @@ func renderEventMarkdown(rec EventRecord) string {
 	b.WriteString("type: event\n")
 	b.WriteString("id: " + sanitizeYAMLSingleLine(rec.ID) + "\n")
 	b.WriteString("created_at: " + rec.OccurredAt.Format(time.RFC3339) + "\n")
+	if strings.TrimSpace(rec.Category) != "" {
+		b.WriteString("category: " + sanitizeYAMLSingleLine(rec.Category) + "\n")
+	}
 	if len(rec.Tags) > 0 {
 		b.WriteString("tags:\n")
 		for _, t := range rec.Tags {

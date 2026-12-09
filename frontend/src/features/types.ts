@@ -44,6 +44,7 @@ export interface DailyEventEntry {
   title: string;
   /** ISO-8601 timestamp string, e.g. "2026-11-28T09:00:00-07:00" */
   createdAt: string;
+  category?: string;
   body: string;
   links?: string[];
   todos?: DailyEventTodo[];
@@ -65,6 +66,8 @@ export interface EventHeaderBarProps {
   eventPath: string;
   /** ISO-8601 timestamp string, e.g. "2026-11-28T10:45:00" */
   createdAt: string;
+  category?: string;
+  onChangeCategory?: (category: string) => void;
   onRescheduleEvent?: (eventPath: string, newIsoTimestamp: string) => Promise<void> | void;
   saveStatus?: "saved" | "saving" | "unsaved" | "error";
   errorMessage?: string;
@@ -76,6 +79,7 @@ export interface LinkedEventEntry {
   title: string;
   /** ISO-8601 timestamp string */
   createdAt: string;
+  category?: string;
   body?: string;
   links?: string[];
   todos?: DailyEventTodo[];

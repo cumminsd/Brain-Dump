@@ -111,6 +111,7 @@ type: event
 id: evt_123
 created_at: 2026-12-05T10:00:00Z
 title: "Weekly Sync"
+category: phone-call
 audio: "[[assets/audio/rec.opus]]"
 exclude_todos: true
 links:
@@ -127,15 +128,15 @@ aliases:
 	if !res.HasFrontmatter {
 		t.Fatalf("expected HasFrontmatter=true")
 	}
-	if res.BodyStartIndex != 15 {
-		t.Errorf("BodyStartIndex = %d, want 15", res.BodyStartIndex)
+	if res.BodyStartIndex != 16 {
+		t.Errorf("BodyStartIndex = %d, want 16", res.BodyStartIndex)
 	}
-	if res.AudioLine != 6 {
-		t.Errorf("AudioLine = %d, want 6", res.AudioLine)
+	if res.AudioLine != 7 {
+		t.Errorf("AudioLine = %d, want 7", res.AudioLine)
 	}
 	fm := res.Frontmatter
 	if fm.Type != "event" || fm.ID != "evt_123" || fm.CreatedAt != "2026-12-05T10:00:00Z" ||
-		fm.Title != "Weekly Sync" || fm.Audio != "[[assets/audio/rec.opus]]" || !fm.ExcludeTodos {
+		fm.Title != "Weekly Sync" || fm.Category != "phone-call" || fm.Audio != "[[assets/audio/rec.opus]]" || !fm.ExcludeTodos {
 		t.Errorf("unexpected scalar fields: %+v", fm)
 	}
 	wantLinks := []string{"[[People/Alice]]", "[[Projects/Roadmap]]"}
@@ -143,8 +144,8 @@ aliases:
 		t.Errorf("Links = %#v, want %#v", fm.Links, wantLinks)
 	}
 	wantEntries := []LinkEntry{
-		{Raw: "[[People/Alice]]", Line: 9},
-		{Raw: "[[Projects/Roadmap]]", Line: 10},
+		{Raw: "[[People/Alice]]", Line: 10},
+		{Raw: "[[Projects/Roadmap]]", Line: 11},
 	}
 	if !reflect.DeepEqual(res.LinkEntries, wantEntries) {
 		t.Errorf("LinkEntries = %#v, want %#v", res.LinkEntries, wantEntries)

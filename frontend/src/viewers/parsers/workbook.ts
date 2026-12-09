@@ -1,3 +1,4 @@
+import JSZip from "jszip";
 import type { Sheet } from "../types";
 
 const ZIP_SIGNATURE = [0x50, 0x4b]; // "PK" — .xlsx is a zip container
@@ -47,19 +48,124 @@ export function parseCsv(text: string): string[][] {
   return rows;
 }
 
+function parseXml(xml: string): Document {
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  if (doc.querySelector("parsererror")) {
+    throw new Error("Invalid XML in workbook");
+  }
+  return doc;
+}
+
+function colRefToIndex(ref: string): number {
+  const letters = ref.replace(/[^A-Za-z]/g, "").toUpperCase();
+  let col = 0;
+  for (let i = 0; i < letters.length; i++) {
+    col = col * 26 + (letters.charCodeAt(i) - 64);
+  }
+  return Math.max(0, col - 1);
+}
+
+function parseSharedStrings(xml: string | undefined): string[] {
+  if (!xml) return [];
+  const doc = parseXml(xml);
+  return Array.from(doc.getElementsByTagName("si")).map((si) =>
+    Array.from(si.getElementsByTagName("t"))
+      .map((t) => t.textContent ?? "")
+      .join(""),
+  );
+}
+
+function parseSheetRows(xml: string, sharedStrings: string[]): string[][] {
+  const doc = parseXml(xml);
+  const rows: string[][] = [];
+  for (const rowEl of Array.from(doc.getElementsByTagName("row"))) {
+    const cells: string[] = [];
+    let nextFallbackCol = 0;
+    for (const cellEl of Array.from(rowEl.getElementsByTagName("c"))) {
+      const ref = cellEl.getAttribute("r");
+      const colIdx = ref ? colRefToIndex(ref) : nextFallbackCol;
+      nextFallbackCol = colIdx + 1;
+      while (cells.length < colIdx) cells.push("");
+
+      const cellType = cellEl.getAttribute("t") ?? "";
+      let value = "";
+      if (cellType === "inlineStr") {
+        value = Array.from(cellEl.getElementsByTagName("t"))
+          .map((t) => t.textContent ?? "")
+          .join("");
+      } else {
+        const vEl = cellEl.getElementsByTagName("v")[0];
+        const raw = vEl?.textContent ?? "";
+        if (cellType === "s") {
+          const idx = Number.parseInt(raw, 10);
+          value = Number.isFinite(idx) ? (sharedStrings[idx] ?? "") : "";
+        } else if (cellType === "b") {
+          value = raw === "1" ? "TRUE" : raw === "0" ? "FALSE" : raw;
+        } else {
+          value = raw;
+        }
+      }
+      cells[colIdx] = value;
+    }
+    if (cells.some((cell) => cell !== "")) {
+      rows.push(cells);
+    }
+  }
+  return rows;
+}
+
+function resolveZipTarget(target: string): string {
+  const cleaned = target.replace(/^\/+/, "");
+  return cleaned.startsWith("xl/") ? cleaned : `xl/${cleaned}`;
+}
+
 async function parseXlsx(data: ArrayBuffer): Promise<Sheet[]> {
-  const { Workbook } = await import("exceljs");
-  const workbook = new Workbook();
-  await workbook.xlsx.load(data);
-  return workbook.worksheets.map((worksheet) => {
-    const rows: string[][] = [];
-    worksheet.eachRow({ includeEmpty: false }, (row) => {
-      const cells: string[] = [];
-      for (let c = 1; c <= row.cellCount; c++) cells.push(row.getCell(c).text);
-      if (cells.some((cell) => cell !== "")) rows.push(cells);
+  const zip = await JSZip.loadAsync(data);
+  const sharedStringsXml = await zip.file("xl/sharedStrings.xml")?.async("string");
+  const sharedStrings = parseSharedStrings(sharedStringsXml);
+
+  const workbookXml = await zip.file("xl/workbook.xml")?.async("string");
+  const relsXml = await zip.file("xl/_rels/workbook.xml.rels")?.async("string");
+
+  const sheetEntries: Array<{ name: string; path: string }> = [];
+  if (workbookXml) {
+    const wbDoc = parseXml(workbookXml);
+    const relTargets = new Map<string, string>();
+    if (relsXml) {
+      const relsDoc = parseXml(relsXml);
+      for (const rel of Array.from(relsDoc.getElementsByTagName("Relationship"))) {
+        const id = rel.getAttribute("Id");
+        const target = rel.getAttribute("Target");
+        if (id && target) relTargets.set(id, resolveZipTarget(target));
+      }
+    }
+    const sheetEls = Array.from(wbDoc.getElementsByTagName("sheet"));
+    sheetEls.forEach((el, idx) => {
+      const name = el.getAttribute("name") || `Sheet${idx + 1}`;
+      const rId =
+        el.getAttribute("r:id") ??
+        el.getAttributeNS("http://schemas.openxmlformats.org/officeDocument/2006/relationships", "id");
+      const targetPath = (rId && relTargets.get(rId)) || `xl/worksheets/sheet${idx + 1}.xml`;
+      sheetEntries.push({ name, path: targetPath });
     });
-    return { name: worksheet.name, rows };
-  });
+  } else {
+    const sheetPaths = Object.keys(zip.files)
+      .filter((p) => /^xl\/worksheets\/sheet\d+\.xml$/i.test(p))
+      .sort((a, b) => {
+        const na = Number.parseInt(/sheet(\d+)\.xml$/i.exec(a)?.[1] ?? "0", 10);
+        const nb = Number.parseInt(/sheet(\d+)\.xml$/i.exec(b)?.[1] ?? "0", 10);
+        return na - nb;
+      });
+    sheetPaths.forEach((p, idx) => sheetEntries.push({ name: `Sheet${idx + 1}`, path: p }));
+  }
+
+  const sheets: Sheet[] = [];
+  for (const entry of sheetEntries) {
+    const sheetXml = await zip.file(entry.path)?.async("string");
+    if (!sheetXml) continue;
+    sheets.push({ name: entry.name, rows: parseSheetRows(sheetXml, sharedStrings) });
+  }
+  return sheets;
 }
 
 /** Parses .xlsx and .csv bytes into plain string grids, one per sheet. Legacy .xls is rejected. */

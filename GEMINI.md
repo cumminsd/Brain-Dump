@@ -35,6 +35,7 @@ This file provides persistent architectural memory and non-negotiable engineerin
 - **Backend / Shell**: Go 1.24+ & Wails v3 (native desktop multi-window; Phase 8 mobile single-window)
 - **Database**: `modernc.org/sqlite` (CGo-free SQLite + FTS5)
 - **Frontend**: React 19, TypeScript, Vite, `dockview`, CodeMirror 6, `shiki`, `mermaid`, `pdfjs-dist`, `@silurus/ooxml` (WASM)
+  - Note! **Always** check for vulnerabilities and ask to fix them!
 - **Sync & Crypto**: `gocloud.dev/blob` (`s3blob`, `gcsblob`, `azureblob`, `memblob`), `go-git`, `filippo.io/age` / AES-256-GCM, OS Keychain (`go-keyring`)
 - **Audio, STT & Updates**: `malgo` + OS loopback (PipeWire / `go-wca` WASAPI / ScreenCaptureKit), `whisper.cpp` + cloud STT, `go-selfupdate` (signed GitHub Releases)
 - **Plugins (Phase 7)**: `tetratelabs/wazero` (sandboxed WebAssembly) + typed UI extension slots
