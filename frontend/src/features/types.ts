@@ -2,6 +2,7 @@ import type { TodoPropertyRenderer } from "../plugins";
 
 export type TodoGroupBy = "category" | "priority" | "due" | "source";
 export type TodoStatusFilter = "open" | "completed" | "all";
+export type EventSortOrder = "newest" | "oldest";
 
 export interface TodoItem {
   id: string;
@@ -52,6 +53,7 @@ export interface DailyNoteViewProps {
   /** Date in YYYY-MM-DD format */
   date: string;
   events: DailyEventEntry[];
+  sortOrder?: EventSortOrder;
   onNavigateDate: (newDate: string) => void;
   onOpenEvent: (eventPath: string) => void;
   onToggleTodo: (todoId: string, completed: boolean) => Promise<void> | void;
@@ -88,6 +90,7 @@ export interface SearchHighlightState {
 
 export interface NoteEventsFooterProps {
   events: LinkedEventEntry[];
+  sortOrder?: EventSortOrder;
   onOpenEvent: (eventPath: string) => void;
   onToggleTodo?: (todoId: string, completed: boolean) => Promise<void> | void;
   isLiveUpdating?: boolean;

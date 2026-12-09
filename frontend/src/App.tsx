@@ -50,7 +50,13 @@ import {
   type PluginCapability,
   type PluginInvokeResult,
 } from "./plugins";
-import type { CodeBlockRegistry } from "./blocks/registry";
+import {
+  CodeBlockRegistry,
+  QueryBlock,
+  createDefaultCodeBlockRegistry,
+  type CodeBlockRendererProps,
+  type QueryDataProvider,
+} from "./blocks";
 import { DocumentViewport, createViewerDeps, detectDocumentKind, parseDocumentTarget } from "./viewers";
 import {
   WorkspaceLayout,
@@ -1469,6 +1475,38 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     [refreshWorkspaceFilesAndTodos, scheduleAutoSync, todos, workspaceGateway],
   );
 
+  const effectiveCodeBlockRegistry = useMemo(() => {
+    if (!workspaceGateway) return codeBlockRegistry;
+    const base = codeBlockRegistry ?? createDefaultCodeBlockRegistry();
+    const reg = new CodeBlockRegistry((props) => {
+      const Renderer = base.resolveRenderer(props.language);
+      return <Renderer {...props} />;
+    });
+    for (const lang of base.getRegisteredLanguages()) {
+      reg.registerCodeBlockRenderer(lang, base.resolveRenderer(lang));
+    }
+    const queryProvider: QueryDataProvider = {
+      listFiles: () => workspaceGateway.listFiles(),
+      listTodos: async (filterMode) => {
+        const rows = await workspaceGateway.listTodos(filterMode);
+        return rows.map(mapBackendTodoToItem);
+      },
+      searchNotes: (q) => workspaceGateway.searchNotes(q),
+      readNote: (relPath) => workspaceGateway.readNote(relPath),
+      resolveWikiLink: workspaceGateway.resolveWikiLink
+        ? (target) => workspaceGateway.resolveWikiLink!(target)
+        : undefined,
+      toggleTodo: (todoId, completed) => handleToggleTodo(todoId, completed),
+      openUri: (uri, title) => queueOpenUri(uri, title),
+    };
+    const QueryRenderer = (props: CodeBlockRendererProps) => (
+      <QueryBlock {...props} provider={queryProvider} />
+    );
+    reg.registerCodeBlockRenderer("query", QueryRenderer);
+    reg.registerCodeBlockRenderer("tasks", QueryRenderer);
+    return reg;
+  }, [codeBlockRegistry, handleToggleTodo, queueOpenUri, workspaceGateway]);
+
   const handleCreateNewEvent = useCallback(async () => {
     if (!workspaceGateway) {
       return;
@@ -1990,7 +2028,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               renderEmbedWidget: workspaceGateway ? renderInlineEmbed : undefined,
               themeMode: effectiveTheme,
               timeFormat: preferences.timeFormat,
-              codeBlockRegistry,
+              codeBlockRegistry: effectiveCodeBlockRegistry,
               availableWikiTargets,
               availableTodoCategories,
             }}
@@ -1998,6 +2036,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             <DailyNoteView
               date={date}
               events={liveDailyEvents}
+              sortOrder={preferences.dailyNoteSortOrder}
               onNavigateDate={(nextDate) => openUri(`daily://${nextDate}`, nextDate)}
               onOpenEvent={(eventPath) => openUri(eventPath, eventPath.split("/").pop())}
               onToggleTodo={handleToggleTodo}
@@ -2084,12 +2123,13 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           onCursorChange={helpers?.onCursorChange}
           showLineNumbers={showLineNumbers}
           timeFormat={preferences.timeFormat}
+          noteEventsSortOrder={preferences.noteEventsSortOrder}
           onOpenProperties={() => setEditingPropertiesUri(tab.uri)}
           isEvent={tab.uri.startsWith("events/")}
           themeMode={effectiveTheme}
           availableWikiTargets={availableWikiTargets}
           availableTodoCategories={availableTodoCategories}
-          codeBlockRegistry={codeBlockRegistry}
+          codeBlockRegistry={effectiveCodeBlockRegistry}
           slashCommands={pluginSlashCommands}
           renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
           onImportClipboardAsset={workspaceGateway?.importAsset ? handleImportClipboardAsset : undefined}
@@ -2104,8 +2144,8 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
     [
       availableTodoCategories,
       availableWikiTargets,
-      codeBlockRegistry,
       dailyNotesByDate,
+      effectiveCodeBlockRegistry,
       ensureNoteLoaded,
       handleClipboardError,
       handleImportClipboardAsset,
@@ -2116,6 +2156,8 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       loadedNotes,
       noteBuffers,
       effectiveTheme,
+      preferences.dailyNoteSortOrder,
+      preferences.noteEventsSortOrder,
       preferences.timeFormat,
       pluginRegistry,
       pluginSlashCommands,

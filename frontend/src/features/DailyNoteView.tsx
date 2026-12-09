@@ -14,6 +14,7 @@ import type { DailyNoteViewProps } from "./types";
 export function DailyNoteView({
   date,
   events,
+  sortOrder = "oldest",
   onNavigateDate,
   onOpenEvent,
   onToggleTodo,
@@ -21,12 +22,12 @@ export function DailyNoteView({
 }: DailyNoteViewProps) {
   const { isCompleted, toggleError, handleToggle } = useOptimisticTodoToggle(onToggleTodo);
 
-  // Virtual Daily Notes must strictly sort oldest at top -> newest at bottom.
   const sortedEvents = useMemo(() => {
-    return [...events].sort(
-      (a, b) => parseTimestampMs(a.createdAt) - parseTimestampMs(b.createdAt),
-    );
-  }, [events]);
+    return [...events].sort((a, b) => {
+      const diff = parseTimestampMs(a.createdAt) - parseTimestampMs(b.createdAt);
+      return sortOrder === "newest" ? -diff : diff;
+    });
+  }, [events, sortOrder]);
 
   const resolvedToday = todayDate ?? getLocalTodayIsoDate();
   const panelRef = useRef<HTMLElement>(null);

@@ -30,6 +30,35 @@ export {
   type JsonParseResult,
 } from "./jsonParser";
 export { EmbeddedMarkdownBlock } from "./EmbeddedMarkdownBlock";
+export { CsvBlock } from "./CsvBlock";
+export { parseDelimitedTable, type ParsedDelimitedTable } from "./csvParser";
+export { LatexBlock } from "./LatexBlock";
+export { MathBlock } from "./MathBlock";
+export {
+  QueryBlock,
+  type QueryBlockProps,
+  type QueryDataProvider,
+  type QueryFileItem,
+  type QueryNoteResult,
+  type QueryTodoItem,
+} from "./QueryBlock";
+export {
+  parseQueryBlockSpec,
+  type ParsedQuerySpec,
+  type QueryFrom,
+  type QueryTodoStatus,
+} from "./queryParser";
+export {
+  VegaBlock,
+  type VegaBlockProps,
+  type VegaEmbedFn,
+  type VegaEmbedHandle,
+} from "./VegaBlock";
+export {
+  evaluateMathProgram,
+  type MathOutputRow,
+  type MathProgramResult,
+} from "./mathEvaluator";
 export {
   WebBookmarkCard,
   type BookmarkMetadata,

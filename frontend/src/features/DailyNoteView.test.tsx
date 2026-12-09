@@ -61,6 +61,24 @@ describe("DailyNoteView", () => {
     expect(cards[1]).toHaveTextContent("Q4 Architecture Sync");
   });
 
+  it("supports newest-first sortOrder when configured", () => {
+    render(
+      <DailyNoteView
+        date="2026-11-28"
+        events={UNSORTED_EVENTS}
+        sortOrder="newest"
+        onNavigateDate={vi.fn()}
+        onOpenEvent={vi.fn()}
+        onToggleTodo={vi.fn()}
+      />,
+    );
+
+    const cards = screen.getAllByTestId("daily-event-card");
+    expect(cards).toHaveLength(2);
+    expect(cards[0]).toHaveTextContent("Q4 Architecture Sync");
+    expect(cards[1]).toHaveTextContent("Morning Standup");
+  });
+
   it("navigates to previous, today, and next dates", () => {
     const onNavigateDate = vi.fn();
     render(

@@ -56,6 +56,11 @@ textarea::placeholder {
   font-size: var(--bd-font-size-system, 13px) !important;
 }
 
+.cm-scroller > .cm-selectionLayer {
+  z-index: 1 !important;
+  pointer-events: none;
+}
+
 .bd-code,
 .bd-source-block {
   font-size: var(--bd-font-size-code, 13px);

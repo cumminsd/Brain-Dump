@@ -1,8 +1,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
 import type { TimeFormat } from "./dateHelpers";
+import type { EventSortOrder } from "./types";
 
-export type { TimeFormat };
+export type { EventSortOrder, TimeFormat };
 export type EventTimeRoundingMinutes = 0 | 5 | 10 | 15 | 30 | 60;
 export type ThemeMode = "system" | "dark" | "light";
 
@@ -26,6 +27,8 @@ export interface FontSizePreferences {
 export interface UserPreferences {
   eventTimeRounding: EventTimeRoundingMinutes;
   timeFormat: TimeFormat;
+  noteEventsSortOrder: EventSortOrder;
+  dailyNoteSortOrder: EventSortOrder;
   eventCardMaxLines: number;
   showLineNumbers: boolean;
   themeMode: ThemeMode;
@@ -36,6 +39,8 @@ export interface UserPreferences {
 export const DEFAULT_PREFERENCES: UserPreferences = {
   eventTimeRounding: 0,
   timeFormat: "24h",
+  noteEventsSortOrder: "newest",
+  dailyNoteSortOrder: "oldest",
   eventCardMaxLines: 20,
   showLineNumbers: false,
   themeMode: "system",
@@ -84,6 +89,8 @@ export function loadPreferences(): UserPreferences {
           ? rounding
           : DEFAULT_PREFERENCES.eventTimeRounding) as EventTimeRoundingMinutes,
         timeFormat: parsed.timeFormat === "12h" ? "12h" : "24h",
+        noteEventsSortOrder: parsed.noteEventsSortOrder === "oldest" ? "oldest" : "newest",
+        dailyNoteSortOrder: parsed.dailyNoteSortOrder === "newest" ? "newest" : "oldest",
         eventCardMaxLines: clampEventCardMaxLines(
           parsed.eventCardMaxLines,
           DEFAULT_PREFERENCES.eventCardMaxLines,
@@ -511,6 +518,42 @@ export function PreferencesModal({
                   >
                     <option value="12h">12-hour (2:30 PM)</option>
                     <option value="24h">24-hour (14:30)</option>
+                  </select>
+                </label>
+
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontWeight: 600 }}>Note events sort order</span>
+                  <select
+                    aria-label="Note events sort order"
+                    value={preferences.noteEventsSortOrder}
+                    onChange={(e) =>
+                      onChangePreferences({
+                        ...preferences,
+                        noteEventsSortOrder: e.target.value === "oldest" ? "oldest" : "newest",
+                      })
+                    }
+                    style={FIELD_STYLE}
+                  >
+                    <option value="newest">Newest first</option>
+                    <option value="oldest">Oldest first</option>
+                  </select>
+                </label>
+
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontWeight: 600 }}>Daily note events sort order</span>
+                  <select
+                    aria-label="Daily note events sort order"
+                    value={preferences.dailyNoteSortOrder}
+                    onChange={(e) =>
+                      onChangePreferences({
+                        ...preferences,
+                        dailyNoteSortOrder: e.target.value === "newest" ? "newest" : "oldest",
+                      })
+                    }
+                    style={FIELD_STYLE}
+                  >
+                    <option value="oldest">Oldest first</option>
+                    <option value="newest">Newest first</option>
                   </select>
                 </label>
 

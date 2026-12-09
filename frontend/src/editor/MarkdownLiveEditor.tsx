@@ -1,4 +1,11 @@
-import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
+import {
+  addCursorAbove,
+  addCursorBelow,
+  defaultKeymap,
+  history,
+  historyKeymap,
+  indentWithTab,
+} from "@codemirror/commands";
 import type { CompletionContext, CompletionResult } from "@codemirror/autocomplete";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { HighlightStyle, indentUnit, syntaxHighlighting } from "@codemirror/language";
@@ -60,6 +67,7 @@ import {
   type HighlightColor,
 } from "./highlightExtension";
 import { isSelectionInFencedCodeBlock, livePreviewExtension } from "./livePreviewExtension";
+import { buildMarkdownTableSkeleton } from "./markdownTable";
 import {
   todoPillExtension,
   type TodoPropertyClickEvent,
@@ -70,7 +78,7 @@ import type { TimeFormat } from "../features/dateHelpers";
 import { findMatchOffsets } from "../features/highlightText";
 import { MarkdownPreviewProvider } from "../features/MarkdownPreviewContext";
 import { NoteEventsFooter } from "../features/NoteEventsFooter";
-import type { DailyEventEntry } from "../features/types";
+import type { DailyEventEntry, EventSortOrder } from "../features/types";
 import { DocumentFindBar } from "./DocumentFindBar";
 import { protectedEventsFooterSpanField } from "./eventsFooterParser";
 import {
@@ -105,6 +113,7 @@ export interface MarkdownLiveEditorProps {
   onClipboardError?: (error: unknown) => void;
   showLineNumbers?: boolean;
   timeFormat?: TimeFormat;
+  noteEventsSortOrder?: EventSortOrder;
   sourceMode?: boolean;
   onOpenProperties?: () => void;
   isEvent?: boolean;
@@ -174,6 +183,10 @@ function buildEditorTheme(isDark: boolean, isSource = false) {
         height: "1.15em",
         verticalAlign: "text-bottom",
         borderLeft: "2px solid var(--bd-link-color, #61afef)",
+        pointerEvents: "none",
+      },
+      ".cm-scroller > .cm-selectionLayer": {
+        zIndex: "1 !important",
         pointerEvents: "none",
       },
       ".cm-content ::selection, .cm-selectionBackground, .cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
@@ -305,9 +318,10 @@ const selectionHeadWidget = Decoration.widget({
 });
 
 function buildSelectionHeadDecorations(state: EditorState): DecorationSet {
-  const sel = state.selection.main;
-  if (sel.empty) return Decoration.none;
-  return Decoration.set([selectionHeadWidget.range(sel.head)]);
+  const ranges = state.selection.ranges
+    .filter((r) => !r.empty)
+    .map((r) => selectionHeadWidget.range(r.head));
+  return ranges.length > 0 ? Decoration.set(ranges, true) : Decoration.none;
 }
 
 const selectionHeadCursorPlugin = ViewPlugin.fromClass(
@@ -409,6 +423,54 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       hasSelection: false,
       activeColor: null,
     });
+    const [tableMenu, setTableMenu] = useState<{ x: number; y: number; insertPos: number } | null>(
+      null,
+    );
+    const [tableRows, setTableRows] = useState("3");
+    const [tableCols, setTableCols] = useState("3");
+    const tableMenuRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+      if (!tableMenu) return;
+      const onMouseDown = (ev: MouseEvent) => {
+        if (tableMenuRef.current && !tableMenuRef.current.contains(ev.target as Node)) {
+          setTableMenu(null);
+        }
+      };
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") setTableMenu(null);
+      };
+      window.addEventListener("mousedown", onMouseDown);
+      window.addEventListener("keydown", onKeyDown);
+      return () => {
+        window.removeEventListener("mousedown", onMouseDown);
+        window.removeEventListener("keydown", onKeyDown);
+      };
+    }, [tableMenu]);
+
+    const handleInsertTable = useCallback(() => {
+      const view = viewRef.current;
+      if (!view || !tableMenu) return;
+      const rows = Math.max(2, Math.min(50, Number(tableRows) || 3));
+      const cols = Math.max(1, Math.min(20, Number(tableCols) || 3));
+      const skeleton = buildMarkdownTableSkeleton(rows, cols);
+      const pos = Math.max(0, Math.min(view.state.doc.length, tableMenu.insertPos));
+      const line = view.state.doc.lineAt(pos);
+      const insertAt = line.text.trim() === "" ? line.from : line.to;
+      const prefix = line.text.trim() === "" ? "" : "\n";
+      const text = `${prefix}${skeleton}`;
+      view.dispatch({
+        changes: {
+          from: line.text.trim() === "" ? line.from : insertAt,
+          to: line.text.trim() === "" ? line.to : insertAt,
+          insert: text,
+        },
+        selection: EditorSelection.cursor(insertAt + prefix.length + 2),
+        userEvent: "input",
+      });
+      setTableMenu(null);
+      view.focus();
+    }, [tableCols, tableMenu, tableRows]);
 
     propsRef.current = props;
 
@@ -532,10 +594,17 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 },
               ]),
             ),
+            EditorState.allowMultipleSelections.of(true),
             indentUnit.of("  "),
             autoCloseMarkdownExtension(),
             orderedListRenumberExtension(),
-            keymap.of([indentWithTab, ...defaultKeymap, ...historyKeymap]),
+            keymap.of([
+              { key: "Ctrl-ArrowUp", run: addCursorAbove },
+              { key: "Ctrl-ArrowDown", run: addCursorBelow },
+              indentWithTab,
+              ...defaultKeymap,
+              ...historyKeymap,
+            ]),
             drawSelection(),
             selectionHeadCursorPlugin,
             dropCursor(),
@@ -748,10 +817,38 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     useEffect(() => {
       const view = viewRef.current;
       if (!view || props.value === lastEmittedRef.current) return;
-      if (props.value === view.state.doc.toString()) return;
+      const oldText = view.state.doc.toString();
+      if (props.value === oldText) return;
       lastEmittedRef.current = null;
+
+      const curHead = view.state.selection.main.head;
+      const curLine = view.state.doc.lineAt(curHead);
+      const curCol = curHead - curLine.from;
+
+      let prefix = 0;
+      const minLen = Math.min(oldText.length, props.value.length);
+      while (prefix < minLen && oldText[prefix] === props.value[prefix]) {
+        prefix += 1;
+      }
+      let suffix = 0;
+      while (
+        suffix < minLen - prefix &&
+        oldText[oldText.length - 1 - suffix] === props.value[props.value.length - 1 - suffix]
+      ) {
+        suffix += 1;
+      }
+
+      const nextDoc = Text.of(props.value.split("\n"));
+      const targetLine = nextDoc.line(Math.min(nextDoc.lines, curLine.number));
+      const targetPos = targetLine.from + Math.min(curCol, targetLine.length);
+
       view.dispatch({
-        changes: { from: 0, to: view.state.doc.length, insert: props.value },
+        changes: {
+          from: prefix,
+          to: oldText.length - suffix,
+          insert: props.value.slice(prefix, props.value.length - suffix),
+        },
+        selection: EditorSelection.cursor(targetPos),
         annotations: [externalValue.of(true), skipOrderedListRenumber.of(true)],
       });
     }, [props.value]);
@@ -1205,6 +1302,15 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
           <div
             ref={scrollerRef}
             className="bd-editor-scroller"
+            onContextMenu={(ev) => {
+              if (props.readOnly) return;
+              const view = viewRef.current;
+              if (!view) return;
+              ev.preventDefault();
+              const pos =
+                view.posAtCoords({ x: ev.clientX, y: ev.clientY }) ?? view.state.selection.main.head;
+              setTableMenu({ x: ev.clientX, y: ev.clientY, insertPos: pos });
+            }}
             style={{
               flex: 1,
               minHeight: 0,
@@ -1232,6 +1338,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 >
                   <NoteEventsFooter
                     events={footerEvents}
+                    sortOrder={props.noteEventsSortOrder}
                     onOpenEvent={handleOpenEvent}
                     onToggleTodo={handleToggleEventTodo}
                     isLoadingEvents={eventsLoading}
@@ -1241,6 +1348,114 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               </div>
             )}
           </div>
+          {tableMenu && (
+            <div
+              ref={tableMenuRef}
+              role="dialog"
+              aria-label="Insert Table"
+              style={{
+                position: "fixed",
+                left: `${Math.max(8, Math.min(tableMenu.x, (typeof window !== "undefined" ? window.innerWidth : 800) - 220))}px`,
+                top: `${Math.max(8, Math.min(tableMenu.y, (typeof window !== "undefined" ? window.innerHeight : 600) - 150))}px`,
+                zIndex: 400,
+                background: "var(--bd-bg-elevated, #21252b)",
+                border: "1px solid var(--bd-border-strong, #3e4451)",
+                borderRadius: "8px",
+                padding: "10px 12px",
+                boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+                width: "200px",
+                color: "var(--bd-text, #dcdfe4)",
+                fontSize: "12px",
+              }}
+            >
+              <strong style={{ fontSize: "12px" }}>Insert Table</strong>
+              <form
+                onSubmit={(ev) => {
+                  ev.preventDefault();
+                  handleInsertTable();
+                }}
+                style={{ display: "flex", flexDirection: "column", gap: "8px" }}
+              >
+                <div style={{ display: "flex", gap: "8px" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "3px", flex: 1 }}>
+                    <span>Rows</span>
+                    <input
+                      type="number"
+                      min={2}
+                      max={50}
+                      value={tableRows}
+                      onChange={(ev) => setTableRows(ev.target.value)}
+                      style={{
+                        width: "100%",
+                        boxSizing: "border-box",
+                        background: "var(--bd-bg-app, #181a1f)",
+                        color: "var(--bd-text, #dcdfe4)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
+                        borderRadius: "4px",
+                        padding: "3px 6px",
+                        fontSize: "12px",
+                      }}
+                    />
+                  </label>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "3px", flex: 1 }}>
+                    <span>Columns</span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={20}
+                      value={tableCols}
+                      onChange={(ev) => setTableCols(ev.target.value)}
+                      style={{
+                        width: "100%",
+                        boxSizing: "border-box",
+                        background: "var(--bd-bg-app, #181a1f)",
+                        color: "var(--bd-text, #dcdfe4)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
+                        borderRadius: "4px",
+                        padding: "3px 6px",
+                        fontSize: "12px",
+                      }}
+                    />
+                  </label>
+                </div>
+                <div style={{ display: "flex", justifyContent: "flex-end", gap: "6px" }}>
+                  <button
+                    type="button"
+                    onClick={() => setTableMenu(null)}
+                    style={{
+                      background: "transparent",
+                      color: "var(--bd-text-muted, #9da5b4)",
+                      border: "1px solid var(--bd-border-strong, #3e4451)",
+                      borderRadius: "4px",
+                      padding: "4px 8px",
+                      cursor: "pointer",
+                      fontSize: "12px",
+                    }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    style={{
+                      background: "var(--bd-link-color, #61afef)",
+                      color: "#181a1f",
+                      fontWeight: 600,
+                      border: "none",
+                      borderRadius: "4px",
+                      padding: "4px 10px",
+                      cursor: "pointer",
+                      fontSize: "12px",
+                    }}
+                  >
+                    Insert
+                  </button>
+                </div>
+              </form>
+            </div>
+          )}
         </div>
       </div>
     );

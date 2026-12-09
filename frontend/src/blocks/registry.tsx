@@ -1,7 +1,12 @@
+import { CsvBlock } from "./CsvBlock";
 import { EmbeddedMarkdownBlock } from "./EmbeddedMarkdownBlock";
 import { JsonBlock } from "./JsonBlock";
+import { LatexBlock } from "./LatexBlock";
+import { MathBlock } from "./MathBlock";
 import { MermaidBlock } from "./MermaidBlock";
+import { QueryBlock, type QueryDataProvider } from "./QueryBlock";
 import { SourceCodeBlock } from "./SourceCodeBlock";
+import { VegaBlock } from "./VegaBlock";
 import type { SyntaxHighlighterPort } from "./highlighter";
 import type { MermaidAdapter } from "./mermaidAdapter";
 import type { CodeBlockRenderer, CodeBlockRendererProps } from "./types";
@@ -44,18 +49,22 @@ export class CodeBlockRegistry {
 export interface DefaultRegistryOptions {
   mermaidAdapter?: MermaidAdapter;
   highlighter?: SyntaxHighlighterPort;
+  queryProvider?: QueryDataProvider;
 }
 
 /** Builds a registry with the built-in mermaid, json/jsonc, markdown/md and source renderers. */
 export function createDefaultCodeBlockRegistry(
   options: DefaultRegistryOptions = {},
 ): CodeBlockRegistry {
-  const { mermaidAdapter, highlighter } = options;
+  const { mermaidAdapter, highlighter, queryProvider } = options;
   const Source: CodeBlockRenderer = (props) => (
     <SourceCodeBlock {...props} highlighter={highlighter} />
   );
   const Mermaid: CodeBlockRenderer = (props) => (
     <MermaidBlock {...props} adapter={mermaidAdapter} />
+  );
+  const Query: CodeBlockRenderer = (props) => (
+    <QueryBlock {...props} provider={queryProvider} />
   );
 
   const registry = new CodeBlockRegistry(Source);
@@ -64,6 +73,16 @@ export function createDefaultCodeBlockRegistry(
   registry.registerCodeBlockRenderer("jsonc", JsonBlock);
   registry.registerCodeBlockRenderer("markdown", EmbeddedMarkdownBlock);
   registry.registerCodeBlockRenderer("md", EmbeddedMarkdownBlock);
+  registry.registerCodeBlockRenderer("math", MathBlock);
+  registry.registerCodeBlockRenderer("csv", CsvBlock);
+  registry.registerCodeBlockRenderer("tsv", CsvBlock);
+  registry.registerCodeBlockRenderer("latex", LatexBlock);
+  registry.registerCodeBlockRenderer("tex", LatexBlock);
+  registry.registerCodeBlockRenderer("vega-lite", VegaBlock);
+  registry.registerCodeBlockRenderer("vega", VegaBlock);
+  registry.registerCodeBlockRenderer("chart", VegaBlock);
+  registry.registerCodeBlockRenderer("query", Query);
+  registry.registerCodeBlockRenderer("tasks", Query);
   return registry;
 }
 

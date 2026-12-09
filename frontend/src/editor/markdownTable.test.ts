@@ -1,7 +1,13 @@
 import { EditorSelection, EditorState } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, lineNumbers } from "@codemirror/view";
 import { describe, expect, it } from "vitest";
-import { formatMarkdownTable, markdownTableDecorationsField, markdownTableExtension } from "./markdownTable";
+import {
+  buildMarkdownTableSkeleton,
+  formatAllMarkdownTables,
+  formatMarkdownTable,
+  markdownTableDecorationsField,
+  markdownTableExtension,
+} from "./markdownTable";
 
 describe("markdownTableExtension", () => {
   it("renders GFM/Markdown tables as styled HTML tables when cursor is outside and reveals raw Markdown when cursor enters", () => {
@@ -261,6 +267,86 @@ describe("markdownTableExtension", () => {
       userEvent: "select",
     });
     expect(view.state.selection.main.head).toBe(lastLineFrom);
+
+    view.destroy();
+  });
+
+  it("builds an aligned markdown table skeleton for the requested rows and columns", () => {
+    expect(buildMarkdownTableSkeleton(3, 2)).toBe(
+      [
+        "| Col 1 | Col 2 |",
+        "| ----- | ----- |",
+        "|       |       |",
+        "|       |       |",
+      ].join("\n"),
+    );
+  });
+
+  it("formats all markdown tables in a document while skipping fenced code blocks", () => {
+    const input = [
+      "# Title",
+      "| A | Longer |",
+      "| - | - |",
+      "| 1 | 2 |",
+      "",
+      "```md",
+      "| Raw | Table |",
+      "| --- | --- |",
+      "| 1 | 22222 |",
+      "```",
+    ]
+      .join("\n")
+      .replace("| - | - |", "| --- | --- |");
+
+    expect(formatAllMarkdownTables(input)).toBe(
+      [
+        "# Title",
+        "| A   | Longer |",
+        "| --- | ------ |",
+        "| 1   | 2      |",
+        "",
+        "```md",
+        "| Raw | Table |",
+        "| --- | --- |",
+        "| 1 | 22222 |",
+        "```",
+      ].join("\n"),
+    );
+  });
+
+  it("hides gutter line numbers for hidden table lines and restores them when editing", () => {
+    const parent = document.createElement("div");
+    const doc = [
+      "Intro",
+      "| A   | B   |",
+      "| --- | --- |",
+      "| 1   | 2   |",
+    ].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [lineNumbers(), markdownTableExtension()],
+      }),
+      parent,
+    });
+
+    const hiddenGutters = parent.querySelectorAll(".cm-gutterElement.cm-bd-gutter-hidden");
+    expect(hiddenGutters.length).toBe(2);
+    const visibleGutters = Array.from(
+      parent.querySelectorAll(".cm-lineNumbers .cm-gutterElement:not(.cm-bd-gutter-hidden)"),
+    )
+      .map((el) => el.textContent?.trim())
+      .filter(Boolean);
+    expect(visibleGutters).toContain("1");
+    expect(visibleGutters).toContain("2");
+    expect(visibleGutters).not.toContain("3");
+    expect(visibleGutters).not.toContain("4");
+
+    // Entering the table restores all line numbers
+    view.dispatch({ selection: EditorSelection.cursor(doc.indexOf("| A")) });
+    expect(parent.querySelectorAll(".cm-gutterElement.cm-bd-gutter-hidden").length).toBe(0);
 
     view.destroy();
   });

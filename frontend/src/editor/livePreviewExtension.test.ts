@@ -1,5 +1,5 @@
 import { EditorSelection, EditorState, Text } from "@codemirror/state";
-import { EditorView } from "@codemirror/view";
+import { EditorView, lineNumbers } from "@codemirror/view";
 import { describe, expect, it, vi } from "vitest";
 import { highlightExtension } from "./highlightExtension";
 import { livePreviewExtension } from "./livePreviewExtension";
@@ -430,6 +430,44 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
     expect(lineSpy.mock.calls.length).toBeLessThan(60);
 
     lineSpy.mockRestore();
+    view.destroy();
+  });
+
+  it("hides gutter line numbers for hidden lines of rendered fenced blocks", () => {
+    const parent = document.createElement("div");
+    const doc = ["Intro", "```math", "a = 1", "a =>", "```"].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(0),
+        extensions: [
+          lineNumbers(),
+          livePreviewExtension({
+            shouldRenderFencedBlock: (lang) => lang === "math",
+            renderFencedBlock: () => {
+              const dom = document.createElement("div");
+              dom.textContent = "1";
+              return { dom };
+            },
+          }),
+        ],
+      }),
+      parent,
+    });
+
+    expect(parent.querySelectorAll(".cm-gutterElement.cm-bd-gutter-hidden").length).toBe(3);
+    const visibleNums = Array.from(
+      parent.querySelectorAll(".cm-lineNumbers .cm-gutterElement:not(.cm-bd-gutter-hidden)"),
+    )
+      .map((el) => el.textContent?.trim())
+      .filter((t) => Boolean(t));
+    expect(visibleNums).toContain("2");
+    expect(visibleNums).not.toContain("5");
+
+    view.dispatch({ selection: EditorSelection.cursor(view.state.doc.line(2).from) });
+    expect(parent.querySelectorAll(".cm-gutterElement.cm-bd-gutter-hidden").length).toBe(0);
+
     view.destroy();
   });
 });

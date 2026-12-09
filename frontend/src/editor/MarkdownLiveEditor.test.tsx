@@ -514,6 +514,118 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(view.dom.querySelector(".cm-bd-selection-cursor")).toBeNull();
   });
 
+  it("creates multiple cursors on Ctrl-ArrowDown and Ctrl-ArrowUp for bulk editing", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    render(
+      <MarkdownLiveEditor
+        ref={editorRef}
+        value={"alpha one\nbeta one\ngamma one"}
+        onChange={vi.fn()}
+      />,
+    );
+    const view = editorRef.current!.getView()!;
+
+    act(() => {
+      view.dispatch({ selection: { anchor: 5 } });
+    });
+
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, {
+        key: "ArrowDown",
+        code: "ArrowDown",
+        keyCode: 40,
+        ctrlKey: true,
+      });
+    });
+
+    expect(view.state.selection.ranges.length).toBe(2);
+
+    // Bulk edit across the multi-cursor selection inserts "!" at both cursors
+    act(() => {
+      view.dispatch(view.state.replaceSelection("!"));
+    });
+    expect((view.state.doc.toString().match(/!/g) ?? []).length).toBe(2);
+
+    // Ctrl-ArrowUp from line 3 adds a cursor above
+    act(() => {
+      view.dispatch({ selection: { anchor: view.state.doc.line(3).from + 2 } });
+    });
+    act(() => {
+      fireEvent.keyDown(view.contentDOM, {
+        key: "ArrowUp",
+        code: "ArrowUp",
+        keyCode: 38,
+        ctrlKey: true,
+      });
+    });
+    expect(view.state.selection.ranges.length).toBe(2);
+  });
+
+  it("opens an Insert Table popup on right-click to choose rows and columns and inserts an aligned table", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    const onChange = vi.fn();
+    render(<MarkdownLiveEditor ref={editorRef} value="" onChange={onChange} />);
+    const view = editorRef.current!.getView()!;
+
+    fireEvent.contextMenu(view.contentDOM, { clientX: 20, clientY: 20 });
+
+    const rowsInput = screen.getByLabelText(/Rows/i) as HTMLInputElement;
+    const colsInput = screen.getByLabelText(/Columns/i) as HTMLInputElement;
+    fireEvent.change(rowsInput, { target: { value: "3" } });
+    fireEvent.change(colsInput, { target: { value: "2" } });
+    fireEvent.click(screen.getByRole("button", { name: /^Insert$/i }));
+
+    expect(screen.queryByLabelText(/Rows/i)).toBeNull();
+    expect(view.state.doc.toString()).toBe(
+      [
+        "| Col 1 | Col 2 |",
+        "| ----- | ----- |",
+        "|       |       |",
+        "|       |       |",
+      ].join("\n"),
+    );
+  });
+
+  it("keeps cursor inside the table in edit mode when external value sync formats the table on save", () => {
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    const initial = [
+      "Intro",
+      "",
+      "| Name | Role |",
+      "| --- | --- |",
+      "| Ada | Engineer |",
+    ].join("\n");
+
+    const { rerender } = render(<MarkdownLiveEditor ref={editorRef} value={initial} onChange={vi.fn()} />);
+    const view = editorRef.current!.getView()!;
+
+    // Type inside the cell so the table is unformatted while editing
+    act(() => {
+      const engEnd = view.state.doc.line(5).from + view.state.doc.line(5).text.indexOf("Engineer") + 8;
+      view.dispatch({
+        changes: { from: engEnd, to: engEnd, insert: "XX" },
+        selection: { anchor: engEnd + 2 },
+        userEvent: "input.type",
+      });
+    });
+    expect(view.dom.querySelectorAll(".cm-line")[4].className).toContain("cm-bd-table-editing");
+
+    // Simulate save-time table formatting syncing back via props.value
+    const savedFormatted = [
+      "Intro",
+      "",
+      "| Name | Role       |",
+      "| ---- | ---------- |",
+      "| Ada  | EngineerXX |",
+    ].join("\n");
+    rerender(<MarkdownLiveEditor ref={editorRef} value={savedFormatted} onChange={vi.fn()} />);
+
+    const head = view.state.selection.main.head;
+    expect(view.state.doc.lineAt(head).number).toBe(5);
+    expect(view.dom.querySelector("table.cm-bd-table")).toBeNull();
+    expect(view.dom.querySelectorAll(".cm-line")[4].className).toContain("cm-bd-table-editing");
+  });
+
   it("fills pane height on editor and drop target so drops below the last line target the end of the document", () => {
     const editorRef = createRef<MarkdownLiveEditorHandle>();
     const { container } = render(
@@ -1059,5 +1171,16 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     // Only the body "Sync" should count, not the hidden frontmatter "title: Sync"
     expect(await screen.findByTestId("doc-find-count")).toHaveTextContent("1 / 1");
     expect(container.querySelectorAll(".cm-bd-search-match-active")).toHaveLength(1);
+  });
+
+  it("renders selection layer above opaque code block line backgrounds so text selection is visible", () => {
+    const md = "```sql\nSELECT * FROM users;\n```";
+    const { container } = render(<MarkdownLiveEditor value={md} />);
+    const selectionLayer = container.querySelector(".cm-selectionLayer") as HTMLElement | null;
+    expect(selectionLayer).not.toBeNull();
+    const styleTexts = Array.from(document.querySelectorAll("style"))
+      .map((s) => s.textContent ?? "")
+      .join("\n");
+    expect(styleTexts).toMatch(/\.cm-scroller\s*>\s*\.cm-selectionLayer[^}]*z-index:\s*1\s*!important/);
   });
 });

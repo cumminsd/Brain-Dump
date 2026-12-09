@@ -114,12 +114,20 @@ export function parseFooterLinkedEvents(rawFooter: string): LinkedEventEntry[] {
   return entries;
 }
 
-/** Sorts linked events strictly newest-first by `createdAt` timestamp. */
-export function sortLinkedEventsNewestFirst(events: LinkedEventEntry[]): LinkedEventEntry[] {
+/** Sorts linked events by `createdAt` timestamp according to the configured direction. */
+export function sortLinkedEvents(
+  events: LinkedEventEntry[],
+  order: "newest" | "oldest" = "newest",
+): LinkedEventEntry[] {
   return events
     .map((event) => ({ event, ts: parseTimestampMs(event.createdAt) }))
-    .sort((a, b) => b.ts - a.ts)
+    .sort((a, b) => (order === "oldest" ? a.ts - b.ts : b.ts - a.ts))
     .map((item) => item.event);
+}
+
+/** Sorts linked events strictly newest-first by `createdAt` timestamp. */
+export function sortLinkedEventsNewestFirst(events: LinkedEventEntry[]): LinkedEventEntry[] {
+  return sortLinkedEvents(events, "newest");
 }
 
 /** Returns the character offset where YAML frontmatter ends (0 if none). */

@@ -240,4 +240,37 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     fireEvent.click(screen.getByRole("button", { name: /^Remove$/i }));
     await waitFor(() => expect(onRemoveSemanticModel).toHaveBeenCalledWith("bge-small-en-v1.5"));
   });
+
+  it("defaults noteEventsSortOrder to newest and dailyNoteSortOrder to oldest and lets users change them", () => {
+    localStorage.removeItem("braindump.preferences");
+    const loaded = loadPreferences();
+    expect(loaded.noteEventsSortOrder).toBe("newest");
+    expect(loaded.dailyNoteSortOrder).toBe("oldest");
+
+    const onChangePreferences = vi.fn();
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="general"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={onChangePreferences}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const noteOrderSelect = screen.getByLabelText("Note events sort order");
+    const dailyOrderSelect = screen.getByLabelText("Daily note events sort order");
+    expect(noteOrderSelect).toHaveValue("newest");
+    expect(dailyOrderSelect).toHaveValue("oldest");
+
+    fireEvent.change(noteOrderSelect, { target: { value: "oldest" } });
+    expect(onChangePreferences).toHaveBeenCalledWith(
+      expect.objectContaining({ noteEventsSortOrder: "oldest" }),
+    );
+
+    fireEvent.change(dailyOrderSelect, { target: { value: "newest" } });
+    expect(onChangePreferences).toHaveBeenCalledWith(
+      expect.objectContaining({ dailyNoteSortOrder: "newest" }),
+    );
+  });
 });

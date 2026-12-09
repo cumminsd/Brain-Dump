@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { formatAllMarkdownTables } from "../editor/markdownTable";
 
 export interface UseNoteBuffersOptions {
   readNote?: (relPath: string) => Promise<{ content: string }>;
@@ -50,7 +51,7 @@ export function useNoteBuffers({
       const entries = Object.entries(pending);
       pendingSavesRef.current = {};
       for (const [relPath, content] of entries) {
-        void saveNote(relPath, content).catch((err: unknown) => {
+        void saveNote(relPath, formatAllMarkdownTables(content)).catch((err: unknown) => {
           onErrorRef.current(err instanceof Error ? err.message : `Failed to save ${relPath}`);
         });
       }
@@ -110,7 +111,7 @@ export function useNoteBuffers({
         delete saveTimersRef.current[relPath];
         delete pendingSavesRef.current[relPath];
         setSaveState("saving");
-        saveNote(relPath, next)
+        saveNote(relPath, formatAllMarkdownTables(next))
           .then(async () => {
             setSaveState("saved");
             if (relPath.startsWith("events/")) {

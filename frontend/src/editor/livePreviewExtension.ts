@@ -432,13 +432,9 @@ function decorateFencedCodeBlocks(
         !selectionTouchesLine(view, block.openLine.from, block.closeLine.to);
 
       if (shouldRender && options?.renderFencedBlock) {
-        out.push(Decoration.line({ class: "cm-bd-codeblock-hidden" }).range(block.openLine.from));
-        for (const inner of block.innerLines) {
-          out.push(Decoration.line({ class: "cm-bd-codeblock-hidden" }).range(inner.from));
-        }
-        out.push(Decoration.line({ class: "cm-bd-codeblock-widget-host" }).range(block.closeLine.from));
-        if (block.closeLine.text.length > 0) {
-          out.push(hidden.range(block.closeLine.from, block.closeLine.to));
+        out.push(Decoration.line({ class: "cm-bd-codeblock-widget-host" }).range(block.openLine.from));
+        if (block.openLine.text.length > 0) {
+          out.push(hidden.range(block.openLine.from, block.openLine.to));
         }
         const code = block.innerLines.map((l) => l.text).join("\n");
         const editTarget = block.openLine;
@@ -454,8 +450,12 @@ function decorateFencedCodeBlocks(
               options.renderFencedBlock,
             ),
             side: 1,
-          }).range(block.closeLine.to),
+          }).range(block.openLine.to),
         );
+        for (const inner of block.innerLines) {
+          out.push(Decoration.line({ class: "cm-bd-codeblock-hidden" }).range(inner.from));
+        }
+        out.push(Decoration.line({ class: "cm-bd-codeblock-hidden" }).range(block.closeLine.from));
         continue;
       }
     }
@@ -893,8 +893,9 @@ const livePreviewTheme = EditorView.theme({
   ".cm-bd-token-comment": { color: "var(--bd-token-comment, #5c6370)", fontStyle: "italic" },
   ".cm-bd-token-number": { color: "var(--bd-token-number, #d19a66)" },
   ".cm-line.cm-bd-codeblock-hidden": { display: "none" },
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-hidden": { display: "none" },
   ".cm-line.cm-bd-codeblock-widget-host": { padding: "0", margin: "0", lineHeight: "normal" },
-  ".cm-bd-fenced-widget": { margin: "6px 0" },
+  ".cm-bd-fenced-widget": { margin: "2px 0" },
 });
 
 /**
@@ -944,6 +945,12 @@ class HeadingGutterMarker extends GutterMarker {
 
 const HEADING_GUTTER_MARKERS = [1, 2, 3, 4, 5, 6].map((lvl) => new HeadingGutterMarker(lvl));
 
+class HiddenBlockGutterMarker extends GutterMarker {
+  elementClass = "cm-bd-gutter-hidden";
+}
+
+const hiddenBlockGutterMarker = new HiddenBlockGutterMarker();
+
 const headingGutterLineClass = gutterLineClass.compute(["doc"], (state) => {
   const builder = new RangeSetBuilder<GutterMarker>();
   const topLine = firstVisibleLineNumber(state.doc);
@@ -992,6 +999,21 @@ export function livePreviewExtension(options?: LivePreviewOptions) {
   if (options?.shouldRenderFencedBlock && options?.renderFencedBlock) {
     const shouldRender = options.shouldRenderFencedBlock;
     exts.push(
+      gutterLineClass.compute(["doc", "selection"], (state) => {
+        const builder = new RangeSetBuilder<GutterMarker>();
+        for (const b of state.field(fencedCodeBlocksField)) {
+          if (!b.closeLine || !shouldRender(b.fenceLang)) continue;
+          const touches = state.selection.ranges.some(
+            (r) => r.from <= b.closeLine!.to && r.to >= b.openLine.from,
+          );
+          if (touches) continue;
+          for (const inner of b.innerLines) {
+            builder.add(inner.from, inner.from, hiddenBlockGutterMarker);
+          }
+          builder.add(b.closeLine.from, b.closeLine.from, hiddenBlockGutterMarker);
+        }
+        return builder.finish();
+      }),
       EditorState.transactionFilter.of((tr) => {
         if (!tr.selection || tr.docChanged || tr.isUserEvent("select.pointer")) {
           return tr;

@@ -1,5 +1,5 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { sortLinkedEventsNewestFirst } from "../editor/eventsFooterParser";
+import { sortLinkedEvents } from "../editor/eventsFooterParser";
 import { EventCard } from "./EventCard";
 import { useOptimisticTodoToggle } from "./useOptimisticTodoToggle";
 import type { LinkedEventEntry, NoteEventsFooterProps } from "./types";
@@ -92,6 +92,7 @@ const VirtualizedEventSlot = memo(function VirtualizedEventSlot({
 
 export function NoteEventsFooter({
   events,
+  sortOrder = "newest",
   onOpenEvent,
   onToggleTodo,
   isLiveUpdating = true,
@@ -100,8 +101,10 @@ export function NoteEventsFooter({
 }: NoteEventsFooterProps) {
   const { isCompleted, toggleError, handleToggle } = useOptimisticTodoToggle(onToggleTodo);
 
-  // Hybrid Note ## Events footer must strictly sort newest at top.
-  const sortedEvents = useMemo(() => sortLinkedEventsNewestFirst(events), [events]);
+  const sortedEvents = useMemo(
+    () => sortLinkedEvents(events, sortOrder),
+    [events, sortOrder],
+  );
 
   const supportsIntersectionObserver = typeof IntersectionObserver !== "undefined";
   const INITIAL_RENDER_COUNT = 12;

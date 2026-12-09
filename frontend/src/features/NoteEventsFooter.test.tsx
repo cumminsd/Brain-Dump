@@ -79,6 +79,21 @@ describe("NoteEventsFooter", () => {
     expect(bodyContainer.style.overflowY).toBe("hidden");
   });
 
+  it("supports oldest-first sortOrder when configured", () => {
+    render(
+      <NoteEventsFooter
+        events={UNSORTED_LINKED_EVENTS}
+        sortOrder="oldest"
+        onOpenEvent={vi.fn()}
+      />,
+    );
+
+    const items = screen.getAllByTestId("note-footer-event");
+    expect(items).toHaveLength(2);
+    expect(items[0]).toHaveTextContent("Kickoff Call");
+    expect(items[1]).toHaveTextContent("Q4 Architecture Sync");
+  });
+
   it("opens clicked event link and toggles inline todo if handler provided", () => {
     const onOpenEvent = vi.fn();
     const onToggleTodo = vi.fn();

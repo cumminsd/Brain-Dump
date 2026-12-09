@@ -80,4 +80,40 @@ describe("useNoteBuffers", () => {
     });
     expect(saveNote).not.toHaveBeenCalled();
   });
+
+  it("formats markdown tables when saving a note", async () => {
+    const saveNote = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() =>
+      useNoteBuffers({
+        readNote: vi.fn(),
+        saveNote,
+        onError: vi.fn(),
+      }),
+    );
+
+    const ragged = [
+      "# Note",
+      "| Name | Role |",
+      "| --- | --- |",
+      "| Ada | Engineer |",
+    ].join("\n");
+
+    act(() => {
+      result.current.handleNoteChange("notes/table.md", ragged);
+    });
+
+    await act(async () => {
+      vi.advanceTimersByTime(600);
+    });
+
+    expect(saveNote).toHaveBeenCalledWith(
+      "notes/table.md",
+      [
+        "# Note",
+        "| Name | Role     |",
+        "| ---- | -------- |",
+        "| Ada  | Engineer |",
+      ].join("\n"),
+    );
+  });
 });

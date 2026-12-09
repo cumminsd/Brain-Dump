@@ -1,5 +1,21 @@
-import { EditorSelection, EditorState, Prec, StateField, type Range, type Text } from "@codemirror/state";
-import { Decoration, EditorView, WidgetType, keymap, type DecorationSet } from "@codemirror/view";
+import {
+  EditorSelection,
+  EditorState,
+  Prec,
+  RangeSetBuilder,
+  StateField,
+  type Range,
+  type Text,
+} from "@codemirror/state";
+import {
+  Decoration,
+  EditorView,
+  GutterMarker,
+  WidgetType,
+  gutterLineClass,
+  keymap,
+  type DecorationSet,
+} from "@codemirror/view";
 import { evaluateTableFormulas } from "./tableFormulas";
 
 type ColumnAlign = "left" | "center" | "right" | undefined;
@@ -234,6 +250,76 @@ export function formatMarkdownTable(lines: string[]): string[] {
   });
 }
 
+/** Builds an aligned Markdown table skeleton with the given row and column counts. */
+export function buildMarkdownTableSkeleton(rows: number, cols: number): string {
+  const safeRows = Math.max(2, Math.min(50, Math.floor(rows)));
+  const safeCols = Math.max(1, Math.min(20, Math.floor(cols)));
+  const header = `| ${Array.from({ length: safeCols }, (_, c) => `Col ${c + 1}`).join(" | ")} |`;
+  const sep = `| ${Array.from({ length: safeCols }, () => "---").join(" | ")} |`;
+  const emptyRow = `| ${Array.from({ length: safeCols }, () => "").join(" | ")} |`;
+  const body = Array.from({ length: safeRows - 1 }, () => emptyRow);
+  return formatMarkdownTable([header, sep, ...body]).join("\n");
+}
+
+/** Formats all Markdown tables in a document string while leaving fenced code blocks untouched. */
+export function formatAllMarkdownTables(markdown: string): string {
+  if (!markdown.includes("|")) return markdown;
+  const lines = markdown.split("\n");
+  let inFence = false;
+  let fenceChar = "";
+  let fenceLen = 0;
+  let changed = false;
+  const out = [...lines];
+
+  let i = 0;
+  while (i < lines.length) {
+    const fenceOpen = /^\s{0,3}(`{3,}|~{3,})/.exec(lines[i]);
+    if (fenceOpen) {
+      if (!inFence) {
+        inFence = true;
+        fenceChar = fenceOpen[1][0];
+        fenceLen = fenceOpen[1].length;
+      } else {
+        const t = lines[i].trim();
+        if (t[0] === fenceChar && t.length >= fenceLen && /^[`~]+$/.test(t)) {
+          inFence = false;
+        }
+      }
+      i += 1;
+      continue;
+    }
+    if (
+      inFence ||
+      i + 1 >= lines.length ||
+      !lines[i].includes("|") ||
+      !DELIMITER_ROW.test(lines[i + 1])
+    ) {
+      i += 1;
+      continue;
+    }
+    const headers = splitTableRow(lines[i]);
+    const alignments = parseAlignments(lines[i + 1]);
+    if (headers.length === 0 || headers.length !== alignments.length) {
+      i += 1;
+      continue;
+    }
+    let end = i + 2;
+    while (end < lines.length && lines[end].includes("|") && lines[end].trim() !== "") {
+      end += 1;
+    }
+    const formatted = formatMarkdownTable(lines.slice(i, end));
+    for (let k = 0; k < formatted.length; k += 1) {
+      if (out[i + k] !== formatted[k]) {
+        out[i + k] = formatted[k];
+        changed = true;
+      }
+    }
+    i = end;
+  }
+
+  return changed ? out.join("\n") : markdown;
+}
+
 function isTableActive(state: EditorState, table: ParsedTable): boolean {
   return state.selection.ranges.some((r) => r.from <= table.to && r.to >= table.from);
 }
@@ -259,17 +345,17 @@ function buildTableDecorations(state: EditorState, tables: ParsedTable[]): Decor
       }
       continue;
     }
-    for (let n = startLine; n < endLine; n += 1) {
-      out.push(Decoration.line({ class: "cm-bd-table-hidden" }).range(state.doc.line(n).from));
-    }
-    const lastLine = state.doc.line(endLine);
-    out.push(Decoration.line({ class: "cm-bd-table-widget-host" }).range(lastLine.from));
-    if (lastLine.text.length > 0) {
-      out.push(hiddenRange.range(lastLine.from, lastLine.to));
+    const firstLine = state.doc.line(startLine);
+    out.push(Decoration.line({ class: "cm-bd-table-widget-host" }).range(firstLine.from));
+    if (firstLine.text.length > 0) {
+      out.push(hiddenRange.range(firstLine.from, firstLine.to));
     }
     out.push(
-      Decoration.widget({ widget: new TableWidget(table), side: 1 }).range(lastLine.to),
+      Decoration.widget({ widget: new TableWidget(table), side: 1 }).range(firstLine.to),
     );
+    for (let n = startLine + 1; n <= endLine; n += 1) {
+      out.push(Decoration.line({ class: "cm-bd-table-hidden" }).range(state.doc.line(n).from));
+    }
   }
   return Decoration.set(out, true);
 }
@@ -513,6 +599,9 @@ const tableEditingKeymap = Prec.high(
 );
 
 const markdownTableTheme = EditorView.baseTheme({
+  ".cm-lineNumbers .cm-gutterElement.cm-bd-gutter-hidden": {
+    display: "none",
+  },
   ".cm-line.cm-bd-table-hidden": {
     display: "none",
   },
@@ -548,11 +637,34 @@ const markdownTableTheme = EditorView.baseTheme({
   },
 });
 
+class HiddenTableGutterMarker extends GutterMarker {
+  elementClass = "cm-bd-gutter-hidden";
+}
+
+const hiddenTableGutterMarker = new HiddenTableGutterMarker();
+
+const tableGutterLineClass = gutterLineClass.compute(["doc", "selection"], (state) => {
+  const builder = new RangeSetBuilder<GutterMarker>();
+  const tables = state.field(markdownTablesCacheField, false);
+  if (!tables) return builder.finish();
+  for (const table of tables) {
+    if (isTableActive(state, table)) continue;
+    const startLine = state.doc.lineAt(table.from).number;
+    const endLine = state.doc.lineAt(table.to).number;
+    for (let n = startLine + 1; n <= endLine; n += 1) {
+      const from = state.doc.line(n).from;
+      builder.add(from, from, hiddenTableGutterMarker);
+    }
+  }
+  return builder.finish();
+});
+
 /** Renders Markdown pipe tables as HTML tables when the cursor is outside them. */
 export function markdownTableExtension() {
   return [
     markdownTablesCacheField,
     markdownTableDecorationsField,
+    tableGutterLineClass,
     tableEnterFormatFilter,
     tableEditingKeymap,
     markdownTableTheme,

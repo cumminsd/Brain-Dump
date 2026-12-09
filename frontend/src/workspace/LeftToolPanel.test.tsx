@@ -125,7 +125,16 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
 
     it("opens the daily note for the injected todayDate", () => {
       const onOpenUri = vi.fn();
-      render(<LeftToolPanel mindName="M" state={baseState} todayDate="2031-02-03" onChange={vi.fn()} onOpenUri={onOpenUri} />);
+      render(
+        <LeftToolPanel
+          mindName="M"
+          state={baseState}
+          todayDate="2031-02-03"
+          files={[{ path: "events/2031-02-03T09-00-00.md", name: "2031-02-03T09-00-00.md", isDir: false }]}
+          onChange={vi.fn()}
+          onOpenUri={onOpenUri}
+        />,
+      );
       fireEvent.click(screen.getByRole("button", { name: /Open Daily Note \(2031-02-03\)/i }));
       expect(onOpenUri).toHaveBeenCalledWith("daily://2031-02-03", "2031-02-03");
       const dayCell = screen.getByTestId("calendar-day-2031-02-10");
@@ -138,7 +147,15 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       try {
         vi.setSystemTime(new Date(2030, 0, 5, 23, 30)); // local Jan 5, 2030
         const onOpenUri = vi.fn();
-        render(<LeftToolPanel mindName="M" state={baseState} onChange={vi.fn()} onOpenUri={onOpenUri} />);
+        render(
+          <LeftToolPanel
+            mindName="M"
+            state={baseState}
+            files={[{ path: "events/2030-01-05T09-00-00.md", name: "2030-01-05T09-00-00.md", isDir: false }]}
+            onChange={vi.fn()}
+            onOpenUri={onOpenUri}
+          />,
+        );
         fireEvent.click(screen.getByRole("button", { name: /Open Daily Note \(2030-01-05\)/i }));
         expect(onOpenUri).toHaveBeenCalledWith("daily://2030-01-05", "2030-01-05");
       } finally {

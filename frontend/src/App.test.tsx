@@ -74,12 +74,29 @@ describe("Brain Dump Workspace Shell", () => {
       }),
     };
 
-    const { container } = render(<App gateway={fakeGateway} />);
-    expect(await screen.findByTestId("status-mind-name")).toBeInTheDocument();
-
-    // Open Today's Virtual Daily Note via the default Calendar pane -> Open Daily Note
-    const openTodayBtn = await screen.findByRole("button", { name: /Open Daily Note/i });
-    fireEvent.click(openTodayBtn);
+    const { container } = render(
+      <App
+        gateway={fakeGateway}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-daily",
+                uri: "daily://2026-11-28",
+                title: "2026-11-28",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
     expect(await screen.findByText("Read-Only")).toBeInTheDocument();
     expect(screen.getByRole("region", { name: /^Daily Note /i })).toBeInTheDocument();
 

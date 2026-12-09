@@ -42,4 +42,23 @@ describe("CalendarPanel", () => {
       "2026-12-07T09-30-00.md",
     );
   });
+
+  it("disables the Open Daily Note button when the selected day has no events", () => {
+    const onOpenUri = vi.fn();
+
+    render(
+      <CalendarPanel
+        todayDate="2026-12-07"
+        timeFormat="24h"
+        files={[]}
+        onOpenUri={onOpenUri}
+        onOpenItemContextMenu={vi.fn()}
+      />,
+    );
+
+    const btn = screen.getByRole("button", { name: "Open Daily Note (2026-12-07)" });
+    expect(btn).toBeDisabled();
+    fireEvent.click(btn);
+    expect(onOpenUri).not.toHaveBeenCalled();
+  });
 });

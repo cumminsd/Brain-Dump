@@ -32,6 +32,7 @@ export {
   resolveThemeMode,
   roundDateToMinutes,
   savePreferences,
+  type EventSortOrder,
   type EventTimeRoundingMinutes,
   type FontSizePreferences,
   type PreferencesModalProps,

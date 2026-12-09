@@ -388,6 +388,7 @@ export function CalendarPanel({
         </div>
         <button
           type="button"
+          disabled={selectedDayEvents.length === 0}
           onClick={() => {
             onOpenUri?.(`daily://${selectedDate}`, selectedDate);
           }}
@@ -395,11 +396,15 @@ export function CalendarPanel({
             flexShrink: 0,
             marginRight: "16px",
             background: "var(--bd-bg-active, #2c313c)",
-            color: "var(--bd-link-color, #61afef)",
+            color:
+              selectedDayEvents.length > 0
+                ? "var(--bd-link-color, #61afef)"
+                : "var(--bd-text-muted, #9da5b4)",
             border: "1px solid var(--bd-border, #282c34)",
             padding: "6px 10px",
             borderRadius: "4px",
-            cursor: "pointer",
+            cursor: selectedDayEvents.length > 0 ? "pointer" : "not-allowed",
+            opacity: selectedDayEvents.length > 0 ? 1 : 0.45,
             fontSize: "inherit",
           }}
         >
