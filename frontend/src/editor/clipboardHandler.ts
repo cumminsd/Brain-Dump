@@ -219,6 +219,25 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
       return true;
     }
 
+    if (text && text.includes("\n")) {
+      const line = view.state.doc.lineAt(head.from);
+      const bqMatch = /^(\s*(?:>\s*)+)/.exec(line.text);
+      if (bqMatch && head.from >= line.from + bqMatch[1].length) {
+        const quotePrefix = bqMatch[1].endsWith(" ") ? bqMatch[1] : `${bqMatch[1]} `;
+        const normalizedLines = text.replace(/\r\n/g, "\n").split("\n");
+        const insert = normalizedLines
+          .map((l, idx) => (idx === 0 ? l : `${quotePrefix}${l}`))
+          .join("\n");
+        event.preventDefault();
+        view.dispatch({
+          changes: { from: head.from, to: head.to, insert },
+          selection: EditorSelection.cursor(head.from + insert.length),
+          userEvent: "input.paste",
+        });
+        return true;
+      }
+    }
+
     const url = text.trim();
     if (!isHttpUrl(url)) return false;
 

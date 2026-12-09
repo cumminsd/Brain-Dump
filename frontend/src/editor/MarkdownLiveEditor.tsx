@@ -379,7 +379,7 @@ interface SelectionInfo {
 
 function readSelection(state: EditorState): SelectionInfo {
   const { from, to, empty } = state.selection.main;
-  if (isSelectionInFencedCodeBlock(state.doc, from, to)) {
+  if (isSelectionInFencedCodeBlock(state.doc, from, to, { allowMarkdownFences: true })) {
     return { hasSelection: false, activeColor: null };
   }
   const highlight = highlightsAtSelection(state, from, to)[0];
@@ -546,41 +546,53 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                   key: "Enter",
                   run: (edView) => {
                     const sel = edView.state.selection.main;
-                    if (!sel.empty || isSelectionInFencedCodeBlock(edView.state.doc, sel.from, sel.to)) {
+                    if (
+                      !sel.empty ||
+                      isSelectionInFencedCodeBlock(edView.state.doc, sel.from, sel.to, {
+                        allowMarkdownFences: true,
+                      })
+                    ) {
                       return false;
                     }
                     const line = edView.state.doc.lineAt(sel.head);
-                    const todoMatch = /^(\s*[-*])\s+\[[ xX]\]\s*(.*)$/.exec(line.text);
-                    const quoteMatch = todoMatch ? null : /^(\s*(?:>\s*)+)(.*)$/.exec(line.text);
-                    const bulletMatch =
-                      todoMatch || quoteMatch ? null : /^(\s*[-*+])\s+(.*)$/.exec(line.text);
+                    const bqMatch = /^(\s*(?:>\s*)+)(.*)$/.exec(line.text);
+                    const quotePrefix = bqMatch
+                      ? bqMatch[1].endsWith(" ")
+                        ? bqMatch[1]
+                        : `${bqMatch[1]} `
+                      : "";
+                    const innerText = bqMatch ? bqMatch[2] : line.text;
+
+                    const todoMatch = /^(\s*[-*])\s+\[[ xX]\]\s*(.*)$/.exec(innerText);
+                    const bulletMatch = todoMatch ? null : /^(\s*[-*+])\s+(.*)$/.exec(innerText);
                     const orderedMatch =
-                      todoMatch || quoteMatch || bulletMatch
-                        ? null
-                        : /^(\s*)(\d+)\.\s+(.*)$/.exec(line.text);
+                      todoMatch || bulletMatch ? null : /^(\s*)(\d+)\.\s+(.*)$/.exec(innerText);
 
                     let rest: string | null = null;
                     let nextPrefix = "";
+                    let isNestedListInQuote = false;
                     if (todoMatch) {
                       rest = todoMatch[2];
-                      nextPrefix = `${todoMatch[1]} [ ] `;
-                    } else if (quoteMatch) {
-                      rest = quoteMatch[2];
-                      nextPrefix = quoteMatch[1].endsWith(" ")
-                        ? quoteMatch[1]
-                        : `${quoteMatch[1]} `;
+                      nextPrefix = `${quotePrefix}${todoMatch[1]} [ ] `;
+                      isNestedListInQuote = Boolean(bqMatch);
                     } else if (bulletMatch) {
                       rest = bulletMatch[2];
-                      nextPrefix = `${bulletMatch[1]} `;
+                      nextPrefix = `${quotePrefix}${bulletMatch[1]} `;
+                      isNestedListInQuote = Boolean(bqMatch);
                     } else if (orderedMatch) {
                       rest = orderedMatch[3];
-                      nextPrefix = `${orderedMatch[1]}${Number(orderedMatch[2]) + 1}. `;
+                      nextPrefix = `${quotePrefix}${orderedMatch[1]}${Number(orderedMatch[2]) + 1}. `;
+                      isNestedListInQuote = Boolean(bqMatch);
+                    } else if (bqMatch) {
+                      rest = bqMatch[2];
+                      nextPrefix = quotePrefix;
                     }
                     if (rest === null) return false;
                     if (rest.trim().length === 0) {
+                      const exitText = isNestedListInQuote ? quotePrefix : "";
                       edView.dispatch({
-                        changes: { from: line.from, to: line.to, insert: "" },
-                        selection: { anchor: line.from },
+                        changes: { from: line.from, to: line.to, insert: exitText },
+                        selection: { anchor: line.from + exitText.length },
                       });
                       return true;
                     }

@@ -1,11 +1,15 @@
+import { CalloutBlock } from "./CalloutBlock";
 import { CsvBlock } from "./CsvBlock";
+import { D2Block } from "./D2Block";
 import { EmbeddedMarkdownBlock } from "./EmbeddedMarkdownBlock";
+import { GraphvizBlock } from "./GraphvizBlock";
 import { JsonBlock } from "./JsonBlock";
 import { LatexBlock } from "./LatexBlock";
 import { MathBlock } from "./MathBlock";
 import { MermaidBlock } from "./MermaidBlock";
 import { QueryBlock, type QueryDataProvider } from "./QueryBlock";
 import { SourceCodeBlock } from "./SourceCodeBlock";
+import { TimelineBlock } from "./TimelineBlock";
 import { VegaBlock } from "./VegaBlock";
 import type { SyntaxHighlighterPort } from "./highlighter";
 import type { MermaidAdapter } from "./mermaidAdapter";
@@ -83,6 +87,12 @@ export function createDefaultCodeBlockRegistry(
   registry.registerCodeBlockRenderer("chart", VegaBlock);
   registry.registerCodeBlockRenderer("query", Query);
   registry.registerCodeBlockRenderer("tasks", Query);
+  registry.registerCodeBlockRenderer("dot", GraphvizBlock);
+  registry.registerCodeBlockRenderer("graphviz", GraphvizBlock);
+  registry.registerCodeBlockRenderer("d2", D2Block);
+  registry.registerCodeBlockRenderer("callout", CalloutBlock);
+  registry.registerCodeBlockRenderer("admonition", CalloutBlock);
+  registry.registerCodeBlockRenderer("timeline", TimelineBlock);
   return registry;
 }
 

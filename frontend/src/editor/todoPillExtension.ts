@@ -47,7 +47,7 @@ export interface TodoPillOptions {
   onTodoPropertyClick?: (event: TodoPropertyClickEvent) => void;
 }
 
-const TODO_LINE = /^(\s*)([-*+]) \[([ xX])\]/;
+const TODO_LINE = /^((?:\s*>\s*)*\s*)([-*+]) \[([ xX])\]/;
 const PROPERTY = /\[([A-Za-z][\w-]*):: ?([^\]\n]*)\]/g;
 
 /** Parse a `- [ ]` / `- [x]` line; `lineFrom` is the line's absolute start offset. */

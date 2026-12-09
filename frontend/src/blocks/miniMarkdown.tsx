@@ -6,9 +6,9 @@ export interface MiniMarkdownHandlers {
   onOpenWikiLink?: (target: string) => void;
 }
 
-// Groups: 1 code span | 2-3 colored highlight | 4 plain highlight | 5-6 wikilink | 7-8 link | 9 bold
+// Groups: 1 code span | 2-3 colored highlight | 4 plain highlight | 5-6 wikilink | 7-8 link | 9 bold | 10 strike | 11 italic
 const INLINE_RE =
-  /`([^`]+)`|==\{(yellow|green|red|blue|purple)\}(.+?)==|==(.+?)==|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[([^\]]+)\]\(([^)\s]+)\)|\*\*(.+?)\*\*/g;
+  /`([^`]+)`|==\{(yellow|green|red|blue|purple)\}(.+?)==|==(.+?)==|\[\[([^\]|]+)(?:\|([^\]]+))?\]\]|\[([^\]]+)\]\(([^)\s]+)\)|\*\*(.+?)\*\*|~~(.+?)~~|\*([^*]+?)\*/g;
 
 function renderInline(text: string, handlers: MiniMarkdownHandlers): ReactNode[] {
   const out: ReactNode[] = [];
@@ -65,8 +65,12 @@ function renderInline(text: string, handlers: MiniMarkdownHandlers): ReactNode[]
           <span key={k}>{m[7]}</span>
         ),
       );
-    } else {
+    } else if (m[9] !== undefined) {
       out.push(<strong key={k}>{m[9]}</strong>);
+    } else if (m[10] !== undefined) {
+      out.push(<del key={k}>{m[10]}</del>);
+    } else {
+      out.push(<em key={k}>{m[11]}</em>);
     }
     cursor = m.index + m[0].length;
   }
@@ -77,6 +81,8 @@ function renderInline(text: string, handlers: MiniMarkdownHandlers): ReactNode[]
 const HEADING_RE = /^(#{1,6})\s+(.*)$/;
 const BULLET_RE = /^\s*[-*+]\s+(.*)$/;
 const ORDERED_RE = /^\s*\d+[.)]\s+(.*)$/;
+const QUOTE_RE = /^\s*>\s?(.*)$/;
+const TASK_RE = /^\[([ xX])\]\s+(.*)$/;
 const FENCE_RE = /^\s*```/;
 
 /** Renders the small Markdown subset supported inside embedded callout blocks. */
@@ -86,7 +92,11 @@ export function renderMiniMarkdown(source: string, handlers: MiniMarkdownHandler
   let i = 0;
 
   const isBlockStart = (line: string) =>
-    HEADING_RE.test(line) || BULLET_RE.test(line) || ORDERED_RE.test(line) || FENCE_RE.test(line);
+    HEADING_RE.test(line) ||
+    BULLET_RE.test(line) ||
+    ORDERED_RE.test(line) ||
+    QUOTE_RE.test(line) ||
+    FENCE_RE.test(line);
 
   while (i < lines.length) {
     const line = lines[i];
@@ -109,15 +119,47 @@ export function renderMiniMarkdown(source: string, handlers: MiniMarkdownHandler
       const Tag = `h${hashes.length}` as "h1";
       blocks.push(<Tag key={key}>{renderInline(text, handlers)}</Tag>);
       i++;
+    } else if (QUOTE_RE.test(line)) {
+      const quoteLines: string[] = [];
+      while (i < lines.length && QUOTE_RE.test(lines[i])) {
+        quoteLines.push(QUOTE_RE.exec(lines[i++])![1]);
+      }
+      blocks.push(
+        <blockquote key={key} className="bd-mini-quote">
+          {renderInline(quoteLines.join(" "), handlers)}
+        </blockquote>,
+      );
     } else if (BULLET_RE.test(line) || ORDERED_RE.test(line)) {
       const ordered = ORDERED_RE.test(line);
       const itemRe = ordered ? ORDERED_RE : BULLET_RE;
       const items: ReactNode[] = [];
+      let hasTasks = false;
       while (i < lines.length && itemRe.test(lines[i])) {
-        items.push(<li key={items.length}>{renderInline(itemRe.exec(lines[i])![1], handlers)}</li>);
+        const rawItem = itemRe.exec(lines[i])![1];
+        const taskMatch = !ordered ? TASK_RE.exec(rawItem) : null;
+        if (taskMatch) {
+          hasTasks = true;
+          const checked = taskMatch[1].toLowerCase() === "x";
+          items.push(
+            <li key={items.length} className="bd-mini-task">
+              <input type="checkbox" readOnly checked={checked} />
+              <span>{renderInline(taskMatch[2], handlers)}</span>
+            </li>,
+          );
+        } else {
+          items.push(<li key={items.length}>{renderInline(rawItem, handlers)}</li>);
+        }
         i++;
       }
-      blocks.push(ordered ? <ol key={key}>{items}</ol> : <ul key={key}>{items}</ul>);
+      blocks.push(
+        ordered ? (
+          <ol key={key}>{items}</ol>
+        ) : (
+          <ul key={key} className={hasTasks ? "bd-mini-task-list" : undefined}>
+            {items}
+          </ul>
+        ),
+      );
     } else {
       const para: string[] = [];
       while (i < lines.length && lines[i].trim() !== "" && !isBlockStart(lines[i])) para.push(lines[i++]);

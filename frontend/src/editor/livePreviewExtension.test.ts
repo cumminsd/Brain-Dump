@@ -560,4 +560,28 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
     expect(view.state.selection.main.head).toBe(view.state.doc.line(4).from);
     view.destroy();
   });
+
+  it("renders headings, bullets, and numbered lists inside blockquotes", () => {
+    const parent = document.createElement("div");
+    const doc = ["> ### Quoted Heading", "> - Quoted bullet", "> 1. Quoted item", "Active"].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.length),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const lines = parent.querySelectorAll(".cm-line");
+    expect(lines[0].className).toContain("cm-bd-blockquote");
+    expect(lines[0].className).toContain("cm-bd-h3");
+    expect(lines[1].className).toContain("cm-bd-blockquote");
+    expect(lines[1].querySelector(".cm-bd-bullet")).not.toBeNull();
+    expect(lines[2].className).toContain("cm-bd-blockquote");
+    expect(lines[2].querySelector(".cm-bd-list-num")).not.toBeNull();
+
+    view.destroy();
+  });
 });

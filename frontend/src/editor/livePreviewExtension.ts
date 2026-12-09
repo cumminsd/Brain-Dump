@@ -696,18 +696,6 @@ function decorateLine(
   isTopLine = false,
   listBoundary = "",
 ): void {
-  const heading = HEADING.exec(text);
-  if (heading) {
-    const cls = isTopLine ? `cm-bd-h${heading[1].length} cm-bd-no-top-pad` : `cm-bd-h${heading[1].length}`;
-    out.push(Decoration.line({ class: cls }).range(lineFrom));
-    if (!isActive) {
-      out.push(hidden.range(lineFrom, lineFrom + heading[0].length));
-      const hid = HEADING_ID.exec(text);
-      if (hid && hid.index >= heading[0].length) {
-        out.push(hidden.range(lineFrom + hid.index, lineFrom + text.length));
-      }
-    }
-  }
   const bq = BLOCKQUOTE.exec(text);
   if (bq) {
     out.push(Decoration.line({ class: "cm-bd-blockquote" }).range(lineFrom));
@@ -715,8 +703,24 @@ function decorateLine(
       out.push(hidden.range(lineFrom, lineFrom + bq[1].length));
     }
   }
-  const ul = UNORDERED_LIST.exec(text);
-  const ol = ul ? null : ORDERED_LIST.exec(text);
+  const innerOffset = bq ? bq[1].length : 0;
+  const innerFrom = lineFrom + innerOffset;
+  const innerText = bq ? text.slice(innerOffset) : text;
+
+  const heading = HEADING.exec(innerText);
+  if (heading) {
+    const cls = isTopLine ? `cm-bd-h${heading[1].length} cm-bd-no-top-pad` : `cm-bd-h${heading[1].length}`;
+    out.push(Decoration.line({ class: cls }).range(lineFrom));
+    if (!isActive) {
+      out.push(hidden.range(innerFrom, innerFrom + heading[0].length));
+      const hid = HEADING_ID.exec(innerText);
+      if (hid && hid.index >= heading[0].length) {
+        out.push(hidden.range(innerFrom + hid.index, lineFrom + text.length));
+      }
+    }
+  }
+  const ul = UNORDERED_LIST.exec(innerText);
+  const ol = ul ? null : ORDERED_LIST.exec(innerText);
   if (ul) {
     const level = listIndentLevel(ul[1]);
     out.push(
@@ -727,9 +731,9 @@ function decorateLine(
     );
     if (!isActive) {
       if (ul[1].length > 0) {
-        out.push(hidden.range(lineFrom, lineFrom + ul[1].length));
+        out.push(hidden.range(innerFrom, innerFrom + ul[1].length));
       }
-      const markerStart = lineFrom + ul[1].length;
+      const markerStart = innerFrom + ul[1].length;
       out.push(
         bulletWidgets[level % BULLET_GLYPHS.length].range(markerStart, markerStart + ul[2].length),
       );
@@ -744,9 +748,9 @@ function decorateLine(
     );
     if (!isActive) {
       if (ol[1].length > 0) {
-        out.push(hidden.range(lineFrom, lineFrom + ol[1].length));
+        out.push(hidden.range(innerFrom, innerFrom + ol[1].length));
       }
-      const numStart = lineFrom + ol[1].length;
+      const numStart = innerFrom + ol[1].length;
       out.push(
         Decoration.mark({ class: "cm-bd-list-num" }).range(numStart, numStart + ol[2].length),
       );
@@ -1062,14 +1066,18 @@ const livePreviewTheme = EditorView.theme({
 /**
  * Returns true if the selection `[from, to]` overlaps any fenced code block.
  */
+const MARKDOWN_FENCE_LANGS = new Set(["callout", "admonition", "markdown", "md", "timeline"]);
+
 export function isSelectionInFencedCodeBlock(
   doc: EditorState["doc"],
   from: number,
   to: number,
+  options?: { allowMarkdownFences?: boolean },
 ): boolean {
   let inFence = false;
   let fenceChar = "";
   let fenceLen = 0;
+  let fenceLang = "";
   let openFrom = 0;
 
   for (let n = 1; n <= doc.lines; n += 1) {
@@ -1082,6 +1090,7 @@ export function isSelectionInFencedCodeBlock(
         inFence = true;
         fenceChar = m[1][0];
         fenceLen = m[1].length;
+        fenceLang = m[2].trim().split(/\s+/)[0]?.toLowerCase() ?? "";
         openFrom = line.from;
       }
       continue;
@@ -1089,12 +1098,21 @@ export function isSelectionInFencedCodeBlock(
     const trimmed = text.trim();
     if (trimmed.length >= fenceLen && trimmed.split("").every((c) => c === fenceChar)) {
       if (from <= line.to && to >= openFrom) {
+        if (options?.allowMarkdownFences && MARKDOWN_FENCE_LANGS.has(fenceLang)) {
+          return false;
+        }
         return true;
       }
       inFence = false;
     }
   }
-  return inFence && to >= openFrom;
+  if (inFence && to >= openFrom) {
+    if (options?.allowMarkdownFences && MARKDOWN_FENCE_LANGS.has(fenceLang)) {
+      return false;
+    }
+    return true;
+  }
+  return false;
 }
 
 class HeadingGutterMarker extends GutterMarker {

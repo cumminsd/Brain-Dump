@@ -1183,4 +1183,42 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
       .join("\n");
     expect(styleTexts).toMatch(/\.cm-scroller\s*>\s*\.cm-selectionLayer[^}]*z-index:\s*1\s*!important/);
   });
+
+  it("continues bullet lists on Enter inside ```callout blocks", () => {
+    const md = "```callout\ntype: note\n- First item\n```";
+    const handleRef = { current: null as MarkdownLiveEditorHandle | null };
+    render(<MarkdownLiveEditor ref={(inst) => { handleRef.current = inst; }} value={md} />);
+
+    const view = handleRef.current!.getView()!;
+    const lineEnd = view.state.doc.line(3).to;
+    view.dispatch({ selection: { anchor: lineEnd } });
+    fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+
+    expect(view.state.doc.line(4).text).toBe("- ");
+  });
+
+  it("continues bullets, numbered lists, and todos inside blockquotes on Enter", () => {
+    const md = "> - First\n> 1. Step one\n> - [ ] Task one";
+    const handleRef = { current: null as MarkdownLiveEditorHandle | null };
+    render(<MarkdownLiveEditor ref={(inst) => { handleRef.current = inst; }} value={md} />);
+
+    const view = handleRef.current!.getView()!;
+    view.dispatch({ selection: { anchor: view.state.doc.line(1).to } });
+    fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+    expect(view.state.doc.line(2).text).toBe("> - ");
+
+    // Enter on empty `> - ` exits back to `> `
+    fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+    expect(view.state.doc.line(2).text).toBe("> ");
+
+    // Numbered list inside blockquote
+    view.dispatch({ selection: { anchor: view.state.doc.line(3).to } });
+    fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+    expect(view.state.doc.line(4).text).toBe("> 2. ");
+
+    // Todo inside blockquote
+    view.dispatch({ selection: { anchor: view.state.doc.line(5).to } });
+    fireEvent.keyDown(view.contentDOM, { key: "Enter" });
+    expect(view.state.doc.line(6).text).toBe("> - [ ] ");
+  });
 });

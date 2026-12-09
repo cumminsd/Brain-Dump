@@ -277,4 +277,23 @@ describe("clipboardHandler — Smart Paste, Drop & Dual-Format Copy/Cut", () => 
     await new Promise((r) => setTimeout(r, 0));
     expect(dispatch).not.toHaveBeenCalled();
   });
+
+  it("prefixes pasted multi-line text with > when pasting inside a blockquote", () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "> ",
+        selection: EditorSelection.cursor(2),
+        extensions: [clipboardHandlerExtension({})],
+      }),
+      parent: document.createElement("div"),
+    });
+
+    const { event } = createClipboardEvent("paste", {
+      textPlain: "line 1\nline 2\n\nline 3",
+    });
+    view.contentDOM.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(view.state.doc.toString()).toBe("> line 1\n> line 2\n> \n> line 3");
+    view.destroy();
+  });
 });

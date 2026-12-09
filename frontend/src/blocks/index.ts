@@ -30,7 +30,15 @@ export {
   type JsonParseResult,
 } from "./jsonParser";
 export { EmbeddedMarkdownBlock } from "./EmbeddedMarkdownBlock";
+export {
+  CalloutBlock,
+  parseCalloutBlock,
+  type CalloutType,
+  type ParsedCallout,
+} from "./CalloutBlock";
 export { CsvBlock } from "./CsvBlock";
+export { D2Block, type D2BlockProps, type D2RenderFn } from "./D2Block";
+export { GraphvizBlock, type DotRenderFn, type GraphvizBlockProps } from "./GraphvizBlock";
 export {
   SPECIAL_CODE_BLOCK_HELP,
   SUPPORTED_CODE_LANGUAGES,
@@ -41,6 +49,13 @@ export {
 export { parseDelimitedTable, type ParsedDelimitedTable } from "./csvParser";
 export { LatexBlock } from "./LatexBlock";
 export { MathBlock } from "./MathBlock";
+export { TimelineBlock } from "./TimelineBlock";
+export {
+  parseTimelineBlock,
+  type ParsedTimeline,
+  type TimelineEntry,
+  type TimelineOrientation,
+} from "./timelineParser";
 export {
   QueryBlock,
   type QueryBlockProps,
