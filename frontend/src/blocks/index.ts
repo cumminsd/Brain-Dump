@@ -31,6 +31,13 @@ export {
 } from "./jsonParser";
 export { EmbeddedMarkdownBlock } from "./EmbeddedMarkdownBlock";
 export { CsvBlock } from "./CsvBlock";
+export {
+  SPECIAL_CODE_BLOCK_HELP,
+  SUPPORTED_CODE_LANGUAGES,
+  getCodeBlockHelp,
+  type CodeBlockHelpContent,
+  type SpecialBlockHelpEntry,
+} from "./codeBlockHelp";
 export { parseDelimitedTable, type ParsedDelimitedTable } from "./csvParser";
 export { LatexBlock } from "./LatexBlock";
 export { MathBlock } from "./MathBlock";

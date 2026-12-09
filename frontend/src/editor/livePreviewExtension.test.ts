@@ -470,4 +470,94 @@ describe("livePreviewExtension — Lossless Plain-Text Live Preview", () => {
 
     view.destroy();
   });
+
+  it("renders a help button next to copy on code blocks and opens a help popover", () => {
+    const parent = document.createElement("div");
+    const doc = ["```go", "package main", "```"].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.length),
+        extensions: [livePreviewExtension()],
+      }),
+      parent,
+    });
+
+    const helpBtn = parent.querySelector(".cm-bd-code-help") as HTMLButtonElement | null;
+    expect(helpBtn).not.toBeNull();
+    helpBtn!.click();
+
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Code block help"]');
+    expect(dialog).not.toBeNull();
+    expect(dialog!.textContent).toContain("javascript");
+
+    const closeBtn = dialog!.querySelector('button[aria-label="Close help"]') as HTMLButtonElement;
+    closeBtn.click();
+    expect(document.body.querySelector('[role="dialog"][aria-label="Code block help"]')).toBeNull();
+
+    view.destroy();
+  });
+
+  it("opens Docs link in help popover via onOpenExternalUrl", () => {
+    const parent = document.createElement("div");
+    const onOpenExternalUrl = vi.fn();
+    const doc = ["```vega-lite", "{}", "```"].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.length),
+        extensions: [livePreviewExtension({ onOpenExternalUrl })],
+      }),
+      parent,
+    });
+
+    const helpBtn = parent.querySelector(".cm-bd-code-help") as HTMLButtonElement | null;
+    expect(helpBtn).not.toBeNull();
+    helpBtn!.click();
+
+    const dialog = document.body.querySelector('[role="dialog"][aria-label="Code block help"]');
+    expect(dialog).not.toBeNull();
+    const docsLink = dialog!.querySelector(".cm-bd-code-help-link") as HTMLElement | null;
+    expect(docsLink).not.toBeNull();
+    docsLink!.click();
+
+    expect(onOpenExternalUrl).toHaveBeenCalledWith("https://vega.github.io/vega-lite/docs/");
+
+    dialog!.remove();
+    view.destroy();
+  });
+
+  it("places cursor at the bottom line when entering a rendered code block from below", () => {
+    const parent = document.createElement("div");
+    const doc = ["```math", "a = 1", "a =>", "```", "Below"].join("\n");
+
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.cursor(doc.length),
+        extensions: [
+          livePreviewExtension({
+            shouldRenderFencedBlock: (lang) => lang === "math",
+            renderFencedBlock: () => {
+              const dom = document.createElement("div");
+              dom.textContent = "1";
+              return { dom };
+            },
+          }),
+        ],
+      }),
+      parent,
+    });
+
+    // Simulate ArrowUp landing inside the rendered block (e.g. on openLine) from below
+    view.dispatch({
+      selection: EditorSelection.cursor(view.state.doc.line(1).from),
+      userEvent: "select",
+    });
+
+    expect(view.state.selection.main.head).toBe(view.state.doc.line(4).from);
+    view.destroy();
+  });
 });

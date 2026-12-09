@@ -1,6 +1,6 @@
 import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
-import { Call, Events } from "@wailsio/runtime";
+import { Browser, Call, Events } from "@wailsio/runtime";
 import { App, type HealthReport, type SystemGateway, type UpdateStatusEvent, type WorkspaceGateway } from "./App";
 import { ErrorBoundary, registerGlobalErrorHandlers } from "./ErrorBoundary";
 import { createDefaultCodeBlockRegistry } from "./blocks/registry";
@@ -29,6 +29,7 @@ const wailsSystemGateway: SystemGateway = {
     const selected = (await Call.ByName(`${SYSTEM_SVC}.SelectFile`, title)) as string;
     return selected && selected.trim() ? selected : null;
   },
+  openExternalUrl: (url: string) => Browser.OpenURL(url),
   subscribeUpdateStatus: (handler: (status: UpdateStatusEvent) => void) => {
     const cancel = Events.On("updater.status", (ev: { data?: unknown }) => {
       if (ev?.data && typeof ev.data === "object") {

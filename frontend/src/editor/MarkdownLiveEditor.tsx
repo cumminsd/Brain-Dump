@@ -629,6 +629,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                     highlighter: getDefaultHighlighter(
                       initial.themeMode === "light" ? "light-plus" : "dark-plus",
                     ),
+                    onOpenExternalUrl: (url) => latest().onOpenExternalUrl?.(url),
                     shouldRenderFencedBlock: (lang) =>
                       (latest().codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
                     renderFencedBlock: (lang, code, onEditSource) => {
@@ -961,6 +962,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               ? []
               : livePreviewExtension({
                   highlighter: getDefaultHighlighter(isLight ? "light-plus" : "dark-plus"),
+                  onOpenExternalUrl: (url) => propsRef.current.onOpenExternalUrl?.(url),
                   shouldRenderFencedBlock: (lang) =>
                     (propsRef.current.codeBlockRegistry ?? fallbackCodeBlockRegistry).hasRenderer(lang),
                   renderFencedBlock: (lang, code, onEditSource) => {

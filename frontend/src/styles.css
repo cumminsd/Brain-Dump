@@ -61,6 +61,91 @@ textarea::placeholder {
   pointer-events: none;
 }
 
+.cm-bd-code-help-popover {
+  position: fixed;
+  z-index: 500;
+  width: min(440px, calc(100vw - 24px));
+  max-height: min(420px, calc(100vh - 24px));
+  overflow-y: auto;
+  background: var(--bd-bg-elevated, #21252b);
+  color: var(--bd-text, #d7dae0);
+  border: 1px solid var(--bd-border-strong, #3e4451);
+  border-radius: 8px;
+  padding: 12px 14px;
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.42);
+  font-family: var(--bd-font-system, system-ui, -apple-system, sans-serif);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.cm-bd-code-help-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 6px;
+}
+.cm-bd-code-help-title {
+  font-weight: 600;
+  font-size: 13.5px;
+  color: var(--bd-text-strong, #ffffff);
+}
+.cm-bd-code-help-close {
+  background: transparent;
+  border: none;
+  color: var(--bd-text-muted, #9da5b4);
+  cursor: pointer;
+  font-size: 15px;
+  line-height: 1;
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.cm-bd-code-help-close:hover {
+  background: var(--bd-bg-hover, rgba(255, 255, 255, 0.08));
+}
+.cm-bd-code-help-summary {
+  margin: 0 0 8px 0;
+  color: var(--bd-text-muted, #9da5b4);
+}
+.cm-bd-code-help-pre {
+  margin: 0 0 8px 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  background: var(--bd-bg-code, #111317);
+  border: 1px solid var(--bd-border, #282c34);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+  overflow-x: auto;
+  white-space: pre;
+}
+.cm-bd-code-help-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 10px;
+}
+.cm-bd-code-help-pill {
+  padding: 2px 7px;
+  border-radius: 4px;
+  background: var(--bd-bg-control, #272b33);
+  border: 1px solid var(--bd-border, #282c34);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 11.5px;
+}
+.cm-bd-code-help-footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 6px;
+  border-top: 1px solid var(--bd-border, #282c34);
+  font-size: 11.5px;
+  color: var(--bd-text-muted, #9da5b4);
+}
+.cm-bd-code-help-link {
+  color: var(--bd-link-color, #61afef);
+  text-decoration: underline;
+}
+
 .bd-code,
 .bd-source-block {
   font-size: var(--bd-font-size-code, 13px);

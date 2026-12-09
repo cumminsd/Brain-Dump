@@ -65,4 +65,20 @@ describe("evaluateMathProgram", () => {
     expect(res.outputs[0].isError).toBe(true);
     expect(res.outputs[0].value).toContain("missingVar");
   });
+
+  it("supports unit arithmetic and unit conversions via mathjs", () => {
+    const code = [
+      "speed = 100 miles / hour",
+      "dist = speed * 2 hours =>",
+      "5 km + 300 m =>",
+      "100 miles to km =>",
+    ].join("\n");
+
+    const res = evaluateMathProgram(code);
+    expect(res.outputs).toHaveLength(3);
+    expect(res.outputs[0]).toMatchObject({ label: "dist", isError: false, isHeader: false });
+    expect(res.outputs[0].value).toMatch(/^200\s+mile/i);
+    expect(res.outputs[1].value).toMatch(/^5\.3\s+km$/i);
+    expect(res.outputs[2].value).toMatch(/^160\.934\d*\s+km$/i);
+  });
 });

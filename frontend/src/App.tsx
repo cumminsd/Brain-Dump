@@ -94,6 +94,7 @@ export interface SystemGateway {
   subscribeUpdateStatus?: (handler: (status: UpdateStatusEvent) => void) => () => void;
   selectDirectory?: (title?: string) => Promise<string | null>;
   selectFile?: (title?: string) => Promise<string | null>;
+  openExternalUrl?: (url: string) => void | Promise<void>;
 }
 
 export interface MindSummary {
@@ -1475,6 +1476,17 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     [refreshWorkspaceFilesAndTodos, scheduleAutoSync, todos, workspaceGateway],
   );
 
+  const handleOpenExternalUrl = useCallback(
+    (url: string) => {
+      if (gateway.openExternalUrl) {
+        void gateway.openExternalUrl(url);
+      } else if (typeof window !== "undefined") {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+    },
+    [gateway],
+  );
+
   const effectiveCodeBlockRegistry = useMemo(() => {
     if (!workspaceGateway) return codeBlockRegistry;
     const base = codeBlockRegistry ?? createDefaultCodeBlockRegistry();
@@ -2025,6 +2037,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           <MarkdownPreviewProvider
             value={{
               onOpenOrCreateWikiLink: (target) => void handleOpenWikiLink(target),
+              onOpenExternalUrl: handleOpenExternalUrl,
               renderEmbedWidget: workspaceGateway ? renderInlineEmbed : undefined,
               themeMode: effectiveTheme,
               timeFormat: preferences.timeFormat,
@@ -2136,6 +2149,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           onClipboardError={handleClipboardError}
           onChange={(next) => handleNoteChange(tab.uri, next)}
           onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}
+          onOpenExternalUrl={handleOpenExternalUrl}
           loadEventCard={workspaceGateway ? loadEventCard : undefined}
           onToggleEventTodo={handleToggleTodo}
         />
@@ -2150,6 +2164,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       handleClipboardError,
       handleImportClipboardAsset,
       handleNoteChange,
+      handleOpenExternalUrl,
       handleOpenWikiLink,
       handleToggleTodo,
       loadEventCard,

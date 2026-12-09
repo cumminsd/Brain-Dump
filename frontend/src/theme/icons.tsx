@@ -22,6 +22,7 @@ import {
   FileText,
   Folder,
   FolderOpen,
+  HelpCircle,
   History,
   Image,
   Link2,
@@ -92,7 +93,8 @@ export type AppIconName =
   | "fileDoc"
   | "fileSheet"
   | "filePresentation"
-  | "paperclip";
+  | "paperclip"
+  | "help";
 
 export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   explorer: Folder,
@@ -107,6 +109,7 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   folderClosed: Folder,
   folderLocked: Lock,
   fileNote: FileText,
+  help: HelpCircle,
   copy: Copy,
   check: Check,
   warning: AlertTriangle,

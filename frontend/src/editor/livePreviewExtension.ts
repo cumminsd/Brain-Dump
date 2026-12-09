@@ -16,6 +16,7 @@ import {
   StateField,
   type Range,
 } from "@codemirror/state";
+import { getCodeBlockHelp } from "../blocks/codeBlockHelp";
 import {
   getDefaultHighlighter,
   type SyntaxHighlighterPort,
@@ -117,6 +118,131 @@ function extractFenceCode(
   return innerLines.join("\n");
 }
 
+function openCodeBlockHelpPopover(
+  anchor: HTMLElement,
+  lang: string,
+  onOpenExternalUrl?: (url: string) => void,
+): void {
+  const existing = document.body.querySelector<HTMLElement>(".cm-bd-code-help-popover");
+  if (existing) {
+    existing.remove();
+  }
+
+  const help = getCodeBlockHelp(lang);
+  const pop = document.createElement("div");
+  pop.className = "cm-bd-code-help-popover";
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", "Code block help");
+
+  const header = document.createElement("div");
+  header.className = "cm-bd-code-help-header";
+
+  const title = document.createElement("span");
+  title.className = "cm-bd-code-help-title";
+  title.textContent = help.kind === "special" ? help.entry.title : help.title;
+
+  const closeBtn = document.createElement("button");
+  closeBtn.type = "button";
+  closeBtn.className = "cm-bd-code-help-close";
+  closeBtn.setAttribute("aria-label", "Close help");
+  closeBtn.textContent = "×";
+
+  header.append(title, closeBtn);
+  pop.appendChild(header);
+
+  const summary = document.createElement("p");
+  summary.className = "cm-bd-code-help-summary";
+  summary.textContent = help.kind === "special" ? help.entry.summary : help.summary;
+  pop.appendChild(summary);
+
+  if (help.kind === "special") {
+    const pre = document.createElement("pre");
+    pre.className = "cm-bd-code-help-pre";
+    pre.textContent = help.entry.example;
+    pop.appendChild(pre);
+
+    const footer = document.createElement("div");
+    footer.className = "cm-bd-code-help-footer";
+    const others = document.createElement("span");
+    others.textContent = `Blocks: ${help.allSpecialBlocks.map((b) => b.id).join(", ")}`;
+    footer.appendChild(others);
+
+    if (help.entry.docsUrl) {
+      const docsUrl = help.entry.docsUrl;
+      const link = document.createElement("button");
+      link.type = "button";
+      link.className = "cm-bd-code-help-link";
+      link.textContent = "Docs ↗";
+      link.style.background = "transparent";
+      link.style.border = "none";
+      link.style.padding = "0";
+      link.style.cursor = "pointer";
+      link.style.font = "inherit";
+      link.onclick = (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        if (onOpenExternalUrl) {
+          onOpenExternalUrl(docsUrl);
+        } else if (typeof window !== "undefined") {
+          window.open(docsUrl, "_blank", "noopener,noreferrer");
+        }
+      };
+      footer.appendChild(link);
+    }
+    pop.appendChild(footer);
+  } else {
+    const pills = document.createElement("div");
+    pills.className = "cm-bd-code-help-pills";
+    for (const langName of help.languages) {
+      const pill = document.createElement("span");
+      pill.className = "cm-bd-code-help-pill";
+      pill.textContent = langName;
+      pills.appendChild(pill);
+    }
+    pop.appendChild(pills);
+
+    const footer = document.createElement("div");
+    footer.className = "cm-bd-code-help-footer";
+    footer.textContent = `Special blocks: ${help.specialBlockNames.join(", ")}`;
+    pop.appendChild(footer);
+  }
+
+  const rect = anchor.getBoundingClientRect();
+  const maxWidth = 440;
+  const vw = typeof window !== "undefined" ? window.innerWidth : 800;
+  const vh = typeof window !== "undefined" ? window.innerHeight : 600;
+  const left = Math.max(12, Math.min(rect.right - maxWidth, vw - maxWidth - 12));
+  const top = Math.max(12, Math.min(rect.bottom + 6, vh - 260));
+  pop.style.left = `${left}px`;
+  pop.style.top = `${top}px`;
+
+  const close = () => {
+    pop.remove();
+    document.removeEventListener("mousedown", onOutside, true);
+    document.removeEventListener("keydown", onKeyDown, true);
+  };
+  const onOutside = (ev: MouseEvent) => {
+    const target = ev.target as Node | null;
+    if (target && (pop.contains(target) || anchor.contains(target))) return;
+    close();
+  };
+  const onKeyDown = (ev: KeyboardEvent) => {
+    if (ev.key === "Escape") {
+      ev.preventDefault();
+      close();
+    }
+  };
+  closeBtn.onclick = (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    close();
+  };
+
+  document.body.appendChild(pop);
+  document.addEventListener("mousedown", onOutside, true);
+  document.addEventListener("keydown", onKeyDown, true);
+}
+
 class CodeLangBadgeWidget extends WidgetType {
   constructor(
     private readonly lang: string,
@@ -124,6 +250,7 @@ class CodeLangBadgeWidget extends WidgetType {
     private readonly openLineNumber: number,
     private readonly fenceChar: string,
     private readonly fenceLen: number,
+    private readonly onOpenExternalUrl?: (url: string) => void,
   ) {
     super();
   }
@@ -142,6 +269,25 @@ class CodeLangBadgeWidget extends WidgetType {
     const badge = document.createElement("span");
     badge.className = "cm-bd-code-lang";
     badge.textContent = this.lang || "code";
+
+    const actions = document.createElement("span");
+    actions.className = "cm-bd-code-actions";
+
+    const helpBtn = document.createElement("button");
+    helpBtn.type = "button";
+    helpBtn.className = "cm-bd-code-help";
+    helpBtn.title = "Code block help";
+    helpBtn.setAttribute("aria-label", "Code block help");
+    helpBtn.replaceChildren(createThemeIconElement("help", 13));
+    helpBtn.onmousedown = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+    };
+    helpBtn.onclick = (e) => {
+      e.preventDefault();
+      e.stopPropagation();
+      openCodeBlockHelpPopover(helpBtn, this.lang, this.onOpenExternalUrl);
+    };
 
     const copyBtn = document.createElement("button");
     copyBtn.type = "button";
@@ -177,8 +323,8 @@ class CodeLangBadgeWidget extends WidgetType {
       );
     };
 
-    row.appendChild(badge);
-    row.appendChild(copyBtn);
+    actions.append(helpBtn, copyBtn);
+    row.append(badge, actions);
     return row;
   }
   ignoreEvent(): boolean {
@@ -209,6 +355,7 @@ export interface LivePreviewOptions {
     onEditSource: () => void,
   ) => RenderedFencedBlockHandle;
   highlighter?: SyntaxHighlighterPort;
+  onOpenExternalUrl?: (url: string) => void;
 }
 
 const shikiTokensReadyEffect = StateEffect.define<void>();
@@ -265,6 +412,7 @@ function emitSyntaxHighlightedFence(
   fenceLang: string,
   out: Range<Decoration>[],
   resolveTokens?: TokenResolver,
+  onOpenExternalUrl?: (url: string) => void,
 ): void {
   const { from, to } = view.viewport;
   if (openLine.to >= from && openLine.from <= to) {
@@ -272,7 +420,14 @@ function emitSyntaxHighlightedFence(
     if (!selectionTouchesLine(view, openLine.from, openLine.to)) {
       out.push(
         Decoration.replace({
-          widget: new CodeLangBadgeWidget(fenceLang, view, openLine.num, fenceChar, fenceLen),
+          widget: new CodeLangBadgeWidget(
+            fenceLang,
+            view,
+            openLine.num,
+            fenceChar,
+            fenceLen,
+            onOpenExternalUrl,
+          ),
         }).range(openLine.from, openLine.from + openLine.text.length),
       );
     }
@@ -470,6 +625,7 @@ function decorateFencedCodeBlocks(
       block.fenceLang,
       out,
       resolveTokens,
+      options?.onOpenExternalUrl,
     );
   }
 }
@@ -876,7 +1032,12 @@ const livePreviewTheme = EditorView.theme({
     borderRadius: "3px",
     fontWeight: "600",
   },
-  ".cm-bd-code-copy": {
+  ".cm-bd-code-actions": {
+    display: "inline-flex",
+    alignItems: "center",
+    gap: "4px",
+  },
+  ".cm-bd-code-copy, .cm-bd-code-help": {
     display: "inline-flex",
     alignItems: "center",
     gap: "4px",
@@ -1021,8 +1182,14 @@ export function livePreviewExtension(options?: LivePreviewOptions) {
         const oldHead = tr.startState.selection.main.head;
         const newHead = tr.selection.main.head;
         for (const b of tr.startState.field(fencedCodeBlocksField)) {
-          if (b.closeLine && shouldRender(b.fenceLang) && oldHead < b.from && newHead >= b.from && newHead <= b.to) {
-            return [tr, { selection: EditorSelection.cursor(b.from) }];
+          if (!b.closeLine || !shouldRender(b.fenceLang)) continue;
+          if (newHead >= b.from && newHead <= b.to) {
+            if (oldHead < b.from) {
+              return [tr, { selection: EditorSelection.cursor(b.from) }];
+            }
+            if (oldHead > b.to) {
+              return [tr, { selection: EditorSelection.cursor(b.closeLine.from) }];
+            }
           }
         }
         return tr;
