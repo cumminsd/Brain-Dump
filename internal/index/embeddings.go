@@ -143,12 +143,9 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 	workers := 1
 	if seq, ok := provider.(sequentialEmbedder); ok {
 		embedFn = seq.EmbedSequential
-		workers = runtime.GOMAXPROCS(0) / 2
-		if workers < 1 {
+		workers = 2
+		if runtime.GOMAXPROCS(0) < 2 {
 			workers = 1
-		}
-		if workers > 4 {
-			workers = 4
 		}
 		if len(stale) < workers {
 			workers = len(stale)
@@ -184,59 +181,62 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			for f := range jobs {
-				if workerCtx.Err() != nil {
-					setErr(workerCtx.Err())
-					return
-				}
-				raw, readErr := idx.mindFS.ReadFile(workerCtx, f.path)
-				if readErr != nil {
+			withLowPriorityThread(func() {
+				for f := range jobs {
 					if workerCtx.Err() != nil {
 						setErr(workerCtx.Err())
 						return
 					}
-					idx.logger().Warn("embedding sync skipped unreadable file", "path", f.path, "modelId", modelID, "error", readErr)
+					raw, readErr := idx.mindFS.ReadFile(workerCtx, f.path)
+					if readErr != nil {
+						if workerCtx.Err() != nil {
+							setErr(workerCtx.Err())
+							return
+						}
+						idx.logger().Warn("embedding sync skipped unreadable file", "path", f.path, "modelId", modelID, "error", readErr)
+						select {
+						case results <- encodedFile{path: f.path, sha256: f.sha256, skipped: true}:
+						case <-workerCtx.Done():
+							setErr(workerCtx.Err())
+							return
+						}
+						continue
+					}
+					chunks := semantic.ChunkMarkdown(f.path, string(raw), 800)
+					const maxEmbeddingChunksPerFile = 16
+					if len(chunks) > maxEmbeddingChunksPerFile {
+						chunks = chunks[:maxEmbeddingChunksPerFile]
+					}
+					encoded := make([]encodedChunk, 0, len(chunks))
+					for _, ch := range chunks {
+						input := ch.Text
+						if ch.Heading != "" {
+							input = ch.Heading + "\n" + ch.Text
+						}
+						vec, embErr := embedFn(workerCtx, input)
+						if embErr != nil {
+							setErr(embErr)
+							return
+						}
+						snippet := ch.Text
+						if len(snippet) > 160 {
+							snippet = strings.TrimSpace(snippet[:160]) + "..."
+						}
+						encoded = append(encoded, encodedChunk{
+							chunkIndex: ch.ChunkIndex,
+							snippet:    snippet,
+							vector:     semantic.EncodeVector(vec),
+						})
+					}
 					select {
-					case results <- encodedFile{path: f.path, sha256: f.sha256, skipped: true}:
+					case results <- encodedFile{path: f.path, sha256: f.sha256, chunks: encoded}:
 					case <-workerCtx.Done():
 						setErr(workerCtx.Err())
 						return
 					}
-					continue
+					runtime.Gosched()
 				}
-				chunks := semantic.ChunkMarkdown(f.path, string(raw), 800)
-				const maxEmbeddingChunksPerFile = 32
-				if len(chunks) > maxEmbeddingChunksPerFile {
-					chunks = chunks[:maxEmbeddingChunksPerFile]
-				}
-				encoded := make([]encodedChunk, 0, len(chunks))
-				for _, ch := range chunks {
-					input := ch.Text
-					if ch.Heading != "" {
-						input = ch.Heading + "\n" + ch.Text
-					}
-					vec, embErr := embedFn(workerCtx, input)
-					if embErr != nil {
-						setErr(embErr)
-						return
-					}
-					snippet := ch.Text
-					if len(snippet) > 160 {
-						snippet = strings.TrimSpace(snippet[:160]) + "..."
-					}
-					encoded = append(encoded, encodedChunk{
-						chunkIndex: ch.ChunkIndex,
-						snippet:    snippet,
-						vector:     semantic.EncodeVector(vec),
-					})
-				}
-				select {
-				case results <- encodedFile{path: f.path, sha256: f.sha256, chunks: encoded}:
-				case <-workerCtx.Done():
-					setErr(workerCtx.Err())
-					return
-				}
-			}
+			})
 		}()
 	}
 

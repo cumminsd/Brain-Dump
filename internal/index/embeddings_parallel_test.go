@@ -748,13 +748,13 @@ func TestSyncEmbeddingsWithProgress_FlushesPartialBatchAndCapsGiantFiles(t *test
 	}
 	<-syncDone
 
-	// Wait for giant file to finish and check chunk cap (<= 32 chunks for giant.md)
+	// Wait for giant file to finish and check chunk cap (<= 16 chunks for giant.md)
 	deadline := time.Now().Add(3 * time.Second)
 	for time.Now().Before(deadline) {
 		var giantChunks int
 		if err := store.DB().QueryRowContext(ctx, `SELECT COUNT(*) FROM file_embeddings WHERE path = 'notes/giant.md'`).Scan(&giantChunks); err == nil && giantChunks > 0 {
-			if giantChunks > 32 {
-				t.Fatalf("expected giant.md capped at <= 32 chunks, got %d", giantChunks)
+			if giantChunks > 16 {
+				t.Fatalf("expected giant.md capped at <= 16 chunks, got %d", giantChunks)
 			}
 			return
 		}
