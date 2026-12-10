@@ -855,3 +855,44 @@ func TestSyncOnce_PersistsPartialDownloadsOnTransferFailure(t *testing.T) {
 		t.Fatalf("expected clean StateSynced with 0 conflicts, got state=%s conflicts=%+v", res.State, res.Conflicts)
 	}
 }
+
+func TestSyncOnce_DoesNotEmitSyncingWhenNoChanges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC))
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	storeA, err := remote.NewBlobSyncAdapter(bucket, "mind-noop-status")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsA := testkit.NewInMemoryMindFSWithClock(clk)
+	_ = fsA.WriteFileAtomic(ctx, "notes/a.md", []byte("# A\n"), ports.WriteScopeUser)
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	bus := testkit.NewInMemoryEventBus()
+	engA, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clk, EventBus: bus})
+
+	if _, err := engA.SyncOnce(ctx, "mind-noop", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	var syncingEmitted atomic.Bool
+	unsub := bus.Subscribe("sync:status", func(payload any) {
+		if st, ok := payload.(sync.StatusEvent); ok && st.State == sync.StateSyncing {
+			syncingEmitted.Store(true)
+		}
+	})
+	defer unsub()
+
+	res, err := engA.SyncOnce(ctx, "mind-noop", false, storeA, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.State != sync.StateSynced {
+		t.Fatalf("expected StateSynced, got %s", res.State)
+	}
+	if syncingEmitted.Load() {
+		t.Fatal("expected no StateSyncing event when there are 0 changes to sync")
+	}
+}

@@ -193,12 +193,6 @@ func (e *Engine) syncInternal(
 		}
 	}
 
-	e.emitStatus(StatusEvent{
-		MindID: mindID,
-		State:  StateSyncing,
-		Label:  "Syncing...",
-	})
-
 	manifest, etag, err := store.GetManifest(ctx)
 	if err != nil {
 		return e.failWithState(mindID, StateOffline, "Offline", err)
@@ -261,6 +255,14 @@ func (e *Engine) syncInternal(
 		if act.kind != "noop" {
 			totalTransfers++
 		}
+	}
+	if totalTransfers > 0 {
+		e.emitStatus(StatusEvent{
+			MindID: mindID,
+			State:  StateSyncing,
+			Label:  "Syncing...",
+			Total:  totalTransfers,
+		})
 	}
 
 	nextFiles := make(map[string]remote.RemoteFileEntry, len(actions))
