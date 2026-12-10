@@ -46,11 +46,12 @@ type searchDelegate struct {
 	modelCatalog      []semantic.ModelSpec
 	modelHTTPClient   *http.Client
 
-	syncMu      stdsync.Mutex
-	syncRunning map[string]chan struct{}
-	syncCancel  map[string]context.CancelFunc
-	syncResync  map[string]bool
-	syncWg      stdsync.WaitGroup
+	syncMu        stdsync.Mutex
+	syncRunning   map[string]chan struct{}
+	syncEmbedding map[string]bool
+	syncCancel    map[string]context.CancelFunc
+	syncResync    map[string]bool
+	syncWg        stdsync.WaitGroup
 
 	warmupWg stdsync.WaitGroup
 }
@@ -401,8 +402,12 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 	d.syncMu.Lock()
 	if d.syncRunning == nil {
 		d.syncRunning = make(map[string]chan struct{})
+		d.syncEmbedding = make(map[string]bool)
 		d.syncCancel = make(map[string]context.CancelFunc)
 		d.syncResync = make(map[string]bool)
+	}
+	if d.syncEmbedding == nil {
+		d.syncEmbedding = make(map[string]bool)
 	}
 	if ch, ok := d.syncRunning[mindID]; ok {
 		if d.syncResync == nil {
@@ -429,6 +434,7 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 			d.syncMu.Lock()
 			if d.syncRunning != nil && d.syncRunning[mindID] == done {
 				delete(d.syncRunning, mindID)
+				delete(d.syncEmbedding, mindID)
 				delete(d.syncCancel, mindID)
 				delete(d.syncResync, mindID)
 			}
@@ -464,6 +470,12 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 				}
 			}
 			if _, err := idx.SyncEmbeddingsWithProgress(syncCtx, emb, func(completed, total int) {
+				d.syncMu.Lock()
+				if d.syncEmbedding == nil {
+					d.syncEmbedding = make(map[string]bool)
+				}
+				d.syncEmbedding[mindID] = true
+				d.syncMu.Unlock()
 				d.emitSemanticIndexState("indexing", modelID, completed, total)
 			}); err != nil && !errors.Is(err, context.Canceled) {
 				d.logger.Warn("background semantic embedding sync failed", "mindId", mindID, "modelId", modelID, "error", err)
@@ -555,7 +567,7 @@ func (d *searchDelegate) getSemanticSearchStatus() SemanticSearchStatus {
 		})
 	}
 	d.syncMu.Lock()
-	indexing := len(d.syncRunning) > 0
+	indexing := len(d.syncEmbedding) > 0
 	d.syncMu.Unlock()
 
 	return SemanticSearchStatus{

@@ -402,4 +402,32 @@ func TestSearchDelegate_EnsureIndexer_StartsAndClosesWatcherService(t *testing.T
 	}
 }
 
+func TestSearchDelegate_GetSemanticSearchStatus_OnlyIndexingWhenEmbeddingStaleFiles(t *testing.T) {
+	t.Parallel()
+	d := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	d.mu.Lock()
+	d.embeddingProvider = &stubEmbeddingProvider{id: "test-model"}
+	d.mu.Unlock()
+
+	// While syncRunning is only checking index/staleness (syncEmbedding not yet true),
+	// getSemanticSearchStatus must report Indexing=false so UI doesn't flash "Indexing" with no progress.
+	d.syncMu.Lock()
+	d.syncRunning = map[string]chan struct{}{"m1": make(chan struct{})}
+	d.syncMu.Unlock()
+	if st := d.getSemanticSearchStatus(); st.Indexing {
+		t.Fatal("expected Indexing=false while checking for stale files")
+	}
+
+	// Once onProgress fires for actual stale files, Indexing=true.
+	d.syncMu.Lock()
+	if d.syncEmbedding == nil {
+		d.syncEmbedding = make(map[string]bool)
+	}
+	d.syncEmbedding["m1"] = true
+	d.syncMu.Unlock()
+	if st := d.getSemanticSearchStatus(); !st.Indexing {
+		t.Fatal("expected Indexing=true while embedding stale files")
+	}
+}
+
 var _ ports.MindFS = (ports.MindFS)(nil)
