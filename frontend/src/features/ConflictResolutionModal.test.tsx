@@ -196,4 +196,29 @@ describe("ConflictResolutionModal", () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
   });
+
+  it("supports Keep All Remote bulk action and closes on resolve", async () => {
+    const onResolve = vi.fn().mockResolvedValue(undefined);
+    const onClose = vi.fn();
+
+    render(
+      <ConflictResolutionModal
+        isOpen
+        conflicts={SAMPLE_CONFLICTS}
+        onResolve={onResolve}
+        onClose={onClose}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Keep All Remote" }));
+    fireEvent.click(screen.getByRole("button", { name: /Apply Resolutions/i }));
+
+    await waitFor(() => {
+      expect(onResolve).toHaveBeenCalledWith({
+        "notes/architecture.md": "keep_remote",
+        "events/2026-11-29T09-00-00.md": "keep_remote",
+      });
+    });
+    expect(onClose).toHaveBeenCalledTimes(1);
+  });
 });

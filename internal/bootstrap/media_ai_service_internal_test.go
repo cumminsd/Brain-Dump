@@ -2,6 +2,7 @@ package bootstrap
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -128,5 +129,40 @@ func TestSaveAISettings_RejectsNonPublicEndpointsForCloudProviders(t *testing.T)
 		Model:    "gpt-4o-mini",
 	}, "sk-test"); err != nil {
 		t.Fatalf("expected SaveAISettings to allow public HTTPS endpoint for openai, got: %v", err)
+	}
+}
+
+func TestWorkspaceService_CloseBoundsBlockedBackgroundSync(t *testing.T) {
+	t.Parallel()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC))
+	ws := &WorkspaceService{
+		clock:   clk,
+		logger:  slog.Default(),
+		assets:  &assetDelegate{},
+		search:  newSearchDelegate(clk, testkit.NewInMemoryEventBus(), nil),
+		plugins: newPluginDelegate(clk, testkit.NewInMemoryEventBus(), nil, nil),
+	}
+	release := make(chan struct{})
+	ws.bgSyncWg.Add(1)
+	go func() {
+		defer ws.bgSyncWg.Done()
+		<-release
+	}()
+	defer close(release)
+
+	shutdownCtx, cancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		done <- ws.Close(shutdownCtx)
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Close returned unexpected error: %v", err)
+		}
+	case <-time.After(500 * time.Millisecond):
+		t.Fatal("WorkspaceService.Close hung waiting on blocked bgSyncWg instead of respecting ctx")
 	}
 }

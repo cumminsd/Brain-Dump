@@ -648,9 +648,9 @@ func main() {
 			winDriver.shuttingDown.Store(true)
 			closeRunDone()
 			stopSignals()
-			updateWG.Wait()
+			waitGroupWithTimeout(&updateWG, 1*time.Second)
 			winDriver.snapshotAll()
-			shutdownCtx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 			defer cancel()
 			if err := container.Close(shutdownCtx); err != nil {
 				logger.Error("graceful shutdown error", "error", err)
@@ -734,13 +734,25 @@ func main() {
 	if err := app.Run(); err != nil {
 		closeRunDone()
 		stopSignals()
-		updateWG.Wait()
+		waitGroupWithTimeout(&updateWG, 1*time.Second)
 		logger.Error("application run failed", "error", err)
 		os.Exit(1)
 	}
 	closeRunDone()
 	stopSignals()
-	updateWG.Wait()
+	waitGroupWithTimeout(&updateWG, 1*time.Second)
+}
+
+func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(timeout):
+	}
 }
 
 func watchShutdownSignal(ctx context.Context, done <-chan struct{}, logger *slog.Logger, quit func()) {

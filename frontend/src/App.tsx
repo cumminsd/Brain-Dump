@@ -2242,6 +2242,37 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
     ],
   );
 
+  if (workspaceGateway && !workspaceLoaded) {
+    return (
+      <div
+        role="status"
+        aria-label="Loading Mind"
+        style={{
+          display: "flex",
+          alignItems: "center",
+          justifyContent: "center",
+          height: "100vh",
+          width: "100vw",
+          background: "var(--bd-bg-app, #181a1f)",
+          color: "var(--bd-text, #dcdfe4)",
+        }}
+      >
+        <div
+          style={{
+            background: "var(--bd-bg-elevated, #21252b)",
+            border: "1px solid var(--bd-border, #282c34)",
+            borderRadius: "8px",
+            padding: "20px 28px",
+            fontSize: "15px",
+            fontWeight: 600,
+          }}
+        >
+          Loading Mind...
+        </div>
+      </div>
+    );
+  }
+
   if (workspaceGateway && workspaceLoaded && !workspace?.activeMind) {
   return (
       <div
@@ -2924,6 +2955,28 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             await refreshWorkspaceFilesAndTodos();
             if (remaining.length === 0) {
               setConflictModalOpen(false);
+              const cleanOpenPaths = openTabUrisRef.current.filter(
+                (p) =>
+                  !p.startsWith("daily://") &&
+                  !p.startsWith("todos://") &&
+                  loadedNotesRef.current[p] &&
+                  pendingSavesRef.current[p] === undefined &&
+                  saveTimersRef.current[p] === undefined,
+              );
+              await Promise.all(
+                cleanOpenPaths.map(async (p) => {
+                  try {
+                    const fresh = await workspaceGateway.readNote(p);
+                    if (pendingSavesRef.current[p] === undefined && saveTimersRef.current[p] === undefined) {
+                      setNoteBuffers((prev) => ({ ...prev, [p]: fresh.content }));
+                    }
+                  } catch {
+                    // File may have been deleted on remote.
+                  }
+                }),
+              );
+            } else {
+              throw new Error(`${remaining.length} sync conflict(s) still remain.`);
             }
           }}
         />

@@ -729,3 +729,67 @@ func TestEngine_ParallelConflictDownloads(t *testing.T) {
 		}
 	}
 }
+
+type failPutManifestStore struct {
+	remote.RemoteStore
+	putCalled atomic.Bool
+}
+
+func (s *failPutManifestStore) PutManifestCAS(_ context.Context, _ remote.RemoteManifest, _ string) (string, error) {
+	s.putCalled.Store(true)
+	return "", remote.ErrManifestConflict
+}
+
+func TestEngine_DownloadOnlyInitialSyncSkipsPutManifestCAS(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC))
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	storeA, err := remote.NewBlobSyncAdapter(bucket, "shared-mind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsA := testkit.NewInMemoryMindFSWithClock(clk)
+	if err := fsA.WriteFileAtomic(ctx, "notes/hello.md", []byte("# Hello\n\nFrom A\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engA, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     fsA,
+		KeyManager: kmA,
+		Clock:      clk,
+		EventBus:   testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-a", false, storeA, nil); err != nil {
+		t.Fatalf("seed sync A failed: %v", err)
+	}
+
+	// New Mind B downloads all files from existing remote manifest without local changes.
+	fsB := testkit.NewInMemoryMindFSWithClock(clk)
+	kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engB, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     fsB,
+		KeyManager: kmB,
+		Clock:      clk,
+		EventBus:   testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrappedStore := &failPutManifestStore{RemoteStore: storeA}
+	res, err := engB.SyncOnce(ctx, "mind-b", false, wrappedStore, nil)
+	if err != nil {
+		t.Fatalf("download-only SyncOnce failed: %v", err)
+	}
+	if res.State != sync.StateSynced || res.Downloaded != 1 {
+		t.Fatalf("expected StateSynced with 1 download, got %+v", res)
+	}
+	if wrappedStore.putCalled.Load() {
+		t.Fatalf("expected PutManifestCAS not to be called on download-only sync")
+	}
+}

@@ -3053,4 +3053,50 @@ describe("Brain Dump Workspace Shell", () => {
       expect(locateMindsDir).toHaveBeenCalledWith("/home/user/MovedBrainDump");
     });
   });
+
+  it("shows Loading Mind screen instead of Work Mind while workspace state is loading", async () => {
+    let resolveState!: (s: Awaited<ReturnType<WorkspaceGateway["getWorkspaceState"]>>) => void;
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-10T10:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockImplementation(
+        () =>
+          new Promise<Awaited<ReturnType<WorkspaceGateway["getWorkspaceState"]>>>((res) => {
+            resolveState = res;
+          }),
+      ),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    expect(screen.getByText(/Loading Mind/i)).toBeInTheDocument();
+    expect(screen.queryByText(/Work Mind/i)).not.toBeInTheDocument();
+
+    resolveState({
+      activeMind: { mindId: "m-1", name: "Personal", rootDir: "/home/user/BrainDump/Personal", active: true },
+      minds: [{ mindId: "m-1", name: "Personal", rootDir: "/home/user/BrainDump/Personal", active: true }],
+      files: [],
+      mindsDir: "/home/user/BrainDump",
+    });
+
+    expect(await screen.findByTestId("status-mind-name")).toHaveTextContent("Personal");
+    expect(screen.queryByText(/Loading Mind/i)).not.toBeInTheDocument();
+  });
 });

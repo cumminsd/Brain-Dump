@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"path"
+	"reflect"
 	"sort"
 	"strings"
 	stdsync "sync"
@@ -307,53 +308,30 @@ func (e *Engine) syncInternal(
 		}
 	}
 
-	nextManifest := remote.RemoteManifest{
-		Version:     1,
-		MindID:      mindID,
-		E2EEEnabled: e2eeEnabled,
-		WrappedKey:  wrappedKey,
-		UpdatedAt:   now,
-		Files:       nextFiles,
-	}
-	if _, casErr := store.PutManifestCAS(ctx, nextManifest, etag); casErr != nil {
-		if errors.Is(casErr, remote.ErrManifestConflict) {
-			return e.failWithState(mindID, StateConflict, "Conflict (Manifest)", casErr)
+	remoteMutated := !reflect.DeepEqual(manifest.Files, nextFiles)
+	needManifestWrite := etag == "" || remoteMutated || (wrappedKey != nil && manifest.WrappedKey == nil)
+	if needManifestWrite {
+		nextManifest := remote.RemoteManifest{
+			Version:     1,
+			MindID:      mindID,
+			E2EEEnabled: e2eeEnabled,
+			WrappedKey:  wrappedKey,
+			UpdatedAt:   now,
+			Files:       nextFiles,
 		}
-		return e.failWithState(mindID, StateOffline, "Sync Failed", casErr)
-	}
-
-	nextStats := make(map[string]localFileStat, len(nextKnown))
-	missingStat := false
-	for relPath, sha := range nextKnown {
-		if loc, ok := localByPath[relPath]; ok && loc.sha256 == sha {
-			nextStats[relPath] = localFileStat{
-				ModTimeUnixNano: loc.modTime.UnixNano(),
-				SizeBytes:       loc.size,
-				SHA256:          sha,
-			}
-			continue
-		}
-		missingStat = true
-	}
-	if missingStat {
-		if refreshed, listErr := e.fs.ListFiles(ctx); listErr == nil {
-			for _, entry := range refreshed {
-				if sha, ok := nextKnown[entry.RelPath]; ok {
-					nextStats[entry.RelPath] = localFileStat{
-						ModTimeUnixNano: entry.ModTime.UnixNano(),
-						SizeBytes:       entry.SizeBytes,
-						SHA256:          sha,
-					}
+		if _, casErr := store.PutManifestCAS(ctx, nextManifest, etag); casErr != nil {
+			if errors.Is(casErr, remote.ErrManifestConflict) {
+				// Persist already-downloaded state so the next sync won't treat imported files as conflicts.
+				if result.Downloaded > 0 {
+					e.persistSyncStats(ctx, now, localByPath, nextKnown)
 				}
+				return e.failWithState(mindID, StateConflict, "Conflict (Manifest)", casErr)
 			}
+			return e.failWithState(mindID, StateOffline, "Sync Failed", casErr)
 		}
 	}
 
-	if saveErr := e.saveLocalState(ctx, localSyncState{
-		LastSyncedAt: now,
-		KnownSHA256:  nextKnown,
-		FileStats:    nextStats,
-	}); saveErr != nil {
+	if saveErr := e.persistSyncStats(ctx, now, localByPath, nextKnown); saveErr != nil {
 		return e.failWithState(mindID, StateAuthError, "Sync State Error", saveErr)
 	}
 	e.pruneBaseSnapshots(ctx, localEntries, nextKnown)
@@ -410,6 +388,45 @@ func (e *Engine) decodeRemoteManifest(manifest remote.RemoteManifest, cipher *cr
 		}
 	}
 	return remoteByPlain, nil
+}
+
+func (e *Engine) persistSyncStats(
+	ctx context.Context,
+	now time.Time,
+	localByPath map[string]localFile,
+	nextKnown map[string]string,
+) error {
+	nextStats := make(map[string]localFileStat, len(nextKnown))
+	missingStat := false
+	for relPath, sha := range nextKnown {
+		if loc, ok := localByPath[relPath]; ok && loc.sha256 == sha {
+			nextStats[relPath] = localFileStat{
+				ModTimeUnixNano: loc.modTime.UnixNano(),
+				SizeBytes:       loc.size,
+				SHA256:          sha,
+			}
+			continue
+		}
+		missingStat = true
+	}
+	if missingStat {
+		if refreshed, listErr := e.fs.ListFiles(ctx); listErr == nil {
+			for _, entry := range refreshed {
+				if sha, ok := nextKnown[entry.RelPath]; ok {
+					nextStats[entry.RelPath] = localFileStat{
+						ModTimeUnixNano: entry.ModTime.UnixNano(),
+						SizeBytes:       entry.SizeBytes,
+						SHA256:          sha,
+					}
+				}
+			}
+		}
+	}
+	return e.saveLocalState(ctx, localSyncState{
+		LastSyncedAt: now,
+		KnownSHA256:  nextKnown,
+		FileStats:    nextStats,
+	})
 }
 
 func (e *Engine) scanLocalFiles(ctx context.Context, state localSyncState) (map[string]localFile, []ports.FileEntry, error) {

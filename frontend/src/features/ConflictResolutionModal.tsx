@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { ThemeIcon } from "../theme";
 
 export type ConflictResolutionChoice = "keep_local" | "keep_remote" | "keep_both" | "use_merged";
@@ -73,15 +73,22 @@ export function ConflictResolutionModal({
   );
   const [isBusy, setIsBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const prevConflictKeyRef = useRef<string>("");
 
+  const conflictKey = conflicts.map((c) => c.path).join("\n");
   useEffect(() => {
-    if (isOpen) {
+    if (!isOpen) {
+      prevConflictKeyRef.current = "";
+      return;
+    }
+    if (prevConflictKeyRef.current !== conflictKey) {
+      prevConflictKeyRef.current = conflictKey;
       setResolutions(buildInitialResolutions(conflicts));
       setMergedContents(buildInitialMergedContents(conflicts));
       setError(null);
       setIsBusy(false);
     }
-  }, [isOpen, conflicts]);
+  }, [isOpen, conflictKey, conflicts]);
 
   if (!isOpen) {
     return null;
@@ -180,6 +187,36 @@ export function ConflictResolutionModal({
         </div>
 
         <form onSubmit={handleSubmit} className="bd-todo-group" style={{ gap: "12px" }}>
+          {conflicts.length > 0 ? (
+            <div style={{ display: "flex", alignItems: "center", gap: "6px", flexWrap: "wrap" }}>
+              <span style={{ fontSize: "11px", color: "var(--bd-text-faint, #7f848e)", marginRight: "4px" }}>
+                Apply to all:
+              </span>
+              {(
+                [
+                  { choice: "keep_local", label: "Keep All Local" },
+                  { choice: "keep_remote", label: "Keep All Remote" },
+                  { choice: "keep_both", label: "Keep All Both" },
+                ] as const
+              ).map(({ choice, label }) => (
+                <button
+                  key={choice}
+                  type="button"
+                  className="bd-btn"
+                  disabled={isBusy}
+                  onClick={() => {
+                    const next: Record<string, ConflictResolutionChoice> = {};
+                    for (const c of conflicts) {
+                      next[c.path] = choice;
+                    }
+                    setResolutions(next);
+                  }}
+                >
+                  {label}
+                </button>
+              ))}
+            </div>
+          ) : null}
           {conflicts.length === 0 ? (
             <div style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
               No sync conflicts to resolve.

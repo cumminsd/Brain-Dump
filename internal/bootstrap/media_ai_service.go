@@ -110,8 +110,19 @@ func (s *WorkspaceService) Close(ctx context.Context) error {
 	s.logger.Info("workspace local teardown completed", "durationMs", s.clock.Now().Sub(localStart).Milliseconds())
 
 	syncStart := s.clock.Now()
-	s.bgSyncWg.Wait()
-	s.syncActiveMindWithTimeout(ctx, shutdownSyncTimeout)
+	bgDone := make(chan struct{})
+	go func() {
+		s.bgSyncWg.Wait()
+		close(bgDone)
+	}()
+	select {
+	case <-bgDone:
+		if ctx.Err() == nil {
+			s.syncActiveMindWithTimeout(ctx, shutdownSyncTimeout)
+		}
+	case <-ctx.Done():
+		s.logger.Warn("timed out waiting for background sync during shutdown", "error", ctx.Err())
+	}
 	s.clearMindSyncLocks()
 	s.logger.Info("workspace shutdown sync phase completed", "durationMs", s.clock.Now().Sub(syncStart).Milliseconds())
 

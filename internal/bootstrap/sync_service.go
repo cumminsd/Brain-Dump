@@ -747,7 +747,7 @@ func withSyncTimeout(ctx context.Context) (context.Context, context.CancelFunc) 
 
 const (
 	lifecycleSyncTimeout = 30 * time.Second
-	shutdownSyncTimeout  = 5 * time.Second
+	shutdownSyncTimeout  = 2 * time.Second
 )
 
 func (s *WorkspaceService) syncMindAsync(ctx context.Context, target *mind.Mind) {
