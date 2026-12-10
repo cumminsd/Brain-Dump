@@ -21,6 +21,7 @@ import (
 	"github.com/darin/braindump/internal/durability/history"
 	"github.com/darin/braindump/internal/durability/trash"
 	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
@@ -320,23 +321,22 @@ func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceStat
 	}
 	active := s.mindSvc.ActiveMind()
 	if active == nil && len(minds) > 0 {
-		targetID := minds[0].MindID
-		for _, m := range minds {
+		targetIdx := 0
+		for i, m := range minds {
 			if m.Active {
-				targetID = m.MindID
+				targetIdx = i
 				break
 			}
 		}
-		opened, openErr := s.mindSvc.SwitchMindByID(ctx, targetID)
+		target := minds[targetIdx]
+		opened, openErr := s.mindSvc.SwitchMind(ctx, target.RootDir)
 		if openErr != nil {
-			s.logger.Error("auto-open active mind failed", "mindId", targetID, "error", openErr)
+			s.logger.Error("auto-open active mind failed", "mindId", target.MindID, "error", openErr)
 			return WorkspaceState{}, openErr
 		}
 		active = opened
-		minds, err = s.mindSvc.ListMinds(ctx)
-		if err != nil {
-			s.logger.Error("list minds failed after switch", "mindId", targetID, "error", err)
-			return WorkspaceState{}, err
+		for i := range minds {
+			minds[i].Active = minds[i].MindID == opened.Manifest.MindID
 		}
 	}
 
@@ -344,6 +344,7 @@ func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceStat
 	var files []ExplorerFile
 	if active != nil {
 		s.syncAssetPruner(active)
+		s.search.warmupIndexer(active)
 		s.search.triggerBackgroundEmbeddingSync(active)
 		activeSummary = &mind.MindSummary{
 			MindID:  active.Manifest.MindID,
@@ -367,12 +368,19 @@ func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceStat
 
 // CreateMind creates a new Mind with the given name, activates it, and returns the updated WorkspaceState.
 func (s *WorkspaceService) CreateMind(ctx context.Context, name string) (WorkspaceState, error) {
+	var prevMindID string
+	if active := s.mindSvc.ActiveMind(); active != nil {
+		prevMindID = active.Manifest.MindID
+	}
 	created, err := s.createMindRecord(ctx, name)
 	if err != nil {
 		return WorkspaceState{}, err
 	}
 	if _, err := s.mindSvc.SwitchMindByID(ctx, created.Manifest.MindID); err != nil {
 		return WorkspaceState{}, err
+	}
+	if prevMindID != "" && prevMindID != created.Manifest.MindID {
+		s.search.closeIndexer(prevMindID)
 	}
 	return s.GetWorkspaceState(ctx)
 }
@@ -415,11 +423,16 @@ func (s *WorkspaceService) createMindRecord(ctx context.Context, name string) (*
 // SwitchMind activates an existing Mind by ID and returns the updated WorkspaceState.
 func (s *WorkspaceService) SwitchMind(ctx context.Context, mindID string) (WorkspaceState, error) {
 	trimmedID := strings.TrimSpace(mindID)
+	var prevMindID string
 	if active := s.mindSvc.ActiveMind(); active != nil && active.Manifest.MindID != trimmedID {
+		prevMindID = active.Manifest.MindID
 		s.syncMindAsync(ctx, active)
 	}
 	if _, err := s.mindSvc.SwitchMindByID(ctx, trimmedID); err != nil {
 		return WorkspaceState{}, err
+	}
+	if prevMindID != "" {
+		s.search.closeIndexer(prevMindID)
 	}
 	return s.GetWorkspaceState(ctx)
 }
@@ -476,6 +489,15 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 	if err != nil {
 		return nil, err
 	}
+	var indexedByPath map[string]index.FileRecord
+	if idx := s.search.getCachedIndexer(active.Manifest.MindID); idx != nil {
+		if recs, listErr := idx.ListIndexedFiles(ctx); listErr == nil {
+			indexedByPath = make(map[string]index.FileRecord, len(recs))
+			for _, r := range recs {
+				indexedByPath[r.Path] = r
+			}
+		}
+	}
 	seenDirs := map[string]bool{
 		"events": true,
 	}
@@ -506,7 +528,14 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 		var title string
 		var category string
 		if strings.HasSuffix(strings.ToLower(clean), ".md") {
-			if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
+			if rec, ok := indexedByPath[clean]; ok && (entry.ModTime.UnixNano() == 0 || (rec.MtimeUnixNs == entry.ModTime.UnixNano() && rec.SizeBytes == entry.SizeBytes)) {
+				if strings.HasPrefix(clean, "events/") {
+					title = rec.Title
+					category = rec.Category
+				} else {
+					aliases = rec.Aliases
+				}
+			} else if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
 				if strings.HasPrefix(clean, "events/") {
 					rawStr := string(raw)
 					title = events.ExtractEventTitle(clean, rawStr)
@@ -566,15 +595,21 @@ func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDo
 		if idxErr != nil {
 			s.logger.Warn("read note indexer unavailable; skipping footer verification", "path", clean, "error", idxErr)
 		} else {
-			if _, indexAllErr := idx.IndexAll(ctx); indexAllErr != nil {
-				s.logger.Warn("read note full index refresh failed", "path", clean, "error", indexAllErr)
-			}
 			evRecs, listErr := idx.ListEventsForNote(ctx, clean)
 			if listErr != nil {
 				s.logger.Warn("read note event lookup failed", "path", clean, "error", listErr)
 			} else {
+				sfs, hasStat := active.FS.(interface {
+					Stat(context.Context, string) (ports.FileEntry, error)
+				})
 				linkedRefs := make([]events.LinkedEventRef, 0, len(evRecs))
 				for _, rec := range evRecs {
+					if hasStat {
+						if _, statErr := sfs.Stat(ctx, rec.Path); errors.Is(statErr, ports.ErrFileNotFound) {
+							_, _ = idx.RemoveFile(ctx, rec.Path)
+							continue
+						}
+					}
 					occurredAt, _ := mdmeta.ParseTimestampInLocation(rec.OccurredAtISO, time.Local)
 					linkedRefs = append(linkedRefs, events.LinkedEventRef{
 						RelPath:    rec.Path,
@@ -802,6 +837,8 @@ func (s *WorkspaceService) CreateNote(ctx context.Context, relPath string) (Note
 		s.logger.Error("create note write failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return NoteDocument{}, err
 	}
+	s.search.indexFiles(ctx, active, clean)
+	s.clearPendingDeletes(ctx, active, clean)
 	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	return NoteDocument{
 		RelPath: clean,
@@ -846,17 +883,23 @@ func (s *WorkspaceService) SaveNote(ctx context.Context, relPath string, content
 	}
 	s.setDirtyBufferForMind(active.Manifest.MindID, clean, "", false)
 	if isEvent {
-		if err := s.eventSvc.ReconcileEventEdits(ctx, active.FS, clean, string(oldEventBytes), content, func(raw string) string {
+		modifiedNotes, recErr := s.eventSvc.ReconcileEventEdits(ctx, active.FS, clean, string(oldEventBytes), content, func(raw string) string {
 			stem := strings.TrimSuffix(raw, ".md")
 			if target, rErr := s.ResolveWikiLink(ctx, stem); rErr == nil && target != "" {
 				return target
 			}
 			return raw
-		}); err != nil {
-			s.logger.Error("reconcile event edits failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
-			return err
+		})
+		if recErr != nil {
+			s.logger.Error("reconcile event edits failed", "mindId", active.Manifest.MindID, "path", clean, "error", recErr)
+			return recErr
 		}
+		toIndex := append([]string{clean}, modifiedNotes...)
+		s.search.indexFiles(ctx, active, toIndex...)
+	} else {
+		s.search.indexFiles(ctx, active, clean)
 	}
+	s.clearPendingDeletes(ctx, active, clean)
 	s.bus.Emit(TopicNoteSaved, NoteSavedEvent{
 		MindID:  active.Manifest.MindID,
 		RelPath: clean,
@@ -879,10 +922,15 @@ func (s *WorkspaceService) RenameNote(ctx context.Context, oldPath string, newPa
 	if err != nil {
 		return err
 	}
-	if _, err = s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew); err != nil {
+	moved, err := s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
+	if err != nil {
 		s.logger.Error("rename note failed", "mindId", active.Manifest.MindID, "oldPath", cleanOld, "newPath", cleanNew, "error", err)
+		return err
 	}
-	return err
+	s.search.removeFiles(ctx, active, cleanOld)
+	toIndex := append([]string{cleanNew}, moved.RewrittenFiles...)
+	s.search.indexFiles(ctx, active, toIndex...)
+	return nil
 }
 
 // MoveFile moves or renames any user file or folder while rewriting incoming WikiLinks.
@@ -907,8 +955,17 @@ func (s *WorkspaceService) MoveFile(ctx context.Context, oldPath string, newPath
 	if strings.HasSuffix(newTrimmed, "/") {
 		cleanNew += "/"
 	}
-	_, moveErr := s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
+	moved, moveErr := s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
 	if moveErr == nil {
+		if strings.HasSuffix(cleanOld, "/") {
+			if idx, idxErr := s.search.ensureIndexer(ctx, active); idxErr == nil {
+				_, _ = idx.IndexAll(ctx)
+			}
+		} else {
+			s.search.removeFiles(ctx, active, moved.OldPath)
+			toIndex := append([]string{moved.NewPath}, moved.RewrittenFiles...)
+			s.search.indexFiles(ctx, active, toIndex...)
+		}
 		return nil
 	}
 	oldDir := strings.TrimSuffix(cleanOld, "/")
@@ -959,6 +1016,8 @@ func (s *WorkspaceService) DeleteFolder(ctx context.Context, relDir string) erro
 	}
 	trashSvc, trashErr := s.ensureTrashService(active)
 	prefix := clean + "/"
+	var removedPaths []string
+	var rewrittenPaths []string
 	for _, entry := range entries {
 		norm := path.Clean(strings.ReplaceAll(entry.RelPath, "\\", "/"))
 		if !strings.HasPrefix(norm, prefix) {
@@ -971,15 +1030,21 @@ func (s *WorkspaceService) DeleteFolder(ctx context.Context, relDir string) erro
 		} else if err := active.FS.Remove(ctx, norm, ports.WriteScopeUser); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
 			return err
 		}
+		removedPaths = append(removedPaths, norm)
 		if strings.HasSuffix(strings.ToLower(norm), ".md") && s.refactorSvc != nil {
-			if _, linkErr := s.refactorSvc.RemoveIncomingLinks(ctx, active.FS, norm); linkErr != nil {
+			rewritten, linkErr := s.refactorSvc.RemoveIncomingLinks(ctx, active.FS, norm)
+			if linkErr != nil {
 				return linkErr
 			}
+			rewrittenPaths = append(rewrittenPaths, rewritten...)
 		}
 	}
 	if err := active.FS.RemoveDir(ctx, clean, ports.WriteScopeUser); err != nil {
 		return err
 	}
+	s.search.removeFiles(ctx, active, removedPaths...)
+	s.search.indexFiles(ctx, active, rewrittenPaths...)
+	s.recordPendingDeletes(ctx, active, removedPaths...)
 	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	return nil
 }
@@ -1007,12 +1072,18 @@ func (s *WorkspaceService) DeleteNote(ctx context.Context, relPath string) error
 		s.logger.Error("delete note failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return err
 	}
+	var rewrittenPaths []string
 	if s.refactorSvc != nil {
-		if _, linkErr := s.refactorSvc.RemoveIncomingLinks(ctx, active.FS, clean); linkErr != nil {
+		rewritten, linkErr := s.refactorSvc.RemoveIncomingLinks(ctx, active.FS, clean)
+		if linkErr != nil {
 			s.logger.Error("remove incoming links failed", "mindId", active.Manifest.MindID, "path", clean, "error", linkErr)
 			return linkErr
 		}
+		rewrittenPaths = rewritten
 	}
+	s.search.removeFiles(ctx, active, clean)
+	s.search.indexFiles(ctx, active, rewrittenPaths...)
+	s.recordPendingDeletes(ctx, active, clean)
 	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	return nil
 }
@@ -1025,10 +1096,14 @@ func (s *WorkspaceService) DeleteFile(ctx context.Context, relPath string) error
 	}
 	clean := path.Clean(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
 	if strings.HasPrefix(clean, "events/") {
-		if _, err := s.eventSvc.DeleteEvent(ctx, active.FS, clean); err != nil {
+		rewritten, err := s.eventSvc.DeleteEvent(ctx, active.FS, clean)
+		if err != nil {
 			s.logger.Error("delete event failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 			return err
 		}
+		s.search.removeFiles(ctx, active, clean)
+		s.search.indexFiles(ctx, active, rewritten...)
+		s.recordPendingDeletes(ctx, active, clean)
 		s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 		return nil
 	}
@@ -1057,6 +1132,8 @@ func (s *WorkspaceService) QuickCapture(ctx context.Context, text string, linked
 		s.logger.Error("quick capture failed", "mindId", active.Manifest.MindID, "error", err)
 		return events.EventRecord{}, err
 	}
+	toIndex := append([]string{rec.RelPath}, rec.Links...)
+	s.search.indexFiles(ctx, active, toIndex...)
 	return rec, nil
 }
 
@@ -1080,12 +1157,18 @@ func (s *WorkspaceService) CreateEvent(
 		}
 		occurredAt = parsed
 	}
-	return s.eventSvc.CreateEvent(ctx, active.FS, events.CreateEventRequest{
+	rec, err := s.eventSvc.CreateEvent(ctx, active.FS, events.CreateEventRequest{
 		Title:      title,
 		OccurredAt: occurredAt,
 		Links:      linkedNotes,
 		Body:       body,
 	})
+	if err != nil {
+		return events.EventRecord{}, err
+	}
+	toIndex := append([]string{rec.RelPath}, rec.Links...)
+	s.search.indexFiles(ctx, active, toIndex...)
+	return rec, nil
 }
 
 // GetDailyNote compiles the chronological Daily Note for YYYY-MM-DD.
@@ -1097,9 +1180,6 @@ func (s *WorkspaceService) GetDailyNote(ctx context.Context, dateYYYYMMDD string
 	if idx, idxErr := s.search.ensureIndexer(ctx, active); idxErr != nil {
 		s.logger.Warn("daily note indexer unavailable; falling back to markdown scan", "error", idxErr)
 	} else {
-		if _, indexErr := idx.IndexAll(ctx); indexErr != nil {
-			s.logger.Warn("daily note index refresh failed", "error", indexErr)
-		}
 		s.eventSvc.SetIndexQuerier(idx)
 	}
 	return s.eventSvc.CompileDailyNote(ctx, active.FS, dateYYYYMMDD)
@@ -1129,12 +1209,21 @@ func (s *WorkspaceService) RescheduleEvent(
 	if idx, idxErr := s.search.ensureIndexer(ctx, active); idxErr != nil {
 		s.logger.Warn("reschedule indexer unavailable; falling back to markdown scan", "error", idxErr)
 	} else {
-		if _, indexErr := idx.IndexAll(ctx); indexErr != nil {
-			s.logger.Warn("reschedule index refresh failed", "error", indexErr)
-		}
 		s.eventSvc.SetIndexQuerier(idx)
 	}
-	return s.eventSvc.RescheduleEvent(ctx, active.FS, cleanPath, parsed)
+	res, err := s.eventSvc.RescheduleEvent(ctx, active.FS, cleanPath, parsed)
+	if err != nil {
+		return events.RescheduleResult{}, err
+	}
+	if res.OldPath != "" && res.OldPath != res.NewPath {
+		s.search.removeFiles(ctx, active, res.OldPath)
+	}
+	if res.OldAudioPath != "" && res.OldAudioPath != res.NewAudioPath {
+		s.search.removeFiles(ctx, active, res.OldAudioPath)
+	}
+	toIndex := append([]string{res.NewPath, res.NewAudioPath}, res.RewrittenFiles...)
+	s.search.indexFiles(ctx, active, toIndex...)
+	return res, nil
 }
 
 // ListTodos returns todos across the active Mind filtered by mode ("open", "completed", "all").
@@ -1154,9 +1243,6 @@ func (s *WorkspaceService) ListTodos(ctx context.Context, filterMode string) ([]
 	if idx, idxErr := s.search.ensureIndexer(ctx, active); idxErr != nil {
 		s.logger.Warn("todo indexer unavailable; falling back to markdown scan", "error", idxErr)
 	} else {
-		if _, indexErr := idx.IndexAll(ctx); indexErr != nil {
-			s.logger.Warn("todo index refresh failed", "error", indexErr)
-		}
 		todoQuerier = idx
 	}
 	todoSvc, err := todos.NewServiceWithIndex(active.FS, s.clock, s.bus, todoQuerier)
@@ -1195,6 +1281,7 @@ func (s *WorkspaceService) ToggleTodo(
 	if err != nil {
 		return todos.Todo{}, err
 	}
+	s.search.indexFiles(ctx, active, clean)
 	if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
 		s.bus.Emit(TopicNoteSaved, NoteSavedEvent{
 			MindID:  active.Manifest.MindID,
@@ -1527,6 +1614,8 @@ func (s *WorkspaceService) RestoreFromTrash(ctx context.Context, trashID string)
 	if err != nil {
 		return "", err
 	}
+	s.search.indexFiles(ctx, active, restored.OriginalPath)
+	s.clearPendingDeletes(ctx, active, restored.OriginalPath)
 	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	return restored.OriginalPath, nil
 }

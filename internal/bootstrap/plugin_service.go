@@ -97,9 +97,6 @@ func (m mindPluginSearcher) SearchFTS(ctx context.Context, query string, limit i
 	if err != nil {
 		return nil, err
 	}
-	if _, indexErr := idx.IndexAll(ctx); indexErr != nil {
-		m.search.logger.Warn("plugin search index refresh failed", "error", indexErr)
-	}
 	ftsHits, err := idx.SearchFTS(ctx, q, limit)
 	if err != nil {
 		return nil, err

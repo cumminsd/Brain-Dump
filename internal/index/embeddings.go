@@ -143,9 +143,12 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 	workers := 1
 	if seq, ok := provider.(sequentialEmbedder); ok {
 		embedFn = seq.EmbedSequential
-		workers = runtime.GOMAXPROCS(0)
+		workers = runtime.GOMAXPROCS(0) / 2
 		if workers < 1 {
 			workers = 1
+		}
+		if workers > 4 {
+			workers = 4
 		}
 		if len(stale) < workers {
 			workers = len(stale)
@@ -242,7 +245,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 		close(results)
 	}()
 
-	const commitBatchSize = 10
+	const commitBatchSize = 25
 	batch := make([]encodedFile, 0, commitBatchSize)
 	updatedFiles := 0
 	processedFiles := 0

@@ -11,6 +11,8 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/darin/braindump/internal/fsutil"
 )
 
 // GlobalSessionStore persists global <AppDataDir>/ui-session.json state.
@@ -105,7 +107,7 @@ func (s *FileGlobalSessionStore) SaveGlobalSession(_ context.Context, session UI
 		cleanup()
 		return fmt.Errorf("close staging session file: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.targetPath); err != nil {
+	if err := fsutil.RenameWithRetry(tmpPath, s.targetPath); err != nil {
 		cleanup()
 		return fmt.Errorf("rename staging session file: %w", err)
 	}

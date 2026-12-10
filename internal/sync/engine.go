@@ -288,13 +288,19 @@ func (e *Engine) syncInternal(
 			concurrentIdxs = append(concurrentIdxs, idx)
 			continue
 		}
-		if tErr := e.executeSequentialAction(ctx, act, cipher, store, now, nextFiles, nextKnown, &result, emitProgressSafe); tErr != nil {
-			return e.failWithState(mindID, tErr.state, tErr.label, tErr.err)
+	if err := e.executeSequentialAction(ctx, act, cipher, store, now, nextFiles, nextKnown, &result, emitProgressSafe); err != nil {
+			if result.Downloaded > 0 || result.Uploaded > 0 {
+				_ = e.persistSyncStats(ctx, now, localByPath, nextKnown)
+			}
+			return e.failWithState(mindID, err.state, err.label, err.err)
 		}
 	}
 
 	if len(concurrentIdxs) > 0 {
 		if tErr := e.executeConcurrentTransfers(ctx, actions, concurrentIdxs, cipher, store, now, nextFiles, nextKnown, &result, emitProgressSafe); tErr != nil {
+			if result.Downloaded > 0 || result.Uploaded > 0 {
+				_ = e.persistSyncStats(ctx, now, localByPath, nextKnown)
+			}
 			return e.failWithState(mindID, tErr.state, tErr.label, tErr.err)
 		}
 	}
@@ -326,6 +332,9 @@ func (e *Engine) syncInternal(
 					e.persistSyncStats(ctx, now, localByPath, nextKnown)
 				}
 				return e.failWithState(mindID, StateConflict, "Conflict (Manifest)", casErr)
+			}
+			if result.Downloaded > 0 || result.Uploaded > 0 {
+				_ = e.persistSyncStats(ctx, now, localByPath, nextKnown)
 			}
 			return e.failWithState(mindID, StateOffline, "Sync Failed", casErr)
 		}

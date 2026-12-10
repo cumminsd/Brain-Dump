@@ -32,6 +32,8 @@ type FileRecord struct {
 	Kind          FileKind
 	AssetCategory string
 	Title         string
+	Category      string
+	Aliases       []string
 	SHA256        string
 	MtimeUnixNs   int64
 	SizeBytes     int64
@@ -168,6 +170,8 @@ type Frontmatter struct {
 	ID           string
 	CreatedAt    string
 	Title        string
+	Category     string
+	Aliases      []string
 	Links        []string
 	Tags         []string
 	Audio        string

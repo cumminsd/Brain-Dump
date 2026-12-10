@@ -280,6 +280,8 @@ func ParseMarkdown(relPath string, raw []byte) (*ParsedDocument, error) {
 		ID:           fmRes.Frontmatter.ID,
 		CreatedAt:    fmRes.Frontmatter.CreatedAt,
 		Title:        fmRes.Frontmatter.Title,
+		Category:     fmRes.Frontmatter.Category,
+		Aliases:      fmRes.Frontmatter.Aliases,
 		Links:        fmRes.Frontmatter.Links,
 		Tags:         fmRes.Frontmatter.Tags,
 		Audio:        fmRes.Frontmatter.Audio,

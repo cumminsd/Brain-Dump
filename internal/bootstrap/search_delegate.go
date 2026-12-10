@@ -14,11 +14,18 @@ import (
 	stdsync "sync"
 	"time"
 
+	"github.com/darin/braindump/internal/durability/wal"
 	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/semantic"
 )
+
+type indexerInitCall struct {
+	done chan struct{}
+	idx  *index.Indexer
+	err  error
+}
 
 // searchDelegate owns per-Mind SQLite/FTS5 indexers, semantic embedding providers,
 // background embedding syncs, and hybrid note search.
@@ -29,6 +36,11 @@ type searchDelegate struct {
 
 	mu                stdsync.Mutex
 	indexers          map[string]*index.Indexer
+	watchers          map[string]*index.WatcherService
+	watcherFactory    func() (index.FSWatcher, error)
+	initCalls         map[string]*indexerInitCall
+	epoch             uint64
+	closeGen          map[string]uint64
 	embeddingProvider semantic.EmbeddingProvider
 	modelsDir         string
 	modelCatalog      []semantic.ModelSpec
@@ -39,6 +51,8 @@ type searchDelegate struct {
 	syncCancel  map[string]context.CancelFunc
 	syncResync  map[string]bool
 	syncWg      stdsync.WaitGroup
+
+	warmupWg stdsync.WaitGroup
 }
 
 func newSearchDelegate(clock ports.Clock, bus ports.WindowEventBus, logger *slog.Logger) *searchDelegate {
@@ -46,11 +60,50 @@ func newSearchDelegate(clock ports.Clock, bus ports.WindowEventBus, logger *slog
 		logger = slog.Default()
 	}
 	return &searchDelegate{
-		clock:    clock,
-		bus:      bus,
-		logger:   logger,
-		indexers: make(map[string]*index.Indexer),
+		clock:     clock,
+		bus:       bus,
+		logger:    logger,
+		indexers:  make(map[string]*index.Indexer),
+		watchers:  make(map[string]*index.WatcherService),
+		initCalls: make(map[string]*indexerInitCall),
+		closeGen:  make(map[string]uint64),
 	}
+}
+
+func (d *searchDelegate) getCachedIndexer(mindID string) *index.Indexer {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.indexers == nil {
+		return nil
+	}
+	return d.indexers[mindID]
+}
+
+func (d *searchDelegate) warmupIndexer(active *mind.Mind) {
+	if active == nil {
+		return
+	}
+	mindID := active.Manifest.MindID
+	d.mu.Lock()
+	_, cached := d.indexers[mindID]
+	_, inFlight := d.initCalls[mindID]
+	d.mu.Unlock()
+	if cached || inFlight {
+		return
+	}
+	d.warmupWg.Add(1)
+	go func() {
+		defer d.warmupWg.Done()
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+		defer cancel()
+		if _, err := d.ensureIndexer(ctx, active); err != nil {
+			d.logger.Warn("background indexer warmup failed", "mindId", mindID, "error", err)
+			return
+		}
+		if d.bus != nil {
+			d.bus.Emit(TopicFilesChanged, map[string]any{"mindId": mindID})
+		}
+	}()
 }
 
 func (d *searchDelegate) ensureIndexer(ctx context.Context, active *mind.Mind) (*index.Indexer, error) {
@@ -58,30 +111,132 @@ func (d *searchDelegate) ensureIndexer(ctx context.Context, active *mind.Mind) (
 		return nil, errors.New("active mind is required")
 	}
 	mindID := active.Manifest.MindID
+
 	d.mu.Lock()
 	if d.indexers == nil {
 		d.indexers = make(map[string]*index.Indexer)
+	}
+	if d.initCalls == nil {
+		d.initCalls = make(map[string]*indexerInitCall)
+	}
+	if d.closeGen == nil {
+		d.closeGen = make(map[string]uint64)
 	}
 	if existing, ok := d.indexers[mindID]; ok {
 		d.mu.Unlock()
 		return existing, nil
 	}
+	if inFlight, ok := d.initCalls[mindID]; ok {
+		d.mu.Unlock()
+		select {
+		case <-inFlight.done:
+			return inFlight.idx, inFlight.err
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	call := &indexerInitCall{done: make(chan struct{})}
+	d.initCalls[mindID] = call
+	startEpoch := d.epoch
+	startMindGen := d.closeGen[mindID]
 	d.mu.Unlock()
 
+	idx, store, err := d.openAndIndexMind(ctx, active)
+
+	d.mu.Lock()
+	delete(d.initCalls, mindID)
+	if err != nil {
+		call.err = err
+		close(call.done)
+		d.mu.Unlock()
+		return nil, err
+	}
+	if d.epoch != startEpoch || d.closeGen[mindID] != startMindGen {
+		call.err = errors.New("indexer closed during initialization")
+		close(call.done)
+		d.mu.Unlock()
+		if store != nil {
+			_ = store.Close()
+		}
+		return nil, call.err
+	}
+	d.indexers[mindID] = idx
+	if d.watchers == nil {
+		d.watchers = make(map[string]*index.WatcherService)
+	}
+	if active.RootDir != "" && d.watcherFactory != nil && d.watchers[mindID] == nil {
+		if w, wErr := d.startMindWatcher(active.RootDir, idx); wErr != nil {
+			d.logger.Warn("filesystem watcher unavailable for mind", "mindId", mindID, "error", wErr)
+		} else {
+			d.watchers[mindID] = w
+		}
+	}
+	call.idx = idx
+	close(call.done)
+	d.mu.Unlock()
+	return idx, nil
+}
+
+func (d *searchDelegate) startMindWatcher(rootDir string, idx *index.Indexer) (*index.WatcherService, error) {
+	if d.watcherFactory == nil {
+		return nil, nil
+	}
+	fsWatcher, err := d.watcherFactory()
+	if err != nil {
+		return nil, err
+	}
+	bus := d.bus
+	if bus == nil {
+		return nil, errors.New("event bus is required for watcher")
+	}
+	ws, err := index.NewWatcherService(index.WatcherDeps{
+		MindRootDir: rootDir,
+		Indexer:     idx,
+		Watcher:     fsWatcher,
+		EventBus:    bus,
+		Logger:      d.logger,
+	})
+	if err != nil {
+		_ = fsWatcher.Close()
+		return nil, err
+	}
+	if err := ws.Start(context.Background()); err != nil {
+		_ = ws.Close()
+		return nil, err
+	}
+	return ws, nil
+}
+
+func (d *searchDelegate) openAndIndexMind(ctx context.Context, active *mind.Mind) (*index.Indexer, *index.Store, error) {
+	if active.FS != nil && d.clock != nil {
+		if journal, walErr := wal.NewJournal(active.FS, d.clock); walErr == nil {
+			report, recErr := journal.RecoverUncommitted(ctx)
+			if recErr != nil {
+				d.logger.Warn("WAL recovery failed on mind open", "mindId", active.Manifest.MindID, "error", recErr)
+			} else {
+				if len(report.Recovered) > 0 {
+					d.logger.Info("recovered uncommitted WAL entries", "mindId", active.Manifest.MindID, "count", len(report.Recovered))
+				}
+				if len(report.Corrupted) > 0 {
+					d.logger.Warn("corrupt WAL entries detected during recovery", "mindId", active.Manifest.MindID, "count", len(report.Corrupted))
+				}
+			}
+		}
+	}
 	dbPath := ":memory:"
 	if active.RootDir != "" {
 		st, statErr := os.Stat(active.RootDir)
 		if statErr != nil {
-			return nil, fmt.Errorf("stat mind root directory %q: %w", active.RootDir, statErr)
+			return nil, nil, fmt.Errorf("stat mind root directory %q: %w", active.RootDir, statErr)
 		}
 		if !st.IsDir() {
-			return nil, fmt.Errorf("mind root path %q is not a directory", active.RootDir)
+			return nil, nil, fmt.Errorf("mind root path %q is not a directory", active.RootDir)
 		}
 		dbPath = filepath.Join(active.RootDir, ".braindump", "index.sqlite")
 	}
 	store, err := index.OpenStore(ctx, dbPath)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	idx, err := index.NewIndexer(index.IndexerDeps{
 		Store:    store,
@@ -91,32 +246,34 @@ func (d *searchDelegate) ensureIndexer(ctx context.Context, active *mind.Mind) (
 	})
 	if err != nil {
 		_ = store.Close()
-		return nil, err
+		return nil, nil, err
 	}
 	if _, err := idx.IndexAll(ctx); err != nil {
 		_ = store.Close()
-		return nil, err
+		return nil, nil, err
 	}
-
-	d.mu.Lock()
-	if existing, ok := d.indexers[mindID]; ok {
-		d.mu.Unlock()
-		_ = store.Close()
-		return existing, nil
-	}
-	d.indexers[mindID] = idx
-	d.mu.Unlock()
-	return idx, nil
+	return idx, store, nil
 }
 
 func (d *searchDelegate) closeIndexer(mindID string) {
 	d.stopBackgroundEmbeddingSync(mindID)
 	d.mu.Lock()
+	if d.closeGen == nil {
+		d.closeGen = make(map[string]uint64)
+	}
+	d.closeGen[mindID]++
 	idx, ok := d.indexers[mindID]
 	if ok {
 		delete(d.indexers, mindID)
 	}
+	w, wOK := d.watchers[mindID]
+	if wOK {
+		delete(d.watchers, mindID)
+	}
 	d.mu.Unlock()
+	if wOK && w != nil {
+		_ = w.Close()
+	}
 	if ok && idx != nil && idx.Store() != nil {
 		_ = idx.Store().Close()
 	}
@@ -126,16 +283,76 @@ func (d *searchDelegate) closeAll() error {
 	d.stopAllBackgroundEmbeddingSyncs()
 	var errs []error
 	d.mu.Lock()
+	d.epoch++
+	toClose := make(map[string]*index.Indexer, len(d.indexers))
 	for mindID, idx := range d.indexers {
+		toClose[mindID] = idx
+	}
+	clear(d.indexers)
+	watchersToClose := make([]*index.WatcherService, 0, len(d.watchers))
+	for _, w := range d.watchers {
+		if w != nil {
+			watchersToClose = append(watchersToClose, w)
+		}
+	}
+	clear(d.watchers)
+	d.mu.Unlock()
+	d.warmupWg.Wait()
+	for _, w := range watchersToClose {
+		if err := w.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("close watcher: %w", err))
+		}
+	}
+	for mindID, idx := range toClose {
 		if idx != nil && idx.Store() != nil {
 			if err := idx.Store().Close(); err != nil {
 				errs = append(errs, fmt.Errorf("close index store %s: %w", mindID, err))
 			}
 		}
 	}
-	d.indexers = nil
-	d.mu.Unlock()
 	return errors.Join(errs...)
+}
+
+func (d *searchDelegate) indexFiles(ctx context.Context, active *mind.Mind, relPaths ...string) {
+	if active == nil || len(relPaths) == 0 {
+		return
+	}
+	idx, err := d.ensureIndexer(ctx, active)
+	if err != nil {
+		d.logger.Warn("incremental index unavailable", "mindId", active.Manifest.MindID, "error", err)
+		return
+	}
+	seen := make(map[string]bool, len(relPaths))
+	for _, p := range relPaths {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		if _, idxErr := idx.IndexFile(ctx, p); idxErr != nil {
+			d.logger.Warn("incremental IndexFile failed", "mindId", active.Manifest.MindID, "path", p, "error", idxErr)
+		}
+	}
+}
+
+func (d *searchDelegate) removeFiles(ctx context.Context, active *mind.Mind, relPaths ...string) {
+	if active == nil || len(relPaths) == 0 {
+		return
+	}
+	idx, err := d.ensureIndexer(ctx, active)
+	if err != nil {
+		d.logger.Warn("incremental remove unavailable", "mindId", active.Manifest.MindID, "error", err)
+		return
+	}
+	seen := make(map[string]bool, len(relPaths))
+	for _, p := range relPaths {
+		if p == "" || seen[p] {
+			continue
+		}
+		seen[p] = true
+		if _, rmErr := idx.RemoveFile(ctx, p); rmErr != nil {
+			d.logger.Warn("incremental RemoveFile failed", "mindId", active.Manifest.MindID, "path", p, "error", rmErr)
+		}
+	}
 }
 
 func (d *searchDelegate) setEmbeddingProvider(provider semantic.EmbeddingProvider, active *mind.Mind) {
@@ -232,6 +449,7 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 			d.syncWg.Done()
 		}()
 		for {
+			wasCached := d.getCachedIndexer(mindID) != nil
 			idx, err := d.ensureIndexer(syncCtx, active)
 			if err != nil {
 				d.logger.Warn("background semantic indexer init failed", "mindId", mindID, "modelId", modelID, "error", err)
@@ -239,9 +457,11 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 				return
 			}
 			iterFailed := false
-			if _, idxErr := idx.IndexAll(syncCtx); idxErr != nil && !errors.Is(idxErr, context.Canceled) {
-				d.logger.Warn("background index refresh failed", "mindId", mindID, "modelId", modelID, "error", idxErr)
-				iterFailed = true
+			if wasCached {
+				if _, idxErr := idx.IndexAll(syncCtx); idxErr != nil && !errors.Is(idxErr, context.Canceled) {
+					d.logger.Warn("background index refresh failed", "mindId", mindID, "modelId", modelID, "error", idxErr)
+					iterFailed = true
+				}
 			}
 			if _, err := idx.SyncEmbeddingsWithProgress(syncCtx, emb, func(completed, total int) {
 				d.emitSemanticIndexState("indexing", modelID, completed, total)
@@ -515,16 +735,18 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 		return nil, nil
 	}
 
-	exactHits, err := d.findExactMatches(ctx, active, q)
+	var idx *index.Indexer
+	if ensured, idxErr := d.ensureIndexer(ctx, active); idxErr == nil {
+		idx = ensured
+	}
+
+	exactHits, err := d.findExactMatches(ctx, active, idx, q)
 	if err != nil {
 		return nil, err
 	}
 
 	var rankedHits []SearchHit
-	if idx, idxErr := d.ensureIndexer(ctx, active); idxErr == nil {
-		if _, indexErr := idx.IndexAll(ctx); indexErr != nil {
-			d.logger.Warn("search index refresh failed", "error", indexErr)
-		}
+	if idx != nil {
 		ftsHits, ftsErr := idx.SearchFTS(ctx, query, 50)
 
 		d.mu.Lock()
@@ -634,17 +856,35 @@ func mergeSearchTiers(exactHits []SearchHit, rankedHits []SearchHit) []SearchHit
 	return out
 }
 
-func (d *searchDelegate) findExactMatches(ctx context.Context, active *mind.Mind, q string) ([]SearchHit, error) {
-	entries, err := active.FS.ListFiles(ctx)
-	if err != nil {
-		return nil, err
-	}
-	var hits []SearchHit
-	for _, entry := range entries {
-		clean := path.Clean(strings.ReplaceAll(entry.RelPath, "\\", "/"))
-		if strings.HasPrefix(clean, ".braindump") || !strings.HasSuffix(strings.ToLower(clean), ".md") {
-			continue
+func (d *searchDelegate) findExactMatches(ctx context.Context, active *mind.Mind, idx *index.Indexer, q string) ([]SearchHit, error) {
+	var candidatePaths []string
+	needDiskScan := idx == nil
+	if idx != nil {
+		paths, err := idx.FindSearchCandidatePaths(ctx, q, 200)
+		if err == nil {
+			candidatePaths = paths
+		} else {
+			d.logger.Warn("sqlite candidate search failed; falling back to disk scan", "error", err)
+			needDiskScan = true
 		}
+	}
+	if needDiskScan {
+		entries, err := active.FS.ListFiles(ctx)
+		if err != nil {
+			return nil, err
+		}
+		candidatePaths = make([]string, 0, len(entries))
+		for _, entry := range entries {
+			clean := path.Clean(strings.ReplaceAll(entry.RelPath, "\\", "/"))
+			if strings.HasPrefix(clean, ".braindump") || !strings.HasSuffix(strings.ToLower(clean), ".md") {
+				continue
+			}
+			candidatePaths = append(candidatePaths, clean)
+		}
+	}
+
+	var hits []SearchHit
+	for _, clean := range candidatePaths {
 		raw, readErr := active.FS.ReadFile(ctx, clean)
 		if readErr != nil {
 			d.logger.Warn("failed reading note during search", "relPath", clean, "error", readErr)

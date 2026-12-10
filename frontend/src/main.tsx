@@ -133,6 +133,18 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
       }
     };
   },
+  subscribeIndexDelta: (handler) => {
+    const cancel = Events.On("index.delta", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(ev.data as { path?: string; action?: string });
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
   startRecording: (eventRelPath) =>
     Call.ByName(`${WORKSPACE_SVC}.StartRecording`, eventRelPath),
   stopRecording: () => Call.ByName(`${WORKSPACE_SVC}.StopRecording`),

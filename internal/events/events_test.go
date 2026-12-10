@@ -607,7 +607,7 @@ func TestReconcileEventEdits_UpdatesTitleAndLinksInNoteFooters(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := svc.ReconcileEventEdits(ctx, fs, ev.RelPath, ev.RawMarkdown, updatedRaw, nil); err != nil {
+	if _, err := svc.ReconcileEventEdits(ctx, fs, ev.RelPath, ev.RawMarkdown, updatedRaw, nil); err != nil {
 		t.Fatalf("ReconcileEventEdits failed: %v", err)
 	}
 

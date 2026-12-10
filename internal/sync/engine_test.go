@@ -793,3 +793,65 @@ func TestEngine_DownloadOnlyInitialSyncSkipsPutManifestCAS(t *testing.T) {
 		t.Fatalf("expected PutManifestCAS not to be called on download-only sync")
 	}
 }
+
+type failNthGetStore struct {
+	remote.RemoteStore
+	calls  atomic.Int32
+	failOn int32
+}
+
+func (s *failNthGetStore) GetObject(ctx context.Context, objectKey string) ([]byte, error) {
+	n := s.calls.Add(1)
+	if n == s.failOn {
+		return nil, errors.New("simulated network reset")
+	}
+	return s.RemoteStore.GetObject(ctx, objectKey)
+}
+
+func TestSyncOnce_PersistsPartialDownloadsOnTransferFailure(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 10, 8, 0, 0, 0, time.UTC))
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	storeA, err := remote.NewBlobSyncAdapter(bucket, "shared-partial")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fsA := testkit.NewInMemoryMindFSWithClock(clk)
+	_ = fsA.WriteFileAtomic(ctx, "notes/a.md", []byte("# A\n"), ports.WriteScopeUser)
+	_ = fsA.WriteFileAtomic(ctx, "notes/b.md", []byte("# B\n"), ports.WriteScopeUser)
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engA, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clk, EventBus: testkit.NewInMemoryEventBus()})
+	if _, err := engA.SyncOnce(ctx, "mind-a", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	fsB := testkit.NewInMemoryMindFSWithClock(clk)
+	kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engB, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsB, KeyManager: kmB, Clock: clk, EventBus: testkit.NewInMemoryEventBus()})
+
+	// Fail on 2nd GetObject so 1st download succeeds and 2nd fails.
+	partialStore := &failNthGetStore{RemoteStore: storeA, failOn: 2}
+	if _, err := engB.SyncOnce(ctx, "mind-b", false, partialStore, nil); err == nil {
+		t.Fatal("expected partial sync failure")
+	}
+
+	// Device A updates both files; Device B must fast-forward cleanly without conflicts
+	// because KnownSHA256 for the first downloaded file was persisted.
+	_ = fsA.WriteFileAtomic(ctx, "notes/a.md", []byte("# A v2\n"), ports.WriteScopeUser)
+	_ = fsA.WriteFileAtomic(ctx, "notes/b.md", []byte("# B v2\n"), ports.WriteScopeUser)
+	if _, err := engA.SyncOnce(ctx, "mind-a", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Next sync with healthy store must NOT report a conflict for the already-downloaded file.
+	res, err := engB.SyncOnce(ctx, "mind-b", false, storeA, nil)
+	if err != nil {
+		t.Fatalf("recovery SyncOnce failed: %v", err)
+	}
+	if res.State != sync.StateSynced || len(res.Conflicts) != 0 {
+		t.Fatalf("expected clean StateSynced with 0 conflicts, got state=%s conflicts=%+v", res.State, res.Conflicts)
+	}
+}

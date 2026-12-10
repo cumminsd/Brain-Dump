@@ -13,7 +13,7 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-const schemaVersion = 1
+const schemaVersion = 2
 
 const migrationV1SQL = `
 CREATE TABLE IF NOT EXISTS schema_migrations (
@@ -156,7 +156,25 @@ func OpenStore(ctx context.Context, dbPath string) (*Store, error) {
 
 	if _, err := db.ExecContext(ctx, migrationV1SQL); err != nil {
 		_ = db.Close()
-		return nil, fmt.Errorf("migrate SQLite schema v%d: %w", schemaVersion, err)
+		return nil, fmt.Errorf("migrate SQLite schema v1: %w", err)
+	}
+
+	var currentVersion int
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(MAX(version), 1) FROM schema_migrations`).Scan(&currentVersion); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("read schema version: %w", err)
+	}
+	if currentVersion < 2 {
+		const migrationV2SQL = `
+ALTER TABLE files ADD COLUMN category TEXT NOT NULL DEFAULT '';
+ALTER TABLE files ADD COLUMN aliases_json TEXT NOT NULL DEFAULT '[]';
+UPDATE files SET mtime_unix_ns = 0;
+INSERT OR IGNORE INTO schema_migrations(version) VALUES (2);
+`
+		if _, err := db.ExecContext(ctx, migrationV2SQL); err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate SQLite schema v%d: %w", schemaVersion, err)
+		}
 	}
 
 	return &Store{db: db}, nil

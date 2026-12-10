@@ -4,14 +4,18 @@ import (
 	"bytes"
 	"context"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
 	"github.com/darin/braindump/internal/adapters/localfs"
 	"github.com/darin/braindump/internal/adapters/system"
+	"github.com/darin/braindump/internal/durability/wal"
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/semantic"
@@ -179,6 +183,222 @@ func TestStopAssetPruner_WaitsForSchedulerGoroutine(t *testing.T) {
 	case <-waited:
 	case <-time.After(2 * time.Second):
 		t.Fatal("expected prunerWg to be 0 after stopAssetPruner")
+	}
+}
+
+func TestSearchDelegate_ConcurrentEnsureIndexerAndCloseAll_NoPanicOrDuplicateInit(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	root := t.TempDir()
+	fs, err := localfs.NewSandboxedMindFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "Notes/hello.md", []byte("# Hello\nWorld\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  root,
+		Manifest: mind.Manifest{MindID: "mind_concurrent"},
+		FS:       fs,
+	}
+
+	d := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer func() { _ = d.closeAll() }()
+
+	// Concurrent ensureIndexer + closeAll must not panic (nil map) or race,
+	// and concurrent callers in the same epoch must receive the same *index.Indexer.
+	const workers = 12
+	var wg sync.WaitGroup
+	ptrs := make([]any, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(slot int) {
+			defer wg.Done()
+			idx, err := d.ensureIndexer(ctx, m)
+			if err == nil {
+				ptrs[slot] = idx
+			}
+		}(i)
+	}
+	wg.Wait()
+
+	var first any
+	for _, p := range ptrs {
+		if p == nil {
+			t.Fatal("expected non-nil indexer")
+		}
+		if first == nil {
+			first = p
+		} else if p != first {
+			t.Fatalf("concurrent ensureIndexer returned distinct instances: %p vs %p", first, p)
+		}
+	}
+
+	// Now interleave closeAll and ensureIndexer repeatedly.
+	for round := 0; round < 5; round++ {
+		var rwg sync.WaitGroup
+		for i := 0; i < 6; i++ {
+			rwg.Add(1)
+			go func(idx int) {
+				defer rwg.Done()
+				if idx == 0 {
+					_ = d.closeAll()
+					return
+				}
+				_, _ = d.ensureIndexer(ctx, m)
+			}(i)
+		}
+		rwg.Wait()
+	}
+
+	// Delegate must still be usable after closeAll (e.g., after SetMindsDir).
+	if idx, err := d.ensureIndexer(ctx, m); err != nil || idx == nil {
+		t.Fatalf("expected ensureIndexer to succeed after closeAll, got idx=%v err=%v", idx, err)
+	}
+}
+
+func TestWorkspaceService_SwitchMindClosesPreviousIndexer(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws, _ := newSyncLoggingTestWorkspace(t, &stubSecretStore{}, nil)
+	m1 := ws.mindSvc.ActiveMind().Manifest.MindID
+	if _, err := ws.GetWorkspaceState(ctx); err != nil {
+		t.Fatal(err)
+	}
+	m2, err := ws.CreateMind(ctx, "MindTwo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.SwitchMind(ctx, m2.ActiveMind.MindID); err != nil {
+		t.Fatal(err)
+	}
+
+	ws.search.mu.Lock()
+	_, m1Open := ws.search.indexers[m1]
+	ws.search.mu.Unlock()
+	if m1Open {
+		t.Fatalf("expected SwitchMind to close previous mind %s indexer", m1)
+	}
+}
+
+func TestSearchDelegate_EnsureIndexer_RecoversUncommittedWALBeforeIndexing(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	root := t.TempDir()
+	fs, err := localfs.NewSandboxedMindFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clock := system.NewRealClock()
+	journal, err := wal.NewJournal(fs, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := journal.RecordBuffer(ctx, "Notes/CrashRecovered.md", []byte("# CrashRecovered\nRecoveredWALToken_999\n")); err != nil {
+		t.Fatal(err)
+	}
+
+	m := &mind.Mind{
+		RootDir:  root,
+		Manifest: mind.Manifest{MindID: "mind_wal_recover"},
+		FS:       fs,
+	}
+	d := newSearchDelegate(clock, testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer func() { _ = d.closeAll() }()
+
+	idx, err := d.ensureIndexer(ctx, m)
+	if err != nil {
+		t.Fatalf("ensureIndexer: %v", err)
+	}
+	raw, err := fs.ReadFile(ctx, "Notes/CrashRecovered.md")
+	if err != nil {
+		t.Fatalf("expected WAL entry replayed to disk, got %v", err)
+	}
+	if !strings.Contains(string(raw), "RecoveredWALToken_999") {
+		t.Fatalf("unexpected recovered content: %s", string(raw))
+	}
+	hits, err := idx.SearchFTS(ctx, "RecoveredWALToken_999", 10)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("expected WAL-recovered note indexed in SQLite, hits=%+v err=%v", hits, err)
+	}
+}
+
+func TestNewTrustedHTTPClient_UsesEnvironmentProxy(t *testing.T) {
+	t.Parallel()
+	client := newTrustedHTTPClient(5 * time.Second)
+	tr, ok := client.Transport.(*http.Transport)
+	if !ok || tr == nil {
+		t.Fatalf("expected *http.Transport, got %T", client.Transport)
+	}
+	if tr.Proxy == nil {
+		t.Fatal("expected trusted HTTP client to configure Proxy (http.ProxyFromEnvironment)")
+	}
+}
+
+type stubFSWatcher struct {
+	events chan index.WatchEvent
+	errs   chan error
+	closed bool
+}
+
+func newStubFSWatcher() *stubFSWatcher {
+	return &stubFSWatcher{
+		events: make(chan index.WatchEvent, 1),
+		errs:   make(chan error, 1),
+	}
+}
+
+func (s *stubFSWatcher) WatchRoot(string) error          { return nil }
+func (s *stubFSWatcher) Events() <-chan index.WatchEvent { return s.events }
+func (s *stubFSWatcher) Errors() <-chan error            { return s.errs }
+func (s *stubFSWatcher) Close() error {
+	if !s.closed {
+		s.closed = true
+		close(s.events)
+		close(s.errs)
+	}
+	return nil
+}
+
+func TestSearchDelegate_EnsureIndexer_StartsAndClosesWatcherService(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	root := t.TempDir()
+	fs, err := localfs.NewSandboxedMindFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  root,
+		Manifest: mind.Manifest{MindID: "mind_watcher_test"},
+		FS:       fs,
+	}
+	d := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	stubW := newStubFSWatcher()
+	d.watcherFactory = func() (index.FSWatcher, error) { return stubW, nil }
+	defer func() { _ = d.closeAll() }()
+
+	if _, err := d.ensureIndexer(ctx, m); err != nil {
+		t.Fatalf("ensureIndexer: %v", err)
+	}
+	d.mu.Lock()
+	w := d.watchers[m.Manifest.MindID]
+	d.mu.Unlock()
+	if w == nil {
+		t.Fatal("expected WatcherService to be started for disk-backed Mind")
+	}
+
+	d.closeIndexer(m.Manifest.MindID)
+	d.mu.Lock()
+	wAfter := d.watchers[m.Manifest.MindID]
+	d.mu.Unlock()
+	if wAfter != nil {
+		t.Fatal("expected WatcherService to be removed on closeIndexer")
 	}
 }
 

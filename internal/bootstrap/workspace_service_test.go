@@ -2594,3 +2594,68 @@ func TestWorkspaceService_SetMindsDirMoveAndLocate(t *testing.T) {
 		t.Fatalf("expected rediscovered ActiveMind in %s, got %+v", externalMovedDir, locatedState.ActiveMind)
 	}
 }
+
+func TestWorkspaceService_IncrementalIndexingAndSearch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+
+	if _, err := ws.CreateMind(ctx, "IncMind"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "Notes/Alpha.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "Notes/Alpha.md", "---\naliases: [AlphaAlias]\n---\n# Alpha\nUniqueToken_xyz123\n- [ ] Ship Phase A\n"); err != nil {
+		t.Fatal(err)
+	}
+
+	// SearchNotes must find the newly saved mid-word token and line number immediately.
+	hits, err := ws.SearchNotes(ctx, "Token_xyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) == 0 || hits[0].Path != "Notes/Alpha.md" || hits[0].LineNumber != 5 {
+		t.Fatalf("expected SearchNotes to find Notes/Alpha.md line 5, got %+v", hits)
+	}
+
+	// ListFiles must return aliases from the index.
+	files, err := ws.ListFiles(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var foundAlpha bool
+	for _, f := range files {
+		if f.Path == "Notes/Alpha.md" {
+			foundAlpha = true
+			if len(f.Aliases) != 1 || f.Aliases[0] != "AlphaAlias" {
+				t.Fatalf("expected Aliases=[AlphaAlias], got %+v", f.Aliases)
+			}
+		}
+	}
+	if !foundAlpha {
+		t.Fatal("expected Notes/Alpha.md in ListFiles")
+	}
+
+	// RenameNote must remove the old path from SQLite and index the new path.
+	if err := ws.RenameNote(ctx, "Notes/Alpha.md", "Notes/Beta.md"); err != nil {
+		t.Fatal(err)
+	}
+	hitsOld, err := ws.SearchNotes(ctx, "Alpha.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, h := range hitsOld {
+		if h.Path == "Notes/Alpha.md" {
+			t.Fatalf("expected Notes/Alpha.md removed from search after RenameNote, got %+v", hitsOld)
+		}
+	}
+	hitsNew, err := ws.SearchNotes(ctx, "Token_xyz")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hitsNew) == 0 || hitsNew[0].Path != "Notes/Beta.md" {
+		t.Fatalf("expected Notes/Beta.md in search after RenameNote, got %+v", hitsNew)
+	}
+}

@@ -48,6 +48,19 @@ func (c *countingFS) ListFiles(ctx context.Context) ([]ports.FileEntry, error) {
 	return entries, err
 }
 
+func (c *countingFS) Stat(ctx context.Context, relPath string) (ports.FileEntry, error) {
+	if sfs, ok := c.MindFS.(interface {
+		Stat(context.Context, string) (ports.FileEntry, error)
+	}); ok {
+		entry, err := sfs.Stat(ctx, relPath)
+		if err == nil {
+			entry.ModTime = c.mtime
+		}
+		return entry, err
+	}
+	return ports.FileEntry{}, ports.ErrFileNotFound
+}
+
 func (c *countingFS) totalReads() int {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -288,5 +301,67 @@ func TestFSNotifyWatcher_SurfacesCatchUpErrors(t *testing.T) {
 		}
 	case <-time.After(2 * time.Second):
 		t.Fatal("catch-up walk failure was dropped silently")
+	}
+}
+
+func TestIndexFile_PreservesModTimeAndSkipsOnSubsequentIndexAll(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := newCountingFS()
+	_ = fs.WriteFileAtomic(ctx, "Notes/a.md", []byte("# A\nalpha body\n"), ports.WriteScopeUser)
+	idx, _ := newIndexerFor(t, fs)
+
+	if _, err := idx.IndexFile(ctx, "Notes/a.md"); err != nil {
+		t.Fatalf("IndexFile: %v", err)
+	}
+	afterInc := fs.totalReads()
+	if afterInc == 0 {
+		t.Fatal("IndexFile should read the file once")
+	}
+
+	stats, err := idx.IndexAll(ctx)
+	if err != nil {
+		t.Fatalf("IndexAll: %v", err)
+	}
+	if stats.FilesSkipped != 1 || stats.FilesIndexed != 0 {
+		t.Fatalf("expected IndexAll to skip incrementally indexed file, got stats=%+v", stats)
+	}
+	if got := fs.totalReads(); got != afterInc {
+		t.Fatalf("IndexAll re-read %d files after IndexFile", got-afterInc)
+	}
+}
+
+func TestStore_SchemaV2_ListIndexedFilesCategoryAndAliases(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	_ = fs.WriteFileAtomic(ctx, "Notes/alpha.md", []byte("---\naliases: [Alpha, ProjA]\n---\n# Alpha Note\nBody.\n"), ports.WriteScopeUser)
+	_ = fs.WriteFileAtomic(ctx, "events/2026-11-28T09-00-00.md", []byte("---\ntype: event\ntitle: Sync Meeting\ncategory: meeting\ncreated_at: 2026-11-28T09:00:00Z\n---\n# Sync Meeting\nNotes.\n"), ports.WriteScopeEventEngine)
+
+	idx, _ := newIndexerFor(t, fs)
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatalf("IndexAll: %v", err)
+	}
+	recs, err := idx.ListIndexedFiles(ctx)
+	if err != nil {
+		t.Fatalf("ListIndexedFiles: %v", err)
+	}
+	byPath := make(map[string]index.FileRecord, len(recs))
+	for _, r := range recs {
+		byPath[r.Path] = r
+	}
+	alpha, ok := byPath["Notes/alpha.md"]
+	if !ok {
+		t.Fatalf("missing Notes/alpha.md in %+v", byPath)
+	}
+	if len(alpha.Aliases) != 2 || alpha.Aliases[0] != "Alpha" || alpha.Aliases[1] != "ProjA" {
+		t.Fatalf("expected Aliases [Alpha ProjA], got %+v", alpha.Aliases)
+	}
+	ev, ok := byPath["events/2026-11-28T09-00-00.md"]
+	if !ok {
+		t.Fatalf("missing event in %+v", byPath)
+	}
+	if ev.Category != "meeting" {
+		t.Fatalf("expected event Category=meeting, got %q", ev.Category)
 	}
 }

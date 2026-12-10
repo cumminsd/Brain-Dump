@@ -266,6 +266,9 @@ export interface WorkspaceGateway {
   subscribeSyncStatus?: (
     handler: (ev: { state: string; label: string; pendingCount?: number; errorMessage?: string }) => void,
   ) => () => void;
+  subscribeIndexDelta?: (
+    handler: (delta: { path?: string; action?: string }) => void,
+  ) => () => void;
   startRecording?: (eventRelPath: string) => Promise<{ active: boolean; assetPath?: string; eventPath?: string }>;
   stopRecording?: () => Promise<{ assetPath: string; eventPath?: string; duration?: number }>;
   getRecordingStatus?: () => Promise<{ active: boolean; assetPath?: string; eventPath?: string; startedAt?: string }>;
@@ -612,6 +615,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   );
 
   const afterSaveRef = useRef<(() => Promise<void> | void) | null>(null);
+  const refreshBacklinksRef = useRef<((uri: string) => Promise<void>) | null>(null);
   const newlyCreatedEventsRef = useRef<Record<string, string>>({});
   const {
     noteBuffers,
@@ -724,6 +728,25 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       return;
     }
     try {
+      const pendingEntries = Object.entries(pendingSavesRef.current);
+      if (pendingEntries.length > 0 && workspaceGateway.saveNote) {
+        for (const [p] of pendingEntries) {
+          if (saveTimersRef.current[p]) {
+            clearTimeout(saveTimersRef.current[p]);
+            delete saveTimersRef.current[p];
+          }
+        }
+        await Promise.all(
+          pendingEntries.map(async ([p, content]) => {
+            if (content !== undefined) {
+              await workspaceGateway.saveNote(p, content);
+              if (pendingSavesRef.current[p] === content) {
+                delete pendingSavesRef.current[p];
+              }
+            }
+          }),
+        );
+      }
       const res = await workspaceGateway.triggerSync();
       setSyncStatus(mapBackendSyncStatus(res.status));
       const conflicts = res.conflicts ?? [];
@@ -733,10 +756,26 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       }
       await refreshWorkspaceFilesAndTodos();
       if (conflicts.length === 0) {
+        setDailyNotesByDate({});
+        const latestFiles = workspaceGateway.listFiles ? await workspaceGateway.listFiles() : null;
+        const existingPaths = latestFiles ? new Set(latestFiles.filter((f) => !f.isDir).map((f) => f.path)) : null;
+        if (existingPaths) {
+          const deletedTabs = openTabUrisRef.current.filter(
+            (p) =>
+              !p.startsWith("daily://") &&
+              !p.startsWith("todos://") &&
+              !existingPaths.has(p) &&
+              pendingSavesRef.current[p] === undefined,
+          );
+          if (deletedTabs.length > 0) {
+            setOpenTabUris((prev) => prev.filter((u) => !deletedTabs.includes(u)));
+          }
+        }
         const cleanOpenPaths = openTabUrisRef.current.filter(
           (p) =>
             !p.startsWith("daily://") &&
             !p.startsWith("todos://") &&
+            (!existingPaths || existingPaths.has(p)) &&
             loadedNotesRef.current[p] &&
             pendingSavesRef.current[p] === undefined &&
             saveTimersRef.current[p] === undefined,
@@ -750,6 +789,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
                   prev[p] === doc.content ? prev : { ...prev, [p]: doc.content },
                 );
               }
+              await refreshBacklinksRef.current?.(p);
             } catch (err: unknown) {
               console.warn(`[App] Failed to reload note ${p} after sync:`, err);
             }
@@ -813,6 +853,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     },
     [workspaceGateway],
   );
+  refreshBacklinksRef.current = refreshBacklinksAndHistory;
 
   useEffect(() => {
     for (const uri of openTabUris) {
@@ -1020,8 +1061,25 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     }
     return workspaceGateway.subscribeSyncStatus((ev) => {
       setSyncStatus(mapBackendSyncStatus(ev));
+      if (ev.state === "synced") {
+        setDailyNotesByDate({});
+        void refreshWorkspaceFilesAndTodos();
+      }
     });
-  }, [workspaceGateway]);
+  }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
+
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeIndexDelta) {
+      return;
+    }
+    return workspaceGateway.subscribeIndexDelta(() => {
+      setDailyNotesByDate({});
+      void refreshWorkspaceFilesAndTodos();
+      for (const uri of openTabUrisRef.current) {
+        void refreshBacklinksRef.current?.(uri);
+      }
+    });
+  }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
 
   useEffect(() => {
     const mindId = workspace?.activeMind?.mindId;

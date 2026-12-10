@@ -12,6 +12,7 @@ import (
 
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/migrate"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
@@ -61,6 +62,7 @@ type Dependencies struct {
 	WindowDriver       session.NativeWindowDriver
 	WebPageFetcher     weblinks.PageFetcher
 	RemoteStoreFactory RemoteStoreFactory
+	WatcherFactory     func() (index.FSWatcher, error)
 	S3RegionEndpoint   string
 	S3RegionClient     *http.Client
 	Updater            *UpdaterDeps
@@ -389,7 +391,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		MediaDeps{
 			CaptureDriver:    recorder.NewOSCaptureDriver(),
 			CommandRunner:    transcriber.ExecCommandRunner{},
-			HTTPClient:       newSafeHTTPClient(defaultMediaHTTPTimeout),
+			HTTPClient:       newTrustedHTTPClient(defaultMediaHTTPTimeout),
 			WebFetcher:       deps.WebPageFetcher,
 			S3RegionEndpoint: deps.S3RegionEndpoint,
 			S3RegionClient:   deps.S3RegionClient,
@@ -398,7 +400,10 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 	if err != nil {
 		return nil, fmt.Errorf("wire WorkspaceService: %w", err)
 	}
-	workspaceSvc.ConfigureSemanticModels(filepath.Join(cfg.AppDataDir, "models"), newSafeHTTPClient(5*time.Minute), nil)
+	if deps.WatcherFactory != nil {
+		workspaceSvc.search.watcherFactory = deps.WatcherFactory
+	}
+	workspaceSvc.ConfigureSemanticModels(filepath.Join(cfg.AppDataDir, "models"), newTrustedHTTPClient(5*time.Minute), nil)
 
 	var updaterSvc *updater.Service
 	if deps.Updater != nil {
@@ -455,8 +460,11 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 	}, nil
 }
 
-func newSafeHTTPClient(timeout time.Duration) *http.Client {
+func newTrustedHTTPClient(timeout time.Duration) *http.Client {
 	c := weblinks.NewSafeHTTPClient()
 	c.Timeout = timeout
+	if tr, ok := c.Transport.(*http.Transport); ok && tr != nil {
+		tr.Proxy = http.ProxyFromEnvironment
+	}
 	return c
 }

@@ -90,6 +90,24 @@ func (fs *InMemoryMindFS) ReadFile(_ context.Context, relPath string) ([]byte, e
 	return cp, nil
 }
 
+func (fs *InMemoryMindFS) Stat(_ context.Context, relPath string) (ports.FileEntry, error) {
+	clean, err := ports.NormalizeMindPath(relPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return ports.FileEntry{}, err
+	}
+	fs.mu.RLock()
+	defer fs.mu.RUnlock()
+	f, ok := fs.files[clean]
+	if !ok {
+		return ports.FileEntry{}, ports.ErrFileNotFound
+	}
+	return ports.FileEntry{
+		RelPath:   clean,
+		SizeBytes: int64(len(f.data)),
+		ModTime:   f.modTime,
+	}, nil
+}
+
 func (fs *InMemoryMindFS) WriteFileAtomic(_ context.Context, relPath string, data []byte, scope ports.WriteScope) error {
 	clean, err := ports.NormalizeMindPath(relPath, scope, true)
 	if err != nil {

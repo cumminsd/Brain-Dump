@@ -24,6 +24,7 @@ import (
 	"github.com/darin/braindump/internal/adapters/system"
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/semantic"
 	"github.com/darin/braindump/internal/session"
@@ -546,8 +547,6 @@ func main() {
 	slog.SetDefault(logger)
 	logStartupBanner(logger, cfg)
 
-	cleanupStartupArtifacts(cfg.AppDataDir, bootstrap.AppVersion, logger)
-
 	secretStore, err := system.NewKeychainSealedSecretStore(
 		cfg.AppDataDir,
 		system.NewOSKeyringBackend(),
@@ -600,6 +599,7 @@ func main() {
 		WindowDriver:       winDriver,
 		WebPageFetcher:     webPageFetcher,
 		RemoteStoreFactory: remoteadapter.NewDefaultRemoteStoreFactory(clock),
+		WatcherFactory:     index.NewFSNotifyWatcher,
 		Updater:            buildUpdaterDeps(cfg, logger),
 		Dialog:             dialogDriver,
 		RestartApp: func() error {
@@ -624,9 +624,6 @@ func main() {
 		logger.Error("composition root wiring failed", "error", err)
 		os.Exit(1)
 	}
-	if embModel := loadLocalEmbeddingModel(cfg.AppDataDir, logger); embModel != nil {
-		container.WorkspaceService.SetEmbeddingProvider(embModel)
-	}
 
 	app = application.New(application.Options{
 		Name:        "Brain Dump",
@@ -643,6 +640,9 @@ func main() {
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
+		},
+		Windows: application.WindowsOptions{
+			WebviewUserDataPath: filepath.Join(cfg.AppDataDir, "webview2"),
 		},
 		OnShutdown: func() {
 			winDriver.shuttingDown.Store(true)
@@ -721,6 +721,10 @@ func main() {
 				logger.Error("window session bootstrap failed", "error", err)
 				mainWin.Show()
 				mainWin.Focus()
+			}
+			cleanupStartupArtifacts(cfg.AppDataDir, bootstrap.AppVersion, logger)
+			if embModel := loadLocalEmbeddingModel(cfg.AppDataDir, logger); embModel != nil {
+				container.WorkspaceService.SetEmbeddingProvider(embModel)
 			}
 			if container.UpdaterService != nil {
 				startTrackedUpdateCheck(ctx, &updateWG, logger, func(checkCtx context.Context) error {

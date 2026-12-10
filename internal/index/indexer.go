@@ -74,6 +74,8 @@ type preparedItem struct {
 	kind          FileKind
 	assetCategory string
 	title         string
+	category      string
+	aliasesJSON   string
 	sha256Hex     string
 	mtimeUnixNs   int64
 	sizeBytes     int64
@@ -144,6 +146,8 @@ func (idx *Indexer) prepareEntry(ctx context.Context, relPath string, modTime ti
 			path:        clean,
 			kind:        KindEvent,
 			title:       doc.Title,
+			category:    doc.Frontmatter.Category,
+			aliasesJSON: encodeAliasesJSON(doc.Frontmatter.Aliases),
 			sha256Hex:   hash,
 			mtimeUnixNs: mtimeNs,
 			sizeBytes:   sizeBytes,
@@ -160,6 +164,8 @@ func (idx *Indexer) prepareEntry(ctx context.Context, relPath string, modTime ti
 		path:        clean,
 		kind:        KindNote,
 		title:       doc.Title,
+		category:    doc.Frontmatter.Category,
+		aliasesJSON: encodeAliasesJSON(doc.Frontmatter.Aliases),
 		sha256Hex:   hash,
 		mtimeUnixNs: mtimeNs,
 		sizeBytes:   sizeBytes,
@@ -171,6 +177,11 @@ func (idx *Indexer) prepareEntry(ctx context.Context, relPath string, modTime ti
 // readerMindFS is implemented by MindFS adapters that can stream a file without loading it fully.
 type readerMindFS interface {
 	OpenReader(ctx context.Context, relPath string) (io.ReadCloser, error)
+}
+
+// statMindFS is an optional MindFS capability that returns file metadata without walking the Mind.
+type statMindFS interface {
+	Stat(ctx context.Context, relPath string) (ports.FileEntry, error)
 }
 
 // hashFile returns the SHA-256 and size of relPath, streaming when the MindFS supports it.
@@ -196,22 +207,32 @@ func hashFile(ctx context.Context, fs ports.MindFS, relPath string) (string, int
 }
 
 type txStmts struct {
-	delFile    *sql.Stmt
-	delFTS     *sql.Stmt
-	insFile    *sql.Stmt
-	insFTS     *sql.Stmt
-	insEvent   *sql.Stmt
-	insLink    *sql.Stmt
-	insExtLink *sql.Stmt
-	insTodo    *sql.Stmt
-	insTag     *sql.Stmt
+	delFile     *sql.Stmt
+	delFTS      *sql.Stmt
+	delEvents   *sql.Stmt
+	delLinks    *sql.Stmt
+	delExtLinks *sql.Stmt
+	delTodos    *sql.Stmt
+	delTags     *sql.Stmt
+	insFile     *sql.Stmt
+	insFTS      *sql.Stmt
+	insEvent    *sql.Stmt
+	insLink     *sql.Stmt
+	insExtLink  *sql.Stmt
+	insTodo     *sql.Stmt
+	insTag      *sql.Stmt
 }
 
 func prepareTxStmts(ctx context.Context, tx *sql.Tx) (*txStmts, func(), error) {
 	queries := []string{
 		`DELETE FROM files WHERE path = ?`,
 		`DELETE FROM files_fts WHERE path = ?`,
-		`INSERT INTO files(path, kind, asset_category, title, sha256, mtime_unix_ns, size_bytes) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		`DELETE FROM events WHERE path = ?`,
+		`DELETE FROM links WHERE source_path = ?`,
+		`DELETE FROM external_links WHERE source_path = ?`,
+		`DELETE FROM todos WHERE source_path = ?`,
+		`DELETE FROM file_tags WHERE path = ?`,
+		`INSERT INTO files(path, kind, asset_category, title, category, aliases_json, sha256, mtime_unix_ns, size_bytes) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(path) DO UPDATE SET kind=excluded.kind, asset_category=excluded.asset_category, title=excluded.title, category=excluded.category, aliases_json=excluded.aliases_json, sha256=excluded.sha256, mtime_unix_ns=excluded.mtime_unix_ns, size_bytes=excluded.size_bytes`,
 		`INSERT INTO files_fts(path, title, body) VALUES (?, ?, ?)`,
 		`INSERT INTO events(path, event_id, occurred_at_iso, event_date, audio_asset_path) VALUES (?, ?, ?, ?, ?)`,
 		`INSERT INTO links(source_path, target_path, is_embed, line_number) VALUES (?, ?, ?, ?)`,
@@ -234,24 +255,45 @@ func prepareTxStmts(ctx context.Context, tx *sql.Tx) (*txStmts, func(), error) {
 		stmts = append(stmts, st)
 	}
 	return &txStmts{
-		delFile:    stmts[0],
-		delFTS:     stmts[1],
-		insFile:    stmts[2],
-		insFTS:     stmts[3],
-		insEvent:   stmts[4],
-		insLink:    stmts[5],
-		insExtLink: stmts[6],
-		insTodo:    stmts[7],
-		insTag:     stmts[8],
+		delFile:     stmts[0],
+		delFTS:      stmts[1],
+		delEvents:   stmts[2],
+		delLinks:    stmts[3],
+		delExtLinks: stmts[4],
+		delTodos:    stmts[5],
+		delTags:     stmts[6],
+		insFile:     stmts[7],
+		insFTS:      stmts[8],
+		insEvent:    stmts[9],
+		insLink:     stmts[10],
+		insExtLink:  stmts[11],
+		insTodo:     stmts[12],
+		insTag:      stmts[13],
 	}, closeAll, nil
 }
 
 func writePreparedItem(ctx context.Context, st *txStmts, item *preparedItem) error {
-	if _, err := st.delFile.ExecContext(ctx, item.path); err != nil {
-		return err
-	}
 	if _, err := st.delFTS.ExecContext(ctx, item.path); err != nil {
 		return err
+	}
+	if _, err := st.delEvents.ExecContext(ctx, item.path); err != nil {
+		return err
+	}
+	if _, err := st.delLinks.ExecContext(ctx, item.path); err != nil {
+		return err
+	}
+	if _, err := st.delExtLinks.ExecContext(ctx, item.path); err != nil {
+		return err
+	}
+	if _, err := st.delTodos.ExecContext(ctx, item.path); err != nil {
+		return err
+	}
+	if _, err := st.delTags.ExecContext(ctx, item.path); err != nil {
+		return err
+	}
+	aliasesJSON := item.aliasesJSON
+	if aliasesJSON == "" {
+		aliasesJSON = "[]"
 	}
 	if _, err := st.insFile.ExecContext(
 		ctx,
@@ -259,6 +301,8 @@ func writePreparedItem(ctx context.Context, st *txStmts, item *preparedItem) err
 		string(item.kind),
 		item.assetCategory,
 		item.title,
+		item.category,
+		aliasesJSON,
 		item.sha256Hex,
 		item.mtimeUnixNs,
 		item.sizeBytes,
@@ -450,7 +494,25 @@ func (idx *Indexer) indexAll(ctx context.Context, force bool) (*IndexStats, erro
 	stats := &IndexStats{FilesSkipped: skipped}
 	var alerts []DiagnosticAlert
 
-	err = idx.store.withWriteTx(ctx, func(tx *sql.Tx) error {
+	hasPrepared := false
+	for _, item := range results {
+		if item != nil {
+			hasPrepared = true
+			break
+		}
+	}
+	hasStale := false
+	if !force {
+		for p := range known {
+			if !presentOnDisk[p] {
+				hasStale = true
+				break
+			}
+		}
+	}
+
+	if force || hasPrepared || hasStale {
+		err = idx.store.withWriteTx(ctx, func(tx *sql.Tx) error {
 		rows, err := tx.QueryContext(ctx, `SELECT path FROM files`)
 		if err != nil {
 			return err
@@ -525,6 +587,7 @@ func (idx *Indexer) indexAll(ctx context.Context, force bool) (*IndexStats, erro
 	if err != nil {
 		return nil, err
 	}
+	}
 
 	for _, alert := range alerts {
 		idx.eventBus.Emit(TopicIndexDiagnostic, alert)
@@ -539,7 +602,18 @@ func (idx *Indexer) IndexFile(ctx context.Context, relPath string) (*IndexDelta,
 	if shouldSkipIndexPath(relPath) {
 		return nil, nil
 	}
-	item, skipped, err := idx.prepareEntry(ctx, relPath, idx.clock.Now())
+	modTime := idx.clock.Now()
+	if sfs, ok := idx.mindFS.(statMindFS); ok {
+		entry, statErr := sfs.Stat(ctx, relPath)
+		if statErr != nil {
+			if errors.Is(statErr, ports.ErrFileNotFound) {
+				return idx.RemoveFile(ctx, relPath)
+			}
+		} else if entry.ModTime.UnixNano() > 0 {
+			modTime = entry.ModTime
+		}
+	}
+	item, skipped, err := idx.prepareEntry(ctx, relPath, modTime)
 	if err != nil {
 		if errors.Is(err, ports.ErrFileNotFound) {
 			return idx.RemoveFile(ctx, relPath)
@@ -1086,6 +1160,107 @@ ORDER BY line_number ASC, id ASC`
 		out = append(out, rec)
 	}
 	return out, rows.Err()
+}
+
+// ListIndexedFiles returns metadata for all files currently in the SQLite index.
+func (idx *Indexer) ListIndexedFiles(ctx context.Context) ([]FileRecord, error) {
+	const q = `
+SELECT
+	path,
+	kind,
+	asset_category,
+	title,
+	category,
+	aliases_json,
+	sha256,
+	mtime_unix_ns,
+	size_bytes
+FROM files
+ORDER BY path ASC`
+	rows, err := idx.store.db.QueryContext(ctx, q)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []FileRecord
+	for rows.Next() {
+		var rec FileRecord
+		var kindStr, aliasesJSON string
+		if err := rows.Scan(
+			&rec.Path,
+			&kindStr,
+			&rec.AssetCategory,
+			&rec.Title,
+			&rec.Category,
+			&aliasesJSON,
+			&rec.SHA256,
+			&rec.MtimeUnixNs,
+			&rec.SizeBytes,
+		); err != nil {
+			return nil, err
+		}
+		rec.Kind = FileKind(kindStr)
+		if aliasesJSON != "" && aliasesJSON != "[]" {
+			_ = json.Unmarshal([]byte(aliasesJSON), &rec.Aliases)
+		}
+		out = append(out, rec)
+	}
+	return out, rows.Err()
+}
+
+// FindSearchCandidatePaths returns paths of indexed notes/events whose path, title, or body
+// contains the case-insensitive substring query.
+func (idx *Indexer) FindSearchCandidatePaths(ctx context.Context, query string, limit int) ([]string, error) {
+	q := strings.ToLower(strings.TrimSpace(query))
+	if q == "" {
+		return nil, nil
+	}
+	if limit <= 0 {
+		limit = 200
+	}
+	escaped := strings.NewReplacer(`\`, `\\`, `%`, `\%`, `_`, `\_`).Replace(q)
+	pattern := "%" + escaped + "%"
+
+	const sqlQ = `
+SELECT f.path
+FROM files f
+JOIN files_fts fts ON fts.path = f.path
+WHERE f.kind IN ('note', 'event')
+  AND (
+    lower(f.path) LIKE ? ESCAPE '\'
+    OR lower(f.title) LIKE ? ESCAPE '\'
+    OR lower(fts.body) LIKE ? ESCAPE '\'
+  )
+ORDER BY f.path ASC
+LIMIT ?`
+
+	rows, err := idx.store.db.QueryContext(ctx, sqlQ, pattern, pattern, pattern, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+func encodeAliasesJSON(aliases []string) string {
+	if len(aliases) == 0 {
+		return "[]"
+	}
+	raw, err := json.Marshal(aliases)
+	if err != nil {
+		return "[]"
+	}
+	return string(raw)
 }
 
 func maxInt(a, b int) int {

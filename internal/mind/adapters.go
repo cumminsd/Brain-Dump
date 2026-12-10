@@ -11,6 +11,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/darin/braindump/internal/fsutil"
 )
 
 // OSDirScaffolder creates Mind directory trees and lists Mind roots on the host OS filesystem.
@@ -120,5 +122,5 @@ func (s *FileRegistryStore) Save(_ context.Context, snap RegistrySnapshot) error
 		_ = os.Remove(tmp)
 		return err
 	}
-	return os.Rename(tmp, s.filePath)
+	return fsutil.RenameWithRetry(tmp, s.filePath)
 }

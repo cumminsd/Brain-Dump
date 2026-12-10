@@ -13,6 +13,7 @@ import (
 	"strings"
 
 	"github.com/darin/braindump/internal/adapters/pathguard"
+	"github.com/darin/braindump/internal/fsutil"
 	"github.com/darin/braindump/internal/ports"
 )
 
@@ -32,8 +33,8 @@ func NewSandboxedMindFS(mindRootDir string) (ports.MindFS, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve Mind root: %w", err)
 	}
-	if err := os.MkdirAll(filepath.Join(absRoot, ".braindump", "tmp"), 0o750); err != nil {
-		return nil, fmt.Errorf("create Mind staging dir: %w", err)
+	if err := os.MkdirAll(absRoot, 0o750); err != nil {
+		return nil, fmt.Errorf("create Mind root dir: %w", err)
 	}
 	canonicalRoot, err := pathguard.CanonicalRoot(absRoot)
 	if err != nil {
@@ -87,6 +88,29 @@ func (m *SandboxedMindFS) ReadFile(_ context.Context, relPath string) ([]byte, e
 	return data, nil
 }
 
+// Stat returns file metadata (ModTime, SizeBytes) for a single Mind-relative path without walking the tree.
+func (m *SandboxedMindFS) Stat(_ context.Context, relPath string) (ports.FileEntry, error) {
+	clean, absTarget, err := m.resolveTarget(relPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return ports.FileEntry{}, err
+	}
+	info, err := os.Lstat(absTarget)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return ports.FileEntry{}, ports.ErrFileNotFound
+		}
+		return ports.FileEntry{}, err
+	}
+	if info.IsDir() || info.Mode()&os.ModeSymlink != 0 {
+		return ports.FileEntry{}, ports.ErrFileNotFound
+	}
+	return ports.FileEntry{
+		RelPath:   clean,
+		SizeBytes: info.Size(),
+		ModTime:   info.ModTime().UTC(),
+	}, nil
+}
+
 func (m *SandboxedMindFS) WriteFileAtomic(_ context.Context, relPath string, data []byte, scope ports.WriteScope) error {
 	_, absTarget, err := m.resolveTarget(relPath, scope, true)
 	if err != nil {
@@ -128,7 +152,7 @@ func (m *SandboxedMindFS) WriteFileAtomic(_ context.Context, relPath string, dat
 		cleanup()
 		return fmt.Errorf("close staging file: %w", err)
 	}
-	if err := os.Rename(tmpPath, absTarget); err != nil {
+	if err := fsutil.RenameWithRetry(tmpPath, absTarget); err != nil {
 		cleanup()
 		return fmt.Errorf("atomic rename: %w", err)
 	}
@@ -151,7 +175,7 @@ func (m *SandboxedMindFS) Rename(_ context.Context, oldRelPath, newRelPath strin
 	if err := os.MkdirAll(filepath.Dir(absNew), 0o750); err != nil {
 		return err
 	}
-	if err := os.Rename(absOld, absNew); err != nil {
+	if err := fsutil.RenameWithRetry(absOld, absNew); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ports.ErrFileNotFound
 		}
@@ -165,7 +189,7 @@ func (m *SandboxedMindFS) Remove(_ context.Context, relPath string, scope ports.
 	if err != nil {
 		return err
 	}
-	if err := os.Remove(absTarget); err != nil {
+	if err := fsutil.RemoveWithRetry(absTarget); err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return ports.ErrFileNotFound
 		}

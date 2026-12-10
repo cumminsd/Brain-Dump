@@ -186,16 +186,16 @@ func (s *Service) ReconcileEventEdits(
 	oldMarkdown string,
 	newMarkdown string,
 	resolveTarget func(raw string) string,
-) error {
+) ([]string, error) {
 	if mindFS == nil {
-		return ErrNilMindFS
+		return nil, ErrNilMindFS
 	}
 	cleanPath, err := ports.NormalizeMindPath(eventPath, ports.WriteScopeEventEngine, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if !strings.HasPrefix(cleanPath, "events/") || !strings.HasSuffix(strings.ToLower(cleanPath), ".md") {
-		return ErrInvalidEventPath
+		return nil, ErrInvalidEventPath
 	}
 
 	s.mu.Lock()
@@ -215,19 +215,23 @@ func (s *Service) ReconcileEventEdits(
 	oldTargets := resolveUniqueNoteTargets(cleanPath, oldMarkdown, resolveTarget)
 	newTargets := resolveUniqueNoteTargets(cleanPath, newMarkdown, resolveTarget)
 
+	var modified []string
 	for notePath := range newTargets {
 		if err := s.reconcileSingleNoteFooter(ctx, mindFS, notePath, cleanPath, &ref); err != nil {
-			return err
+			return nil, err
 		}
+		modified = append(modified, notePath)
 	}
 	for notePath := range oldTargets {
 		if _, stillLinked := newTargets[notePath]; !stillLinked {
 			if err := s.reconcileSingleNoteFooter(ctx, mindFS, notePath, cleanPath, nil); err != nil {
-				return err
+				return nil, err
 			}
+			modified = append(modified, notePath)
 		}
 	}
-	return nil
+	sort.Strings(modified)
+	return modified, nil
 }
 
 // QuickCaptureEvent creates an Event from a Global Quick-Capture input string and optional linked Notes.

@@ -229,6 +229,17 @@ func TestNewSandboxedMindFS_CanonicalizesSymlinkedRoot(t *testing.T) {
 	}
 }
 
+func TestNewSandboxedMindFS_DoesNotCreateTmpDirEagerly(t *testing.T) {
+	t.Parallel()
+	nonMindDir := t.TempDir()
+	if _, err := localfs.NewSandboxedMindFS(nonMindDir); err != nil {
+		t.Fatalf("NewSandboxedMindFS: %v", err)
+	}
+	if _, statErr := os.Stat(filepath.Join(nonMindDir, ".braindump")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected .braindump not to be created eagerly on non-Mind dir, got statErr=%v", statErr)
+	}
+}
+
 func TestSandboxedMindFS_CreateDir(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()

@@ -17,6 +17,7 @@ import (
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/session"
+	"github.com/darin/braindump/internal/sync"
 	"github.com/darin/braindump/internal/sync/remote"
 	"github.com/darin/braindump/internal/testkit"
 	"github.com/darin/braindump/internal/weblinks"
@@ -329,5 +330,60 @@ func TestMindPluginSearcher_UsesSQLiteFTS5(t *testing.T) {
 	empty, err := searcher.SearchFTS(ctx, "   ", 5)
 	if err != nil || len(empty) != 0 {
 		t.Fatalf("expected empty query to return nil, got hits=%+v err=%v", empty, err)
+	}
+}
+
+type failingManifestRemoteStore struct {
+	remote.RemoteStore
+	err error
+}
+
+func (s *failingManifestRemoteStore) GetManifest(context.Context) (remote.RemoteManifest, string, error) {
+	return remote.RemoteManifest{}, "", s.err
+}
+
+func TestSyncMind_OfflineReturnsNilErrorAndPreservesOfflineState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws, _ := newSyncLoggingTestWorkspace(t, &stubSecretStore{}, nil)
+	ws.SetRemoteStoreFactory(func(_ context.Context, _ string, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		return &failingManifestRemoteStore{err: errors.New("dial tcp: i/o timeout")}, nil, nil
+	})
+	if _, err := ws.SaveSyncSettings(ctx, SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "test-bucket",
+		RegionOrBranch: "us-east-1",
+	}, SyncCredentialsDTO{}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ws.TriggerSync(ctx)
+	if err != nil {
+		t.Fatalf("expected offline TriggerSync to return nil error, got %v", err)
+	}
+	if res.Status.State != string(sync.StateOffline) {
+		t.Fatalf("expected state=%s, got %+v", sync.StateOffline, res.Status)
+	}
+}
+
+func TestSyncMind_PendingDeletesWiredAcrossDelete(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws, _ := newSyncLoggingTestWorkspace(t, &stubSecretStore{}, nil)
+	active := ws.mindSvc.ActiveMind()
+	if active == nil {
+		t.Fatal("expected active mind")
+	}
+	if _, err := ws.CreateNote(ctx, "notes/ToDelete.md"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.DeleteNote(ctx, "notes/ToDelete.md"); err != nil {
+		t.Fatal(err)
+	}
+	pending := ws.loadPendingDeletes(ctx, active)
+	if len(pending) != 1 || pending[0] != "notes/ToDelete.md" {
+		t.Fatalf("expected pending delete notes/ToDelete.md, got %+v", pending)
 	}
 }

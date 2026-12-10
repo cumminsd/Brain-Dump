@@ -693,11 +693,12 @@ func (s *WorkspaceService) syncMind(
 		}()
 	}
 
+	pendingDeletes := s.loadPendingDeletes(syncCtx, active)
 	var res sync.SyncResult
 	if resolutions != nil {
 		res, err = eng.ResolveConflictsWithContent(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, resolutions, mergedContents)
 	} else {
-		res, err = eng.SyncOnce(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, nil)
+		res, err = eng.SyncOnce(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, pendingDeletes)
 	}
 	if err != nil {
 		s.logger.Error("sync pass failed", "mindId", active.Manifest.MindID, "state", res.State, "err", err)
@@ -705,14 +706,21 @@ func (s *WorkspaceService) syncMind(
 		if res.State == sync.StateOffline {
 			label = "Offline"
 		}
-		return SyncRunResultDTO{
+		dto := SyncRunResultDTO{
 			Status: SyncStatusDTO{
 				State:        string(res.State),
 				Label:        label,
 				ErrorMessage: err.Error(),
 			},
 			Conflicts: []sync.ConflictItem{},
-		}, err
+		}
+		if res.State == sync.StateOffline {
+			return dto, nil
+		}
+		return dto, err
+	}
+	if len(pendingDeletes) > 0 && len(res.Conflicts) == 0 {
+		s.clearPendingDeletes(syncCtx, active, pendingDeletes...)
 	}
 
 	status := SyncStatusDTO{
@@ -759,16 +767,105 @@ func (s *WorkspaceService) syncMindAsync(ctx context.Context, target *mind.Mind)
 		defer s.bgSyncWg.Done()
 		syncCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), lifecycleSyncTimeout)
 		defer cancel()
-		if _, syncErr := s.syncMind(syncCtx, target, nil, nil); syncErr != nil {
+		if res, syncErr := s.syncMind(syncCtx, target, nil, nil); syncErr != nil {
 			s.logger.Warn("background pre-switch sync failed", "mindId", target.Manifest.MindID, "error", syncErr)
+			st := sync.State(res.Status.State)
+			if st == "" {
+				st = sync.StateOffline
+			}
+			label := res.Status.Label
+			if label == "" {
+				label = "Sync Failed"
+			}
 			s.bus.Emit("sync:status", sync.StatusEvent{
 				MindID:       target.Manifest.MindID,
-				State:        sync.StateOffline,
-				Label:        "Sync Failed",
+				State:        st,
+				Label:        label,
 				ErrorMessage: syncErr.Error(),
 			})
 		}
 	}()
+}
+
+const pendingDeletesRelPath = ".braindump/sync/pending-deletes.json"
+
+func (s *WorkspaceService) loadPendingDeletes(ctx context.Context, active *mind.Mind) []string {
+	if active == nil || active.FS == nil {
+		return nil
+	}
+	raw, err := active.FS.ReadFile(ctx, pendingDeletesRelPath)
+	if err != nil {
+		return nil
+	}
+	var paths []string
+	if err := json.Unmarshal(raw, &paths); err != nil {
+		return nil
+	}
+	return paths
+}
+
+func (s *WorkspaceService) recordPendingDeletes(ctx context.Context, active *mind.Mind, relPaths ...string) {
+	if active == nil || active.FS == nil || len(relPaths) == 0 {
+		return
+	}
+	existing := s.loadPendingDeletes(ctx, active)
+	seen := make(map[string]bool, len(existing)+len(relPaths))
+	var out []string
+	for _, p := range existing {
+		if p != "" && !seen[p] {
+			seen[p] = true
+			out = append(out, p)
+		}
+	}
+	changed := false
+	for _, p := range relPaths {
+		if p == "" || strings.HasPrefix(p, ".braindump/") || seen[p] {
+			continue
+		}
+		seen[p] = true
+		out = append(out, p)
+		changed = true
+	}
+	if !changed {
+		return
+	}
+	raw, err := json.Marshal(out)
+	if err != nil {
+		return
+	}
+	if err := active.FS.WriteFileAtomic(ctx, pendingDeletesRelPath, raw, ports.WriteScopeSystem); err != nil && s.logger != nil {
+		s.logger.Warn("failed persisting pending deletes", "mindId", active.Manifest.MindID, "error", err)
+	}
+}
+
+func (s *WorkspaceService) clearPendingDeletes(ctx context.Context, active *mind.Mind, pathsToClear ...string) {
+	if active == nil || active.FS == nil || len(pathsToClear) == 0 {
+		return
+	}
+	existing := s.loadPendingDeletes(ctx, active)
+	if len(existing) == 0 {
+		return
+	}
+	remove := make(map[string]bool, len(pathsToClear))
+	for _, p := range pathsToClear {
+		remove[p] = true
+	}
+	var kept []string
+	for _, p := range existing {
+		if !remove[p] {
+			kept = append(kept, p)
+		}
+	}
+	if len(kept) == len(existing) {
+		return
+	}
+	if len(kept) == 0 {
+		_ = active.FS.Remove(ctx, pendingDeletesRelPath, ports.WriteScopeSystem)
+		return
+	}
+	if raw, err := json.Marshal(kept); err == nil {
+		_ = active.FS.WriteFileAtomic(ctx, pendingDeletesRelPath, raw, ports.WriteScopeSystem)
+	}
 }
 
 func (s *WorkspaceService) syncActiveMindWithTimeout(ctx context.Context, timeout time.Duration) {
