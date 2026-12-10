@@ -778,12 +778,8 @@ describe("Brain Dump Workspace Shell", () => {
     expect(await screen.findByRole("button", { name: "Plugin Active" })).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
-    fireEvent.click(await screen.findByRole("tab", { name: /^Plugins$/i }));
-    fireEvent.click(await screen.findByRole("button", { name: /Run Echo Plugin/i }));
-    await waitFor(() => {
-      expect(invokePlugin).toHaveBeenCalledWith("echo", "run", "");
-    });
-    expect(await screen.findByText(/hello-from-wasm \(3ms\)/i)).toBeInTheDocument();
+    expect(await screen.findByRole("dialog", { name: /Preferences/i })).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /^Plugins$/i })).not.toBeInTheDocument();
   });
 
   it("keeps New Note / New Event always visible and applies Preferences rounding and line numbers", async () => {
@@ -3004,6 +3000,57 @@ describe("Brain Dump Workspace Shell", () => {
         "aria-label",
         "Category: Phone Call",
       );
+    });
+  });
+
+  it("shows Minds Folder and Locate Folder on first-run / missing mindsDir", async () => {
+    const selectDirectory = vi.fn().mockResolvedValue("/home/user/MovedBrainDump");
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        appName: "Brain Dump",
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-09T10:00:00Z",
+      }),
+      selectDirectory,
+    };
+    const locateMindsDir = vi.fn().mockResolvedValue({
+      activeMind: { mindId: "m-1", name: "Work", rootDir: "/home/user/MovedBrainDump/Work", active: true },
+      minds: [{ mindId: "m-1", name: "Work", rootDir: "/home/user/MovedBrainDump/Work", active: true }],
+      files: [],
+      mindsDir: "/home/user/MovedBrainDump",
+      mindsDirMissing: false,
+    });
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: null,
+        minds: [],
+        files: [],
+        mindsDir: "/home/user/BrainDump",
+        mindsDirMissing: true,
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      locateMindsDir,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    expect(await screen.findByLabelText("Minds Folder")).toHaveValue("/home/user/BrainDump");
+    expect(screen.getByText(/Minds folder not found/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: "Locate Folder..." }));
+    await waitFor(() => {
+      expect(locateMindsDir).toHaveBeenCalledWith("/home/user/MovedBrainDump");
     });
   });
 });

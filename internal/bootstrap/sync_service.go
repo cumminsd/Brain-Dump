@@ -591,6 +591,23 @@ func (s *WorkspaceService) lockMindSync(mindID string) func() {
 	return mu.Unlock
 }
 
+func (s *WorkspaceService) tryLockMindSync(mindID string) (func(), bool) {
+	s.syncLocksMu.Lock()
+	if s.syncLocks == nil {
+		s.syncLocks = make(map[string]*stdsync.Mutex)
+	}
+	mu, ok := s.syncLocks[mindID]
+	if !ok {
+		mu = &stdsync.Mutex{}
+		s.syncLocks[mindID] = mu
+	}
+	s.syncLocksMu.Unlock()
+	if !mu.TryLock() {
+		return nil, false
+	}
+	return mu.Unlock, true
+}
+
 func (s *WorkspaceService) deleteMindSyncLock(mindID string) {
 	s.syncLocksMu.Lock()
 	delete(s.syncLocks, mindID)

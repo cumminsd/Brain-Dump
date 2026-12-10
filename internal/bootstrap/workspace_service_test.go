@@ -15,6 +15,7 @@ import (
 
 	"gocloud.dev/blob/memblob"
 
+	"github.com/darin/braindump/internal/adapters/localfs"
 	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
@@ -2482,5 +2483,114 @@ func TestWorkspaceService_RemoveSemanticModelAndRebuildIndex(t *testing.T) {
 	}
 	if len(afterRemove.Models) != 1 || afterRemove.Models[0].Installed {
 		t.Fatalf("expected model to report Installed=false after removal, got %+v", afterRemove.Models)
+	}
+}
+
+func TestWorkspaceService_SetMindsDirMoveAndLocate(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	tmp := t.TempDir()
+	appDir := filepath.Join(tmp, "appdata")
+	defaultDir := filepath.Join(tmp, "BrainDump")
+	movedDir := filepath.Join(tmp, "CustomBrainDump")
+	externalMovedDir := filepath.Join(tmp, "MovedOutside")
+
+	reg, err := mind.NewFileRegistryStore(appDir)
+	if err != nil {
+		t.Fatalf("NewFileRegistryStore: %v", err)
+	}
+	c, err := bootstrap.BuildContainer(ctx, config.AppConfig{
+		AppDataDir:      appDir,
+		DefaultMindsDir: defaultDir,
+		LogLevel:        "info",
+	}, bootstrap.Dependencies{
+		Clock:          testkit.NewFixedClock(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)),
+		SecretStore:    testkit.NewFakeSecretStore(nil),
+		EventBus:       testkit.NewInMemoryEventBus(),
+		BrowserOpener:  testkit.NewFakeBrowserOpener(),
+		MindFSFactory:  localfs.NewSandboxedMindFS,
+		MindScaffolder: mind.NewOSDirScaffolder(),
+		MindRegistry:   reg,
+		GlobalSessionStore: session.NewInMemoryGlobalSessionStore(),
+		WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
+			{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
+		}),
+		WebPageFetcher: fakePageFetcher{},
+	})
+	if err != nil {
+		t.Fatalf("BuildContainer: %v", err)
+	}
+	defer func() { _ = c.Close(ctx) }()
+
+	ws := c.WorkspaceService
+	state, err := ws.GetWorkspaceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.MindsDir != defaultDir || state.MindsDirMissing {
+		t.Fatalf("expected initial MindsDir=%q missing=false, got (%q, %v)", defaultDir, state.MindsDir, state.MindsDirMissing)
+	}
+
+	// Create a Mind and a note inside it.
+	created, err := ws.CreateMind(ctx, "Work")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/hello.md"); err != nil {
+		t.Fatal(err)
+	}
+	if created.ActiveMind == nil || created.ActiveMind.RootDir != filepath.Join(defaultDir, "Work") {
+		t.Fatalf("unexpected created ActiveMind: %+v", created.ActiveMind)
+	}
+
+	// Move existing Minds into movedDir.
+	relocated, err := ws.SetMindsDir(ctx, movedDir, true)
+	if err != nil {
+		t.Fatalf("SetMindsDir(move=true): %v", err)
+	}
+	if relocated.MindsDir != movedDir {
+		t.Fatalf("expected MindsDir=%q, got %q", movedDir, relocated.MindsDir)
+	}
+	if relocated.ActiveMind == nil || relocated.ActiveMind.RootDir != filepath.Join(movedDir, "Work") {
+		t.Fatalf("expected ActiveMind moved to %s, got %+v", filepath.Join(movedDir, "Work"), relocated.ActiveMind)
+	}
+	if _, statErr := os.Stat(filepath.Join(movedDir, "Work", "notes", "hello.md")); statErr != nil {
+		t.Fatalf("expected moved note on disk, stat err=%v", statErr)
+	}
+	if _, statErr := os.Stat(filepath.Join(defaultDir, "Work")); !os.IsNotExist(statErr) {
+		t.Fatalf("expected old Mind dir removed, stat err=%v", statErr)
+	}
+	if doc, readErr := ws.ReadNote(ctx, "notes/hello.md"); readErr != nil || doc.RelPath != "notes/hello.md" {
+		t.Fatalf("expected ReadNote to succeed immediately after move, got (%+v, err=%v)", doc, readErr)
+	}
+	if files, listErr := ws.ListFiles(ctx); listErr != nil || len(files) == 0 {
+		t.Fatalf("expected ListFiles to succeed immediately after move, got (%+v, err=%v)", files, listErr)
+	}
+
+	// Simulate external move outside Brain Dump.
+	if err := ws.Close(ctx); err != nil {
+		t.Logf("ws.Close: %v", err)
+	}
+	if err := os.Rename(movedDir, externalMovedDir); err != nil {
+		t.Fatalf("os.Rename: %v", err)
+	}
+	missingState, err := ws.GetWorkspaceState(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !missingState.MindsDirMissing {
+		t.Fatalf("expected MindsDirMissing=true after external move, got %+v", missingState)
+	}
+
+	// Locate the externally moved folder.
+	locatedState, err := ws.LocateMindsDir(ctx, externalMovedDir)
+	if err != nil {
+		t.Fatalf("LocateMindsDir: %v", err)
+	}
+	if locatedState.MindsDir != externalMovedDir || locatedState.MindsDirMissing {
+		t.Fatalf("expected located MindsDir=%q missing=false, got (%q, %v)", externalMovedDir, locatedState.MindsDir, locatedState.MindsDirMissing)
+	}
+	if locatedState.ActiveMind == nil || locatedState.ActiveMind.RootDir != filepath.Join(externalMovedDir, "Work") {
+		t.Fatalf("expected rediscovered ActiveMind in %s, got %+v", externalMovedDir, locatedState.ActiveMind)
 	}
 }

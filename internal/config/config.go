@@ -83,7 +83,7 @@ func LoadDesktopConfigWith(
 
 	cfg := AppConfig{
 		AppDataDir:      filepath.Join(cfgDir, "braindump"),
-		DefaultMindsDir: filepath.Join(homeDir, "BrainDumpMinds"),
+		DefaultMindsDir: filepath.Join(homeDir, "BrainDump"),
 		LogLevel:        logLevel,
 	}
 	if err := cfg.Validate(); err != nil {

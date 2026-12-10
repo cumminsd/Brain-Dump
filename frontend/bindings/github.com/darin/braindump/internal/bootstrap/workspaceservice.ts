@@ -270,6 +270,13 @@ export function ListTrash(): $CancellablePromise<$models.TrashItemDTO[] | null> 
 }
 
 /**
+ * LocateMindsDir points Brain Dump to an existing Minds directory that was moved outside the app.
+ */
+export function LocateMindsDir(locatedDir: string): $CancellablePromise<$models.WorkspaceState> {
+    return $Call.ByID(1909618526, locatedDir);
+}
+
+/**
  * MoveFile moves or renames any user file or folder while rewriting incoming WikiLinks.
  */
 export function MoveFile(oldPath: string, newPath: string): $CancellablePromise<void> {
@@ -422,6 +429,13 @@ export function SelectSemanticModel(modelID: string): $CancellablePromise<$model
  */
 export function SetDirtyBuffer(relPath: string, content: string, dirty: boolean): $CancellablePromise<void> {
     return $Call.ByID(3303459146, relPath, content, dirty);
+}
+
+/**
+ * SetMindsDir updates the configured Minds root directory and optionally moves existing Minds into it.
+ */
+export function SetMindsDir(newDir: string, moveExisting: boolean): $CancellablePromise<$models.WorkspaceState> {
+    return $Call.ByID(797778400, newDir, moveExisting);
 }
 
 /**

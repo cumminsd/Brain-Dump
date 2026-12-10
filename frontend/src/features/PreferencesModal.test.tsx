@@ -46,7 +46,6 @@ describe("PreferencesModal & roundDateToMinutes", () => {
           ],
         }}
         onInstallSemanticModel={vi.fn()}
-        renderPluginsPanel={() => <div>Plugin list placeholder</div>}
         onClose={onClose}
       />,
     );
@@ -151,9 +150,7 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     fireEvent.click(screen.getByRole("tab", { name: /^AI$/i }));
     expect(screen.getByText(/all-MiniLM-L6-v2/i)).toBeInTheDocument();
 
-    // Switch to Plugins group
-    fireEvent.click(screen.getByRole("tab", { name: /^Plugins$/i }));
-    expect(screen.getByText(/Plugin list placeholder/i)).toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /^Plugins$/i })).not.toBeInTheDocument();
 
     fireEvent.click(screen.getByRole("button", { name: /Reset to Defaults/i }));
     expect(onChangePreferences).toHaveBeenLastCalledWith(DEFAULT_PREFERENCES);
@@ -272,5 +269,30 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     expect(onChangePreferences).toHaveBeenCalledWith(
       expect.objectContaining({ dailyNoteSortOrder: "newest" }),
     );
+  });
+
+  it("prompts to move or keep existing Minds when Minds folder is changed", async () => {
+    const onChangeMindsDir = vi.fn().mockResolvedValue(undefined);
+    const onBrowseMindsDir = vi.fn().mockResolvedValue("/home/user/NewBrainDump");
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="general"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={vi.fn()}
+        mindsDir="/home/user/BrainDump"
+        hasExistingMinds={true}
+        onBrowseMindsDir={onBrowseMindsDir}
+        onChangeMindsDir={onChangeMindsDir}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByLabelText("Minds folder")).toHaveValue("/home/user/BrainDump");
+    fireEvent.click(screen.getByRole("button", { name: "Browse Minds Folder" }));
+
+    const moveBtn = await screen.findByRole("button", { name: "Move Existing Minds" });
+    fireEvent.click(moveBtn);
+    expect(onChangeMindsDir).toHaveBeenCalledWith("/home/user/NewBrainDump", true);
   });
 });

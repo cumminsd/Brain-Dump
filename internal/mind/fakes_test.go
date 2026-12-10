@@ -74,6 +74,7 @@ func (m *MemoryRegistryStore) Load(_ context.Context) (mind.RegistrySnapshot, er
 	defer m.mu.RUnlock()
 	cp := mind.RegistrySnapshot{
 		ActiveRootDir: m.snap.ActiveRootDir,
+		MindsDir:      m.snap.MindsDir,
 		Minds:         make([]mind.RegistryEntry, len(m.snap.Minds)),
 	}
 	copy(cp.Minds, m.snap.Minds)
@@ -84,6 +85,7 @@ func (m *MemoryRegistryStore) Save(_ context.Context, snap mind.RegistrySnapshot
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.snap.ActiveRootDir = snap.ActiveRootDir
+	m.snap.MindsDir = snap.MindsDir
 	m.snap.Minds = make([]mind.RegistryEntry, len(snap.Minds))
 	copy(m.snap.Minds, snap.Minds)
 	return nil

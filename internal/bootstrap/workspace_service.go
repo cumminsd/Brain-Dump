@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -58,9 +60,11 @@ type ExplorerFile struct {
 
 // WorkspaceState summarizes the active Mind, available Minds, and top-level explorer items.
 type WorkspaceState struct {
-	ActiveMind *mind.MindSummary  `json:"activeMind"`
-	Minds      []mind.MindSummary `json:"minds"`
-	Files      []ExplorerFile     `json:"files"`
+	ActiveMind      *mind.MindSummary  `json:"activeMind"`
+	Minds           []mind.MindSummary `json:"minds"`
+	Files           []ExplorerFile     `json:"files"`
+	MindsDir        string             `json:"mindsDir"`
+	MindsDirMissing bool               `json:"mindsDirMissing,omitempty"`
 }
 
 // NoteDocument is the serialized Markdown document payload for editor tabs.
@@ -299,6 +303,17 @@ func (s *WorkspaceService) requireActiveMind(ctx context.Context) (*mind.Mind, e
 
 // GetWorkspaceState returns the current Mind summary, known Minds, and Mind files.
 func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceState, error) {
+	mindsDir, configured, dirErr := s.mindSvc.GetMindsDir(ctx)
+	if dirErr != nil {
+		return WorkspaceState{}, dirErr
+	}
+	mindsDirMissing := false
+	if configured {
+		if _, statErr := os.Stat(mindsDir); errors.Is(statErr, os.ErrNotExist) {
+			mindsDirMissing = true
+		}
+	}
+
 	minds, err := s.mindSvc.ListMinds(ctx)
 	if err != nil {
 		return WorkspaceState{}, err
@@ -342,9 +357,11 @@ func (s *WorkspaceService) GetWorkspaceState(ctx context.Context) (WorkspaceStat
 		}
 	}
 	return WorkspaceState{
-		ActiveMind: activeSummary,
-		Minds:      minds,
-		Files:      files,
+		ActiveMind:      activeSummary,
+		Minds:           minds,
+		Files:           files,
+		MindsDir:        mindsDir,
+		MindsDirMissing: mindsDirMissing,
 	}, nil
 }
 
@@ -365,7 +382,11 @@ func (s *WorkspaceService) createMindRecord(ctx context.Context, name string) (*
 	if trimmed == "" {
 		return nil, errors.New("mind name cannot be empty")
 	}
-	if strings.TrimSpace(s.defaultMindsDir) == "" {
+	mindsDir, _, dirErr := s.mindSvc.GetMindsDir(ctx)
+	if dirErr != nil {
+		return nil, dirErr
+	}
+	if strings.TrimSpace(mindsDir) == "" {
 		return nil, errors.New("defaultMindsDir is not configured")
 	}
 	dirName := strings.ReplaceAll(trimmed, "/", "-")
@@ -373,15 +394,22 @@ func (s *WorkspaceService) createMindRecord(ctx context.Context, name string) (*
 	if dirName == "." || dirName == ".." || strings.Contains(dirName, "..") {
 		return nil, errors.New("invalid mind name")
 	}
-	rootDir := filepath.Join(s.defaultMindsDir, dirName)
-	rel, relErr := filepath.Rel(filepath.Clean(s.defaultMindsDir), filepath.Clean(rootDir))
+	rootDir := filepath.Join(mindsDir, dirName)
+	rel, relErr := filepath.Rel(filepath.Clean(mindsDir), filepath.Clean(rootDir))
 	if relErr != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
 		return nil, errors.New("mind directory escapes defaultMindsDir")
 	}
-	return s.mindSvc.CreateMind(ctx, mind.CreateMindRequest{
+	created, err := s.mindSvc.CreateMind(ctx, mind.CreateMindRequest{
 		RootDir: rootDir,
 		Name:    trimmed,
 	})
+	if err != nil {
+		return nil, err
+	}
+	if _, setErr := s.mindSvc.SetMindsDir(ctx, mindsDir); setErr != nil {
+		s.logger.Warn("failed persisting mindsDir on mind creation", "mindsDir", mindsDir, "error", setErr)
+	}
+	return created, nil
 }
 
 // SwitchMind activates an existing Mind by ID and returns the updated WorkspaceState.
@@ -1501,4 +1529,178 @@ func (s *WorkspaceService) RestoreFromTrash(ctx context.Context, trashID string)
 	}
 	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	return restored.OriginalPath, nil
+}
+
+// SetMindsDir updates the configured Minds root directory and optionally moves existing Minds into it.
+func (s *WorkspaceService) SetMindsDir(ctx context.Context, newDir string, moveExisting bool) (WorkspaceState, error) {
+	trimmed := strings.TrimSpace(newDir)
+	if trimmed == "" {
+		return WorkspaceState{}, errors.New("minds directory cannot be empty")
+	}
+	cleanNewDir := filepath.Clean(trimmed)
+
+	oldDir, _, err := s.mindSvc.GetMindsDir(ctx)
+	if err != nil {
+		return WorkspaceState{}, err
+	}
+	cleanOldDir := filepath.Clean(oldDir)
+	if cleanNewDir == cleanOldDir {
+		if _, err := s.mindSvc.SetMindsDir(ctx, cleanNewDir); err != nil {
+			return WorkspaceState{}, err
+		}
+		return s.GetWorkspaceState(ctx)
+	}
+
+	if moveExisting {
+		s.mediaMu.Lock()
+		recActive := s.activeRecorder != nil && s.activeRecorder.Status().Active
+		s.mediaMu.Unlock()
+		if recActive {
+			return WorkspaceState{}, errors.New("cannot move Minds while recording is active")
+		}
+
+		minds, listErr := s.mindSvc.ListMinds(ctx)
+		if listErr != nil {
+			return WorkspaceState{}, listErr
+		}
+		var toMove []mind.MindSummary
+		for _, m := range minds {
+			if filepath.Clean(filepath.Dir(m.RootDir)) == cleanOldDir {
+				toMove = append(toMove, m)
+			}
+		}
+
+		if len(toMove) > 0 {
+			// Guard against moving a Mind while a sync pass is actively running.
+			var unlocks []func()
+			unlockAll := func() {
+				for _, fn := range unlocks {
+					fn()
+				}
+			}
+			for _, m := range toMove {
+				unlock, ok := s.tryLockMindSync(m.MindID)
+				if !ok {
+					unlockAll()
+					return WorkspaceState{}, fmt.Errorf("cannot move Mind %q while sync is in progress", m.Name)
+				}
+				unlocks = append(unlocks, unlock)
+			}
+			defer unlockAll()
+
+			// Close open SQLite/history/plugin handles before moving directories on disk.
+			s.stopAssetPruner()
+			s.search.stopAllBackgroundEmbeddingSyncs()
+			_ = s.plugins.closeAll(ctx)
+			if err := s.search.closeAll(); err != nil {
+				return WorkspaceState{}, err
+			}
+			if err := s.closeAllHistoryServices(); err != nil {
+				return WorkspaceState{}, err
+			}
+			s.trashMu.Lock()
+			clear(s.trashServices)
+			s.trashMu.Unlock()
+			s.mediaMu.Lock()
+			clear(s.transcriberServices)
+			s.mediaMu.Unlock()
+
+			if err := os.MkdirAll(cleanNewDir, 0o750); err != nil {
+				return WorkspaceState{}, fmt.Errorf("create target minds directory: %w", err)
+			}
+
+			movedRoots := make(map[string]string, len(toMove))
+			for _, m := range toMove {
+				oldRoot := filepath.Clean(m.RootDir)
+				newRoot := filepath.Join(cleanNewDir, filepath.Base(oldRoot))
+				if _, statErr := os.Stat(newRoot); statErr == nil {
+					return WorkspaceState{}, fmt.Errorf("target Mind directory already exists: %s", newRoot)
+				}
+				if err := moveDir(oldRoot, newRoot); err != nil {
+					return WorkspaceState{}, fmt.Errorf("move Mind %q: %w", m.Name, err)
+				}
+				movedRoots[m.MindID] = newRoot
+			}
+			if err := s.mindSvc.RelocateMindRoots(ctx, movedRoots); err != nil {
+				return WorkspaceState{}, err
+			}
+		}
+	}
+
+	if _, err := s.mindSvc.SetMindsDir(ctx, cleanNewDir); err != nil {
+		return WorkspaceState{}, err
+	}
+	return s.GetWorkspaceState(ctx)
+}
+
+// LocateMindsDir points Brain Dump to an existing Minds directory that was moved outside the app.
+func (s *WorkspaceService) LocateMindsDir(ctx context.Context, locatedDir string) (WorkspaceState, error) {
+	trimmed := strings.TrimSpace(locatedDir)
+	if trimmed == "" {
+		return WorkspaceState{}, errors.New("located minds directory cannot be empty")
+	}
+	cleanDir := filepath.Clean(trimmed)
+	info, err := os.Stat(cleanDir)
+	if err != nil {
+		return WorkspaceState{}, fmt.Errorf("locate minds directory: %w", err)
+	}
+	if !info.IsDir() {
+		return WorkspaceState{}, fmt.Errorf("selected path is not a directory: %s", cleanDir)
+	}
+	if _, err := s.mindSvc.SetMindsDir(ctx, cleanDir); err != nil {
+		return WorkspaceState{}, err
+	}
+	return s.GetWorkspaceState(ctx)
+}
+
+func moveDir(src, dst string) error {
+	if err := os.Rename(src, dst); err == nil {
+		return nil
+	}
+	if err := copyDirRecursive(src, dst); err != nil {
+		_ = os.RemoveAll(dst)
+		return err
+	}
+	return os.RemoveAll(src)
+}
+
+func copyDirRecursive(src, dst string) error {
+	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, relErr := filepath.Rel(src, path)
+		if relErr != nil {
+			return relErr
+		}
+		target := filepath.Join(dst, rel)
+		info, infoErr := d.Info()
+		if infoErr != nil {
+			return infoErr
+		}
+		if d.IsDir() {
+			return os.MkdirAll(target, info.Mode().Perm())
+		}
+		if d.Type()&os.ModeSymlink != 0 {
+			linkTarget, readErr := os.Readlink(path)
+			if readErr != nil {
+				return readErr
+			}
+			return os.Symlink(linkTarget, target)
+		}
+		in, openErr := os.Open(path)
+		if openErr != nil {
+			return openErr
+		}
+		defer in.Close()
+		out, createErr := os.OpenFile(target, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, info.Mode().Perm())
+		if createErr != nil {
+			return createErr
+		}
+		if _, copyErr := io.Copy(out, in); copyErr != nil {
+			_ = out.Close()
+			return copyErr
+		}
+		return out.Close()
+	})
 }

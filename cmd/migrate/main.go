@@ -31,7 +31,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 
 	sourceDir := fs.String("source", "", "Path to source Obsidian vault directory (read-only)")
 	mindName := fs.String("mind", "", "Name of the new Brain Dump Mind to create")
-	targetDir := fs.String("target-dir", "", "Parent directory for Minds (defaults to ~/BrainDumpMinds)")
+	targetDir := fs.String("target-dir", "", "Parent directory for Minds (defaults to ~/BrainDump)")
 	appDataDirFlag := fs.String("app-data-dir", "", "App data directory for Mind registry (defaults to user config dir)")
 	dryRun := fs.Bool("dry-run", true, "Run Obsidian vault migration scan without writing files")
 	jsonOut := fs.Bool("json", false, "Emit machine-readable JSON output")
@@ -96,7 +96,7 @@ func runCLI(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintf(stderr, "error resolving home directory: %v\n", homeErr)
 			return 1
 		}
-		mindsRoot = filepath.Join(home, "BrainDumpMinds")
+		mindsRoot = filepath.Join(home, "BrainDump")
 	}
 	targetRoot, err := validateTargetMindPath(mindsRoot, trimmedMind)
 	if err != nil {

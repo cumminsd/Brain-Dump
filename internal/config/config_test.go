@@ -118,7 +118,7 @@ func TestLoadDesktopConfigWith(t *testing.T) {
 		if cfg.AppDataDir != filepath.Join("/cfg", "braindump") {
 			t.Fatalf("AppDataDir = %q", cfg.AppDataDir)
 		}
-		if cfg.DefaultMindsDir != filepath.Join("/home/u", "BrainDumpMinds") {
+		if cfg.DefaultMindsDir != filepath.Join("/home/u", "BrainDump") {
 			t.Fatalf("DefaultMindsDir = %q", cfg.DefaultMindsDir)
 		}
 		if cfg.LogLevel != "info" {

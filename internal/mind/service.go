@@ -256,6 +256,7 @@ type RegistryEntry struct {
 
 type RegistrySnapshot struct {
 	ActiveRootDir string          `json:"activeRootDir,omitempty"`
+	MindsDir      string          `json:"mindsDir,omitempty"`
 	Minds         []RegistryEntry `json:"minds,omitempty"`
 }
 
@@ -597,15 +598,22 @@ func (s *Service) ListMinds(ctx context.Context) ([]MindSummary, error) {
 		if staleRoots[filepath.Clean(snap.ActiveRootDir)] {
 			snap.ActiveRootDir = ""
 		}
+		if s.active != nil && staleRoots[filepath.Clean(s.active.RootDir)] {
+			s.active = nil
+		}
 		_ = s.deps.Registry.Save(ctx, snap)
 	}
 	activeRoot := snap.ActiveRootDir
 	if s.active != nil {
 		activeRoot = s.active.RootDir
 	}
+	mindsDir := s.deps.DefaultMindsDir
+	if strings.TrimSpace(snap.MindsDir) != "" {
+		mindsDir = filepath.Clean(snap.MindsDir)
+	}
 	s.mu.Unlock()
 
-	subdirs, err := s.deps.Scaffolder.ListSubdirs(s.deps.DefaultMindsDir)
+	subdirs, err := s.deps.Scaffolder.ListSubdirs(mindsDir)
 	if err != nil {
 		return nil, fmt.Errorf("scan DefaultMindsDir: %w", err)
 	}
@@ -828,6 +836,84 @@ func (s *Service) DeleteMindByID(ctx context.Context, mindID string) error {
 	}
 	if s.active != nil && s.active.Manifest.MindID == trimmedID {
 		s.active = nil
+	}
+	return nil
+}
+
+// GetMindsDir returns the configured Minds root directory (or DefaultMindsDir) and whether it was explicitly persisted.
+func (s *Service) GetMindsDir(ctx context.Context) (string, bool, error) {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	snap, err := s.deps.Registry.Load(ctx)
+	if err != nil {
+		return "", false, err
+	}
+	if strings.TrimSpace(snap.MindsDir) != "" {
+		return filepath.Clean(snap.MindsDir), true, nil
+	}
+	return filepath.Clean(s.deps.DefaultMindsDir), false, nil
+}
+
+// SetMindsDir persists a new Minds root directory in the local registry.
+func (s *Service) SetMindsDir(ctx context.Context, newDir string) (string, error) {
+	cleanDir, err := cleanRootDir(newDir)
+	if err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	snap, err := s.deps.Registry.Load(ctx)
+	if err != nil {
+		return "", err
+	}
+	snap.MindsDir = cleanDir
+	if err := s.deps.Registry.Save(ctx, snap); err != nil {
+		return "", err
+	}
+	return cleanDir, nil
+}
+
+// RelocateMindRoots updates persisted Mind RootDirs (and reopens ActiveMind if moved).
+func (s *Service) RelocateMindRoots(ctx context.Context, newRootsByID map[string]string) error {
+	if len(newRootsByID) == 0 {
+		return nil
+	}
+	s.mu.Lock()
+	snap, err := s.deps.Registry.Load(ctx)
+	if err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	var activeMovedRoot string
+	var activeMovedID string
+	for i := range snap.Minds {
+		if target, ok := newRootsByID[snap.Minds[i].MindID]; ok {
+			cleanTarget, cleanErr := cleanRootDir(target)
+			if cleanErr != nil {
+				s.mu.Unlock()
+				return cleanErr
+			}
+			oldRoot := filepath.Clean(snap.Minds[i].RootDir)
+			snap.Minds[i].RootDir = cleanTarget
+			if filepath.Clean(snap.ActiveRootDir) == oldRoot {
+				snap.ActiveRootDir = cleanTarget
+			}
+			if s.active != nil && s.active.Manifest.MindID == snap.Minds[i].MindID {
+				activeMovedID = s.active.Manifest.MindID
+				activeMovedRoot = cleanTarget
+			}
+		}
+	}
+	if err := s.deps.Registry.Save(ctx, snap); err != nil {
+		s.mu.Unlock()
+		return err
+	}
+	s.mu.Unlock()
+
+	if activeMovedRoot != "" && activeMovedID != "" {
+		if _, err := s.OpenMind(ctx, activeMovedRoot); err != nil {
+			return err
+		}
 	}
 	return nil
 }

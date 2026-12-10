@@ -50,6 +50,9 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   switchMind: (mindId) => Call.ByName(`${WORKSPACE_SVC}.SwitchMind`, mindId),
   renameMind: (mindId, newName) => Call.ByName(`${WORKSPACE_SVC}.RenameMind`, mindId, newName),
   deleteMind: (mindId) => Call.ByName(`${WORKSPACE_SVC}.DeleteMind`, mindId),
+  setMindsDir: (newDir, moveExisting) =>
+    Call.ByName(`${WORKSPACE_SVC}.SetMindsDir`, newDir, moveExisting),
+  locateMindsDir: (locatedDir) => Call.ByName(`${WORKSPACE_SVC}.LocateMindsDir`, locatedDir),
   listFiles: () => Call.ByName(`${WORKSPACE_SVC}.ListFiles`),
   readNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadNote`, relPath),
   createNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.CreateNote`, relPath),

@@ -488,3 +488,69 @@ func TestService_RenameAndDeleteMindByID(t *testing.T) {
 		t.Fatalf("expected 0 minds after delete, got %+v", list)
 	}
 }
+
+func TestService_MindsDirPersistenceAndRelocateRoots(t *testing.T) {
+	ctx := context.Background()
+	fss := newFSMap()
+	reg := NewMemoryRegistryStore()
+	svc, err := mind.NewService(mind.Dependencies{
+		DefaultMindsDir: "/virtual/default",
+		Clock:           testkit.NewFixedClock(time.Date(2026, 12, 9, 12, 0, 0, 0, time.UTC)),
+		EventBus:        testkit.NewInMemoryEventBus(),
+		SecretStore:     testkit.NewFakeSecretStore(nil),
+		Registry:        reg,
+		Scaffolder:      NewMemoryDirScaffolder(),
+		MindFSFactory:   fss.factory,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	dir, configured, err := svc.GetMindsDir(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if dir != "/virtual/default" || configured {
+		t.Fatalf("expected unconfigured /virtual/default, got (%q, %v)", dir, configured)
+	}
+
+	if _, err := svc.SetMindsDir(ctx, "/virtual/custom"); err != nil {
+		t.Fatal(err)
+	}
+	dir, configured, err = svc.GetMindsDir(ctx)
+	if err != nil || dir != "/virtual/custom" || !configured {
+		t.Fatalf("expected configured /virtual/custom, got (%q, %v, %v)", dir, configured, err)
+	}
+
+	m1, err := svc.CreateMind(ctx, mind.CreateMindRequest{
+		MindID:  "mind_work",
+		Name:    "Work",
+		RootDir: "/virtual/custom/Work",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SwitchMindByID(ctx, m1.Manifest.MindID); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate moving the Mind directory to /virtual/relocated/Work in the underlying FS map.
+	fss.mu.Lock()
+	fss.fss["/virtual/relocated/Work"] = fss.fss["/virtual/custom/Work"]
+	delete(fss.fss, "/virtual/custom/Work")
+	fss.mu.Unlock()
+
+	if err := svc.RelocateMindRoots(ctx, map[string]string{
+		m1.Manifest.MindID: "/virtual/relocated/Work",
+	}); err != nil {
+		t.Fatalf("RelocateMindRoots failed: %v", err)
+	}
+
+	if svc.ActiveMind() == nil || svc.ActiveMind().RootDir != "/virtual/relocated/Work" {
+		t.Fatalf("expected active Mind RootDir updated, got %+v", svc.ActiveMind())
+	}
+	listed, err := svc.ListMinds(ctx)
+	if err != nil || len(listed) != 1 || listed[0].RootDir != "/virtual/relocated/Work" {
+		t.Fatalf("expected relocated mind in ListMinds, got %+v (err=%v)", listed, err)
+	}
+}

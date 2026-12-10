@@ -110,6 +110,8 @@ export interface WorkspaceState {
   activeMind: MindSummary | null;
   minds: MindSummary[];
   files: ExplorerItem[];
+  mindsDir?: string;
+  mindsDirMissing?: boolean;
 }
 
 export interface NoteDocument {
@@ -164,6 +166,8 @@ export interface WorkspaceGateway {
   switchMind(mindId: string): Promise<WorkspaceState>;
   renameMind?: (mindId: string, newName: string) => Promise<WorkspaceState>;
   deleteMind?: (mindId: string) => Promise<WorkspaceState>;
+  setMindsDir?: (newDir: string, moveExisting: boolean) => Promise<WorkspaceState>;
+  locateMindsDir?: (locatedDir: string) => Promise<WorkspaceState>;
   listFiles(): Promise<ExplorerItem[]>;
   readNote(relPath: string): Promise<NoteDocument>;
   createNote(relPath: string): Promise<NoteDocument>;
@@ -393,6 +397,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(!workspaceGateway);
   const [newMindName, setNewMindName] = useState("Personal");
+  const [firstRunMindsDir, setFirstRunMindsDir] = useState("");
   const [creatingMind, setCreatingMind] = useState(false);
   const [mindManagerOpen, setMindManagerOpen] = useState(false);
 
@@ -1412,6 +1417,14 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     }
     setCreatingMind(true);
     try {
+      const targetDir = firstRunMindsDir.trim();
+      if (
+        targetDir &&
+        targetDir !== (workspace?.mindsDir ?? "") &&
+        workspaceGateway.setMindsDir
+      ) {
+        await workspaceGateway.setMindsDir(targetDir, false);
+      }
       const next = await workspaceGateway.createMind(newMindName.trim());
       await activateMindState(next);
       setMindManagerOpen(false);
@@ -2278,6 +2291,104 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               fontSize: "14px",
             }}
           />
+          {(workspace?.mindsDir || firstRunMindsDir) && (
+            <>
+              <label htmlFor="first-run-minds-dir" style={{ fontSize: "12px", color: "var(--bd-text, #dcdfe4)" }}>
+                Minds Folder
+              </label>
+              <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                <input
+                  id="first-run-minds-dir"
+                  type="text"
+                  value={firstRunMindsDir || workspace?.mindsDir || ""}
+                  onChange={(e) => setFirstRunMindsDir(e.target.value)}
+                  style={{
+                    flex: 1,
+                    minWidth: 0,
+                    background: "var(--bd-bg-app, #181a1f)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                    borderRadius: "4px",
+                    padding: "8px 10px",
+                    fontSize: "13px",
+                  }}
+                />
+                {gateway.selectDirectory && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      void gateway.selectDirectory?.("Select Minds Folder").then((picked) => {
+                        if (picked && picked.trim() !== "") {
+                          setFirstRunMindsDir(picked.trim());
+                        }
+                      });
+                    }}
+                    style={{
+                      background: "var(--bd-bg-control, #2c313c)",
+                      color: "var(--bd-text, #dcdfe4)",
+                      border: "1px solid var(--bd-border-strong, #3e4451)",
+                      borderRadius: "4px",
+                      padding: "8px 10px",
+                      cursor: "pointer",
+                      fontSize: "12px",
+                      flexShrink: 0,
+                    }}
+                  >
+                    Browse...
+                  </button>
+                )}
+              </div>
+            </>
+          )}
+          {workspace?.mindsDirMissing && (
+            <div
+              role="alert"
+              style={{
+                padding: "10px 12px",
+                borderRadius: "6px",
+                background: "var(--bd-warning-bg, #2c251d)",
+                border: "1px solid var(--bd-warning-border, #5c4729)",
+                color: "var(--bd-warning-text, #e5c07b)",
+                fontSize: "12px",
+                display: "flex",
+                flexDirection: "column",
+                gap: "8px",
+              }}
+            >
+              <div>
+                Minds folder not found at <strong>{workspace.mindsDir}</strong>. If you moved it, locate the folder to restore your Minds.
+              </div>
+              {gateway.selectDirectory && workspaceGateway.locateMindsDir && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    void gateway.selectDirectory?.("Locate Minds Folder").then((picked) => {
+                      if (!picked || !workspaceGateway.locateMindsDir) return;
+                      void workspaceGateway
+                        .locateMindsDir(picked)
+                        .then((next) => activateMindState(next))
+                        .catch((err: unknown) => {
+                          setError(err instanceof Error ? err.message : "Failed to locate Minds folder");
+                        });
+                    });
+                  }}
+                  style={{
+                    alignSelf: "flex-start",
+                    background: "var(--bd-btn-primary-bg, #61afef)",
+                    color: "var(--bd-btn-primary-text, #181a1f)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "5px 10px",
+                    fontWeight: 600,
+                    cursor: "pointer",
+                    fontSize: "12px",
+                  }}
+                >
+                  Locate Folder...
+                </button>
+              )}
+            </div>
+          )}
           {error && <div style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "12px" }}>{error}</div>}
           <button
             type="submit"
@@ -2701,7 +2812,27 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         onRebuildSemanticIndex={
           workspaceGateway?.rebuildSemanticIndex ? handleRebuildSemanticIndex : undefined
         }
-        renderPluginsPanel={renderPluginsSection}
+        mindsDir={workspace?.mindsDir}
+        hasExistingMinds={(workspace?.minds.length ?? 0) > 0}
+        onBrowseMindsDir={
+          gateway.selectDirectory
+            ? () => gateway.selectDirectory!("Select Minds Folder")
+            : undefined
+        }
+        onChangeMindsDir={
+          workspaceGateway?.setMindsDir
+            ? async (nextDir, moveExisting) => {
+                const next = await workspaceGateway.setMindsDir!(nextDir, moveExisting);
+                failedNotesRef.current.clear();
+                if (next.activeMind?.mindId !== workspace?.activeMind?.mindId) {
+                  await activateMindState(next);
+                } else {
+                  setWorkspace(next);
+                  await refreshWorkspaceFilesAndTodos();
+                }
+              }
+            : undefined
+        }
         onClose={() => setPreferencesOpen(false)}
       />
       <TrashModal

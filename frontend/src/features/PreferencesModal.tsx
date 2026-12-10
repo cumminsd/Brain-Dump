@@ -235,7 +235,7 @@ export interface SemanticSearchStatus {
   models: SemanticModelInfo[];
 }
 
-export type SettingsGroupId = "general" | "appearance" | "sync" | "ai" | "plugins";
+export type SettingsGroupId = "general" | "appearance" | "sync" | "ai";
 
 export interface PreferencesModalProps {
   isOpen: boolean;
@@ -249,7 +249,10 @@ export interface PreferencesModalProps {
   onSelectSemanticModel?: (modelId: string) => Promise<void>;
   onRemoveSemanticModel?: (modelId: string) => Promise<void>;
   onRebuildSemanticIndex?: () => Promise<void>;
-  renderPluginsPanel?: () => ReactNode;
+  mindsDir?: string;
+  hasExistingMinds?: boolean;
+  onBrowseMindsDir?: () => Promise<string | null>;
+  onChangeMindsDir?: (newDir: string, moveExisting: boolean) => Promise<void>;
   onClose: () => void;
 }
 
@@ -279,12 +282,19 @@ export function PreferencesModal({
   onSelectSemanticModel,
   onRemoveSemanticModel,
   onRebuildSemanticIndex,
-  renderPluginsPanel,
+  mindsDir,
+  hasExistingMinds = false,
+  onBrowseMindsDir,
+  onChangeMindsDir,
   onClose,
 }: PreferencesModalProps) {
   const [activeGroup, setActiveGroup] = useState<SettingsGroupId>(initialGroup);
   const [busyModelId, setBusyModelId] = useState<string | null>(null);
   const [semanticError, setSemanticError] = useState<string | null>(null);
+  const [draftMindsDir, setDraftMindsDir] = useState(mindsDir ?? "");
+  const [pendingMindsDir, setPendingMindsDir] = useState<string | null>(null);
+  const [mindsDirBusy, setMindsDirBusy] = useState(false);
+  const [mindsDirError, setMindsDirError] = useState<string | null>(null);
 
   const runModelAction = async (modelId: string, action: () => Promise<void>) => {
     setSemanticError(null);
@@ -301,8 +311,11 @@ export function PreferencesModal({
   useEffect(() => {
     if (isOpen) {
       setActiveGroup(initialGroup);
+      setDraftMindsDir(mindsDir ?? "");
+      setPendingMindsDir(null);
+      setMindsDirError(null);
     }
-  }, [isOpen, initialGroup]);
+  }, [isOpen, initialGroup, mindsDir]);
 
   useEffect(() => {
     if (!isOpen) return undefined;
@@ -324,9 +337,6 @@ export function PreferencesModal({
   }
   if (semanticStatus) {
     groups.push({ id: "ai", label: "AI" });
-  }
-  if (renderPluginsPanel) {
-    groups.push({ id: "plugins", label: "Plugins" });
   }
 
   const resolvedGroup = groups.some((g) => g.id === activeGroup) ? activeGroup : "general";
@@ -481,6 +491,189 @@ export function PreferencesModal({
           >
             {resolvedGroup === "general" && (
               <>
+                {onChangeMindsDir && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <label htmlFor="pref-minds-folder" style={{ fontWeight: 600 }}>
+                      Minds folder
+                    </label>
+                    <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                      <input
+                        id="pref-minds-folder"
+                        aria-label="Minds folder"
+                        type="text"
+                        value={draftMindsDir}
+                        onChange={(e) => setDraftMindsDir(e.target.value)}
+                        style={{ ...FIELD_STYLE, flex: 1, minWidth: 0 }}
+                      />
+                      {onBrowseMindsDir && (
+                        <button
+                          type="button"
+                          aria-label="Browse Minds Folder"
+                          disabled={mindsDirBusy}
+                          onClick={() => {
+                            void (async () => {
+                              const picked = await onBrowseMindsDir();
+                              if (!picked || picked.trim() === "" || picked.trim() === (mindsDir ?? "")) {
+                                return;
+                              }
+                              const nextDir = picked.trim();
+                              setDraftMindsDir(nextDir);
+                              setMindsDirError(null);
+                              if (hasExistingMinds) {
+                                setPendingMindsDir(nextDir);
+                              } else {
+                                setMindsDirBusy(true);
+                                try {
+                                  await onChangeMindsDir(nextDir, false);
+                                } catch (err) {
+                                  setMindsDirError(err instanceof Error ? err.message : String(err));
+                                } finally {
+                                  setMindsDirBusy(false);
+                                }
+                              }
+                            })();
+                          }}
+                          style={{
+                            background: "var(--bd-bg-control, #2c313c)",
+                            color: "var(--bd-text, #dcdfe4)",
+                            border: "1px solid var(--bd-border-strong, #3e4451)",
+                            borderRadius: "4px",
+                            padding: "6px 10px",
+                            cursor: "pointer",
+                            fontSize: "inherit",
+                            flexShrink: 0,
+                          }}
+                        >
+                          Browse...
+                        </button>
+                      )}
+                      {draftMindsDir.trim() !== "" && draftMindsDir.trim() !== (mindsDir ?? "") && !pendingMindsDir && (
+                        <button
+                          type="button"
+                          disabled={mindsDirBusy}
+                          onClick={() => {
+                            const nextDir = draftMindsDir.trim();
+                            setMindsDirError(null);
+                            if (hasExistingMinds) {
+                              setPendingMindsDir(nextDir);
+                            } else {
+                              setMindsDirBusy(true);
+                              void onChangeMindsDir(nextDir, false)
+                                .catch((err) => setMindsDirError(err instanceof Error ? err.message : String(err)))
+                                .finally(() => setMindsDirBusy(false));
+                            }
+                          }}
+                          style={{
+                            background: "var(--bd-btn-primary-bg, #61afef)",
+                            color: "var(--bd-btn-primary-text, #181a1f)",
+                            border: "none",
+                            borderRadius: "4px",
+                            padding: "6px 10px",
+                            fontWeight: 600,
+                            cursor: "pointer",
+                            fontSize: "inherit",
+                            flexShrink: 0,
+                          }}
+                        >
+                          Apply
+                        </button>
+                      )}
+                    </div>
+                    {pendingMindsDir && (
+                      <div
+                        role="alertdialog"
+                        aria-label="Move existing Minds"
+                        style={{
+                          padding: "10px 12px",
+                          borderRadius: "6px",
+                          background: "var(--bd-bg-app, #181a1f)",
+                          border: "1px solid var(--bd-border-strong, #3e4451)",
+                          display: "flex",
+                          flexDirection: "column",
+                          gap: "8px",
+                        }}
+                      >
+                        <div style={{ fontSize: "12px" }}>
+                          Move existing Minds into <strong>{pendingMindsDir}</strong>?
+                        </div>
+                        <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
+                          <button
+                            type="button"
+                            disabled={mindsDirBusy}
+                            onClick={() => {
+                              setMindsDirBusy(true);
+                              setMindsDirError(null);
+                              void onChangeMindsDir(pendingMindsDir, true)
+                                .then(() => setPendingMindsDir(null))
+                                .catch((err) => setMindsDirError(err instanceof Error ? err.message : String(err)))
+                                .finally(() => setMindsDirBusy(false));
+                            }}
+                            style={{
+                              background: "var(--bd-btn-primary-bg, #61afef)",
+                              color: "var(--bd-btn-primary-text, #181a1f)",
+                              border: "none",
+                              borderRadius: "4px",
+                              padding: "5px 10px",
+                              fontWeight: 600,
+                              cursor: "pointer",
+                              fontSize: "12px",
+                            }}
+                          >
+                            Move Existing Minds
+                          </button>
+                          <button
+                            type="button"
+                            disabled={mindsDirBusy}
+                            onClick={() => {
+                              setMindsDirBusy(true);
+                              setMindsDirError(null);
+                              void onChangeMindsDir(pendingMindsDir, false)
+                                .then(() => setPendingMindsDir(null))
+                                .catch((err) => setMindsDirError(err instanceof Error ? err.message : String(err)))
+                                .finally(() => setMindsDirBusy(false));
+                            }}
+                            style={{
+                              background: "var(--bd-bg-control, #2c313c)",
+                              color: "var(--bd-text, #dcdfe4)",
+                              border: "1px solid var(--bd-border-strong, #3e4451)",
+                              borderRadius: "4px",
+                              padding: "5px 10px",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                            }}
+                          >
+                            Keep Where They Are
+                          </button>
+                          <button
+                            type="button"
+                            disabled={mindsDirBusy}
+                            onClick={() => {
+                              setPendingMindsDir(null);
+                              setDraftMindsDir(mindsDir ?? "");
+                            }}
+                            style={{
+                              background: "transparent",
+                              color: "var(--bd-text-muted, #9da5b4)",
+                              border: "1px solid var(--bd-border-strong, #3e4451)",
+                              borderRadius: "4px",
+                              padding: "5px 10px",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                            }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                      </div>
+                    )}
+                    {mindsDirError && (
+                      <div style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "12px" }}>
+                        {mindsDirError}
+                      </div>
+                    )}
+                  </div>
+                )}
+
                 <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                   <span style={{ fontWeight: 600 }}>Event start time rounding</span>
                   <select
@@ -933,8 +1126,6 @@ export function PreferencesModal({
                 </div>
               </div>
             )}
-
-            {resolvedGroup === "plugins" && renderPluginsPanel && renderPluginsPanel()}
           </div>
         </div>
 

@@ -271,4 +271,6 @@ export interface WorkspaceState {
     "activeMind": mind$0.MindSummary | null;
     "minds": mind$0.MindSummary[] | null;
     "files": ExplorerFile[] | null;
+    "mindsDir": string;
+    "mindsDirMissing"?: boolean;
 }
