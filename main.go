@@ -409,6 +409,25 @@ func (d *wailsWindowDriver) CloseWindow(_ context.Context, windowID string) erro
 	return nil
 }
 
+func (d *wailsWindowDriver) activeWebviewWindow() *application.WebviewWindow {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	for _, win := range d.windows {
+		if win != nil && win.IsFocused() {
+			return win
+		}
+	}
+	if mainWin, ok := d.windows["main"]; ok && mainWin != nil {
+		return mainWin
+	}
+	for _, win := range d.windows {
+		if win != nil {
+			return win
+		}
+	}
+	return nil
+}
+
 func (d *wailsWindowDriver) FocusWindow(_ context.Context, windowID string) error {
 	d.mu.Lock()
 	win, ok := d.windows[windowID]
@@ -573,6 +592,7 @@ func main() {
 	bus := newWailsEventBusAdapter()
 	winDriver := newWailsWindowDriver()
 	dialogDriver := &wailsDialogDriver{}
+	pdfPrinter := &wailsPDFPrinter{winDriver: winDriver}
 
 	webPageFetcher, err := weblinks.NewHTTPFetcher(
 		weblinks.NewSafeHTTPClient(),
@@ -602,6 +622,7 @@ func main() {
 		WatcherFactory:     index.NewFSNotifyWatcher,
 		Updater:            buildUpdaterDeps(cfg, logger),
 		Dialog:             dialogDriver,
+		PDFPrinter:         pdfPrinter,
 		RestartApp: func() error {
 			exePath, exeErr := os.Executable()
 			if exeErr != nil {
@@ -928,4 +949,44 @@ func (d *wailsDialogDriver) SelectFile(_ context.Context, title string) (string,
 		CanChooseDirectories(false).
 		CanChooseFiles(true).
 		PromptForSingleSelection()
+}
+
+func (d *wailsDialogDriver) SaveFile(_ context.Context, title, defaultFilename, initialDir, filterDisplay, filterPattern string) (string, error) {
+	d.mu.Lock()
+	app := d.app
+	d.mu.Unlock()
+	if app == nil {
+		return "", errors.New("application not initialized")
+	}
+	if strings.TrimSpace(title) == "" {
+		title = "Save File"
+	}
+	dlg := app.Dialog.SaveFile().
+		SetMessage(title).
+		CanCreateDirectories(true)
+	if strings.TrimSpace(initialDir) != "" {
+		dlg.SetDirectory(initialDir)
+	}
+	if strings.TrimSpace(defaultFilename) != "" {
+		dlg.SetFilename(defaultFilename)
+	}
+	if strings.TrimSpace(filterDisplay) != "" && strings.TrimSpace(filterPattern) != "" {
+		dlg.AddFilter(filterDisplay, filterPattern)
+	}
+	return dlg.PromptForSingleSelection()
+}
+
+type wailsPDFPrinter struct {
+	winDriver *wailsWindowDriver
+}
+
+func (p *wailsPDFPrinter) PrintToPDF(ctx context.Context, outputPath string) error {
+	if p.winDriver == nil {
+		return errors.New("window driver unavailable")
+	}
+	win := p.winDriver.activeWebviewWindow()
+	if win == nil {
+		return errors.New("no active window available for PDF export")
+	}
+	return printWebviewToPDF(ctx, win, outputPath)
 }

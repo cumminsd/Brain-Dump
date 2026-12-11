@@ -79,7 +79,7 @@ import type { TimeFormat } from "../features/dateHelpers";
 import { findMatchOffsets } from "../features/highlightText";
 import { MarkdownPreviewProvider } from "../features/MarkdownPreviewContext";
 import { NoteEventsFooter } from "../features/NoteEventsFooter";
-import type { DailyEventEntry, EventSortOrder } from "../features/types";
+import type { DailyEventEntry, EventSortOrder, LinkedEventEntry } from "../features/types";
 import { DocumentFindBar } from "./DocumentFindBar";
 import { protectedEventsFooterSpanField } from "./eventsFooterParser";
 import {
@@ -117,6 +117,7 @@ export interface MarkdownLiveEditorProps {
   noteEventsSortOrder?: EventSortOrder;
   sourceMode?: boolean;
   onOpenProperties?: () => void;
+  onPrint?: (linkedEvents: LinkedEventEntry[]) => void;
   isEvent?: boolean;
   eventCategory?: string;
   onChangeEventCategory?: (category: string) => void;
@@ -1241,6 +1242,26 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               category={props.eventCategory}
               onChange={props.onChangeEventCategory}
             />
+          )}
+          {props.onPrint && (
+            <button
+              type="button"
+              aria-label="Export / Print PDF"
+              title="Export / Print PDF"
+              onClick={() => props.onPrint?.(footerEvents)}
+              style={{
+                background: "transparent",
+                border: "none",
+                color: "var(--bd-text-muted, #9da5b4)",
+                cursor: "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                padding: 0,
+                lineHeight: 1,
+              }}
+            >
+              <ThemeIcon name="printer" size={14} />
+            </button>
           )}
           {props.onOpenProperties && (
             <button

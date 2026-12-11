@@ -18,6 +18,7 @@ export function DailyNoteView({
   onNavigateDate,
   onOpenEvent,
   onToggleTodo,
+  onPrint,
   todayDate,
 }: DailyNoteViewProps) {
   const { isCompleted, toggleError, handleToggle } = useOptimisticTodoToggle(onToggleTodo);
@@ -134,6 +135,18 @@ export function DailyNoteView({
           <span className="bd-pill">Read-Only</span>
         </div>
         <div className="bd-feature-controls">
+          {onPrint && (
+            <button
+              type="button"
+              className="bd-btn"
+              aria-label="Export / Print PDF"
+              title="Export / Print PDF"
+              style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px" }}
+              onClick={onPrint}
+            >
+              <ThemeIcon name="printer" size={14} />
+            </button>
+          )}
           <button
             type="button"
             className="bd-btn"

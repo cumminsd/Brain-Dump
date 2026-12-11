@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net/http"
 	"path/filepath"
+	"strings"
+	"sync"
 	"time"
 
 	"github.com/darin/braindump/internal/config"
@@ -47,6 +49,12 @@ type UpdaterDeps struct {
 type DialogDriver interface {
 	SelectDirectory(ctx context.Context, title string) (string, error)
 	SelectFile(ctx context.Context, title string) (string, error)
+	SaveFile(ctx context.Context, title, defaultFilename, initialDir, filterDisplay, filterPattern string) (string, error)
+}
+
+// PDFPrinter renders the active WebView document directly to a PDF file on disk.
+type PDFPrinter interface {
+	PrintToPDF(ctx context.Context, outputPath string) error
 }
 
 // Dependencies groups all explicit external ports injected into the composition root.
@@ -67,6 +75,7 @@ type Dependencies struct {
 	S3RegionClient     *http.Client
 	Updater            *UpdaterDeps
 	Dialog             DialogDriver
+	PDFPrinter         PDFPrinter
 	RestartApp         func() error
 	Logger             *slog.Logger
 }
@@ -124,6 +133,7 @@ type SystemServiceDeps struct {
 	Sessions   session.GlobalSessionStore
 	Updater    *updater.Service
 	Dialog     DialogDriver
+	PDFPrinter PDFPrinter
 	RestartApp func() error
 	Logger     *slog.Logger
 	Workspace  *WorkspaceService
@@ -131,14 +141,17 @@ type SystemServiceDeps struct {
 
 // SystemService exposes application lifecycle and health endpoints to Wails v3 bindings.
 type SystemService struct {
-	clock      ports.Clock
-	registry   mind.RegistryStore
-	sessions   session.GlobalSessionStore
-	updater    *updater.Service
-	dialog     DialogDriver
-	restartApp func() error
-	logger     *slog.Logger
-	workspace  *WorkspaceService
+	clock            ports.Clock
+	registry         mind.RegistryStore
+	sessions         session.GlobalSessionStore
+	updater          *updater.Service
+	dialog           DialogDriver
+	pdfPrinter       PDFPrinter
+	pdfExportMu      sync.Mutex
+	lastPDFExportDir string
+	restartApp       func() error
+	logger           *slog.Logger
+	workspace        *WorkspaceService
 }
 
 func NewSystemService(deps SystemServiceDeps) *SystemService {
@@ -148,6 +161,7 @@ func NewSystemService(deps SystemServiceDeps) *SystemService {
 		sessions:   deps.Sessions,
 		updater:    deps.Updater,
 		dialog:     deps.Dialog,
+		pdfPrinter: deps.PDFPrinter,
 		restartApp: deps.RestartApp,
 		logger:     deps.Logger,
 		workspace:  deps.Workspace,
@@ -209,6 +223,49 @@ func (s *SystemService) SelectFile(ctx context.Context, title string) (string, e
 		return "", errors.New("native file dialog unavailable")
 	}
 	return s.dialog.SelectFile(ctx, title)
+}
+
+// ExportPDF prompts for a destination .pdf path and writes the active WebView document directly to PDF.
+// Returns an empty string without error when the user cancels the Save dialog.
+func (s *SystemService) ExportPDF(ctx context.Context, defaultFilename, initialDir string) (string, error) {
+	if s.dialog == nil {
+		return "", errors.New("native save dialog unavailable")
+	}
+	if s.pdfPrinter == nil {
+		return "", errors.New("native PDF printer unavailable")
+	}
+	name := strings.TrimSpace(defaultFilename)
+	if name == "" {
+		name = "document.pdf"
+	} else if !strings.HasSuffix(strings.ToLower(name), ".pdf") {
+		name += ".pdf"
+	}
+
+	dir := strings.TrimSpace(initialDir)
+	if dir == "" {
+		s.pdfExportMu.Lock()
+		dir = s.lastPDFExportDir
+		s.pdfExportMu.Unlock()
+	}
+
+	selected, err := s.dialog.SaveFile(ctx, "Export PDF", name, dir, "PDF Document", "*.pdf")
+	if err != nil {
+		return "", err
+	}
+	selected = strings.TrimSpace(selected)
+	if selected == "" {
+		return "", nil
+	}
+	if !strings.HasSuffix(strings.ToLower(selected), ".pdf") {
+		selected += ".pdf"
+	}
+	if err := s.pdfPrinter.PrintToPDF(ctx, selected); err != nil {
+		return "", err
+	}
+	s.pdfExportMu.Lock()
+	s.lastPDFExportDir = filepath.Dir(selected)
+	s.pdfExportMu.Unlock()
+	return selected, nil
 }
 
 // HealthStatus checks core subsystem readiness instead of returning a hardcoded stub.
@@ -433,6 +490,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 		Sessions:   deps.GlobalSessionStore,
 		Updater:    updaterSvc,
 		Dialog:     deps.Dialog,
+		PDFPrinter: deps.PDFPrinter,
 		RestartApp: deps.RestartApp,
 		Logger:     logger,
 		Workspace:  workspaceSvc,

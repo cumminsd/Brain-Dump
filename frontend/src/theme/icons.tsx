@@ -42,6 +42,7 @@ import {
   SlidersHorizontal,
   Code2,
   Presentation,
+  Printer,
   Save,
   Search,
   Settings,
@@ -85,6 +86,7 @@ export type AppIconName =
   | "splitPane"
   | "splitPaneDown"
   | "properties"
+  | "printer"
   | "sourceMode"
   | "closeUnpinned"
   | "link"
@@ -150,6 +152,7 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   splitPane: Columns2,
   splitPaneDown: Rows2,
   properties: SlidersHorizontal,
+  printer: Printer,
   sourceMode: Code2,
   closeUnpinned: Eraser,
   link: Link2,

@@ -58,6 +58,7 @@ export interface DailyNoteViewProps {
   onNavigateDate: (newDate: string) => void;
   onOpenEvent: (eventPath: string) => void;
   onToggleTodo: (todoId: string, completed: boolean) => Promise<void> | void;
+  onPrint?: () => void;
   /** Injectable today date (YYYY-MM-DD) for deterministic "Today" navigation */
   todayDate?: string;
 }

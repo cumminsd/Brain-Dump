@@ -298,7 +298,7 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 	t.Run("delegates SelectDirectory and SelectFile to injected DialogDriver", func(t *testing.T) {
 		t.Parallel()
 		deps := makeDeps(nil)
-		deps.Dialog = fakeDialogDriver{
+		deps.Dialog = &fakeDialogDriver{
 			dirPath:  "/Users/alice/ObsidianVault",
 			filePath: "/Users/alice/note.md",
 		}
@@ -322,11 +322,72 @@ func TestBuildContainer_FailFastAndPureDI(t *testing.T) {
 			t.Fatalf("SelectFile = (%q, %v), want (/Users/alice/note.md, nil)", file, err)
 		}
 	})
+
+	t.Run("ExportPDF saves to selected path, remembers last directory, and skips printer when user cancels", func(t *testing.T) {
+		t.Parallel()
+		printer := &fakePDFPrinter{}
+		dlg := &fakeDialogDriver{
+			savePath: "/tmp/exports/Alpha.pdf",
+		}
+		deps := makeDeps(nil)
+		deps.Dialog = dlg
+		deps.PDFPrinter = printer
+		cfg := config.AppConfig{
+			AppDataDir:      "/data",
+			DefaultMindsDir: "/minds",
+			LogLevel:        "info",
+		}
+		container, err := bootstrap.BuildContainer(ctx, cfg, deps)
+		if err != nil {
+			t.Fatalf("BuildContainer: %v", err)
+		}
+		defer func() { _ = container.Close(ctx) }()
+
+		out, err := container.SystemService.ExportPDF(ctx, "Alpha", "")
+		if err != nil {
+			t.Fatalf("ExportPDF error: %v", err)
+		}
+		if out != "/tmp/exports/Alpha.pdf" {
+			t.Fatalf("ExportPDF = %q, want /tmp/exports/Alpha.pdf", out)
+		}
+		if len(printer.paths) != 1 || printer.paths[0] != "/tmp/exports/Alpha.pdf" {
+			t.Fatalf("printer paths = %+v, want [/tmp/exports/Alpha.pdf]", printer.paths)
+		}
+
+		// Second export should default to the previously saved directory
+		dlg.savePath = "/tmp/exports/Beta.pdf"
+		if _, err := container.SystemService.ExportPDF(ctx, "Beta", ""); err != nil {
+			t.Fatalf("second ExportPDF error: %v", err)
+		}
+		if dlg.lastInitialDir != "/tmp/exports" {
+			t.Fatalf("lastInitialDir = %q, want /tmp/exports", dlg.lastInitialDir)
+		}
+
+		// Cancelled dialog returns empty path without calling printer
+		depsCancel := makeDeps(nil)
+		depsCancel.Dialog = &fakeDialogDriver{savePath: ""}
+		printerCancel := &fakePDFPrinter{}
+		depsCancel.PDFPrinter = printerCancel
+		c2, err := bootstrap.BuildContainer(ctx, cfg, depsCancel)
+		if err != nil {
+			t.Fatalf("BuildContainer cancel: %v", err)
+		}
+		defer func() { _ = c2.Close(ctx) }()
+		out2, err := c2.SystemService.ExportPDF(ctx, "Alpha.pdf", "")
+		if err != nil || out2 != "" {
+			t.Fatalf("cancelled ExportPDF = (%q, %v), want (\"\", nil)", out2, err)
+		}
+		if len(printerCancel.paths) != 0 {
+			t.Fatalf("expected no print calls on cancel, got %+v", printerCancel.paths)
+		}
+	})
 }
 
 type fakeDialogDriver struct {
-	dirPath  string
-	filePath string
+	dirPath        string
+	filePath       string
+	savePath       string
+	lastInitialDir string
 }
 
 func (f fakeDialogDriver) SelectDirectory(_ context.Context, _ string) (string, error) {
@@ -335,6 +396,21 @@ func (f fakeDialogDriver) SelectDirectory(_ context.Context, _ string) (string, 
 
 func (f fakeDialogDriver) SelectFile(_ context.Context, _ string) (string, error) {
 	return f.filePath, nil
+}
+
+func (f *fakeDialogDriver) SaveFile(_ context.Context, _, _, initialDir, _, _ string) (string, error) {
+	f.lastInitialDir = initialDir
+	return f.savePath, nil
+}
+
+type fakePDFPrinter struct {
+	paths []string
+	err   error
+}
+
+func (f *fakePDFPrinter) PrintToPDF(_ context.Context, outputPath string) error {
+	f.paths = append(f.paths, outputPath)
+	return f.err
 }
 
 type fakeManifestClient struct {

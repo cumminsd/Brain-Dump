@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { MarkdownLiveEditor } from "./editor";
+import { PrintDocumentModal, type PrintDocumentTarget } from "./features/print";
 import {
   AIAssistantPanel,
   ConflictResolutionModal,
@@ -96,6 +97,7 @@ export interface SystemGateway {
   subscribeUpdateStatus?: (handler: (status: UpdateStatusEvent) => void) => () => void;
   selectDirectory?: (title?: string) => Promise<string | null>;
   selectFile?: (title?: string) => Promise<string | null>;
+  exportPDF?: (defaultFilename: string, initialDir?: string) => Promise<string | null>;
   openExternalUrl?: (url: string) => void | Promise<void>;
 }
 
@@ -489,6 +491,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     return () => mq.removeEventListener?.("change", onChange);
   }, [preferences.themeMode]);
   const [editingPropertiesUri, setEditingPropertiesUri] = useState<string | null>(null);
+  const [printTarget, setPrintTarget] = useState<PrintDocumentTarget | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [semanticStatus, setSemanticStatus] = useState<SemanticSearchStatus | null>(null);
   const [semanticIndexState, setSemanticIndexState] = useState<"disabled" | "indexing" | "indexed" | "error">("disabled");
@@ -2134,6 +2137,14 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               onNavigateDate={(nextDate) => openUri(`daily://${nextDate}`, nextDate)}
               onOpenEvent={(eventPath) => openUri(eventPath, eventPath.split("/").pop())}
               onToggleTodo={handleToggleTodo}
+              onPrint={() =>
+                setPrintTarget({
+                  kind: "daily",
+                  date,
+                  events: liveDailyEvents,
+                  sortOrder: preferences.dailyNoteSortOrder,
+                })
+              }
             />
           </MarkdownPreviewProvider>
         );
@@ -2222,6 +2233,29 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           timeFormat={preferences.timeFormat}
           noteEventsSortOrder={preferences.noteEventsSortOrder}
           onOpenProperties={() => setEditingPropertiesUri(tab.uri)}
+          onPrint={(linkedEvents) => {
+            if (isEventTab) {
+              const createdAt =
+                eventFm?.entries.find((e) => e.key.toLowerCase() === "created_at")?.value ?? "";
+              setPrintTarget({
+                kind: "event",
+                path: tab.uri,
+                title: formatTabTitle(tab.uri, preferences.timeFormat),
+                markdown: value,
+                createdAt,
+                category: eventCategory,
+              });
+            } else {
+              setPrintTarget({
+                kind: "note",
+                path: tab.uri,
+                title: formatTabTitle(tab.uri, preferences.timeFormat),
+                markdown: value,
+                linkedEvents,
+                sortOrder: preferences.noteEventsSortOrder,
+              });
+            }
+          }}
           isEvent={isEventTab}
           eventCategory={eventCategory}
           onChangeEventCategory={
@@ -2774,6 +2808,26 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         }}
         onClose={() => setEditingPropertiesUri(null)}
       />
+
+      <MarkdownPreviewProvider
+        value={{
+          onOpenOrCreateWikiLink: (target) => void handleOpenWikiLink(target),
+          onOpenExternalUrl: handleOpenExternalUrl,
+          renderEmbedWidget: workspaceGateway ? renderInlineEmbed : undefined,
+          themeMode: "light",
+          timeFormat: preferences.timeFormat,
+          codeBlockRegistry: effectiveCodeBlockRegistry,
+          availableWikiTargets,
+          availableTodoCategories,
+        }}
+      >
+        <PrintDocumentModal
+          open={printTarget !== null}
+          target={printTarget}
+          onClose={() => setPrintTarget(null)}
+          onExportPDF={gateway?.exportPDF}
+        />
+      </MarkdownPreviewProvider>
 
       {error && (
         <div

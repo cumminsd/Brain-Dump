@@ -29,6 +29,14 @@ const wailsSystemGateway: SystemGateway = {
     const selected = (await Call.ByName(`${SYSTEM_SVC}.SelectFile`, title)) as string;
     return selected && selected.trim() ? selected : null;
   },
+  exportPDF: async (defaultFilename: string, initialDir = ""): Promise<string | null> => {
+    const saved = (await Call.ByName(
+      `${SYSTEM_SVC}.ExportPDF`,
+      defaultFilename,
+      initialDir,
+    )) as string;
+    return saved && saved.trim() ? saved : null;
+  },
   openExternalUrl: (url: string) => Browser.OpenURL(url),
   subscribeUpdateStatus: (handler: (status: UpdateStatusEvent) => void) => {
     const cancel = Events.On("updater.status", (ev: { data?: unknown }) => {

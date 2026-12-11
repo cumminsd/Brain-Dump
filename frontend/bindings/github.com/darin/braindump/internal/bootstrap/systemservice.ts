@@ -33,6 +33,14 @@ export function CheckForUpdates(): $CancellablePromise<updater$0.StatusEvent> {
 }
 
 /**
+ * ExportPDF prompts for a destination .pdf path and writes the active WebView document directly to PDF.
+ * Returns an empty string without error when the user cancels the Save dialog.
+ */
+export function ExportPDF(defaultFilename: string, initialDir: string): $CancellablePromise<string> {
+    return $Call.ByID(324307716, defaultFilename, initialDir);
+}
+
+/**
  * GetUpdateStatus returns the latest cached auto-updater state.
  */
 export function GetUpdateStatus(): $CancellablePromise<updater$0.StatusEvent> {
