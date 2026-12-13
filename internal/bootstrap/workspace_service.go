@@ -1155,7 +1155,7 @@ func (s *WorkspaceService) CreateEvent(
 		if parseErr != nil {
 			return events.EventRecord{}, fmt.Errorf("invalid occurredAtISO: %w", parseErr)
 		}
-		occurredAt = parsed
+		occurredAt = parsed.In(occurredAt.Location())
 	}
 	rec, err := s.eventSvc.CreateEvent(ctx, active.FS, events.CreateEventRequest{
 		Title:      title,

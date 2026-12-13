@@ -41,10 +41,19 @@ var cloudProviderSpecs = map[string]providerSpec{
 		defaultSecretKey: "stt.deepgram.api_key",
 	},
 	ProviderGemini: {
-		defaultModel:     "gemini-2.5-flash",
+		defaultModel:     "gemini-3.5-flash-lite",
 		defaultBaseURL:   "https://generativelanguage.googleapis.com",
 		defaultSecretKey: "stt.gemini.api_key",
 	},
+}
+
+// DefaultCloudSTTModel returns the built-in default model ID for a cloud STT provider.
+func DefaultCloudSTTModel(provider string) string {
+	spec, ok := cloudProviderSpecs[strings.ToLower(strings.TrimSpace(provider))]
+	if !ok {
+		return ""
+	}
+	return spec.defaultModel
 }
 
 // CloudSTTConfig configures a cloud speech-to-text adapter.
@@ -241,6 +250,7 @@ func (a *CloudSTTAdapter) buildDeepgramRequest(ctx context.Context, apiKey, file
 	q.Set("model", a.model)
 	q.Set("smart_format", "true")
 	q.Set("utterances", "true")
+	q.Set("diarize", "true")
 	if a.language != "" {
 		q.Set("language", a.language)
 	}
@@ -260,7 +270,7 @@ func (a *CloudSTTAdapter) buildGeminiRequest(ctx context.Context, apiKey, filena
 		"contents": []map[string]any{
 			{
 				"parts": []map[string]any{
-					{"text": "Transcribe the following audio accurately. Return plain text."},
+					{"text": "Transcribe the following audio accurately with speaker diarization. Return JSON {\"segments\":[{\"speaker\":\"Speaker 1\",\"startSec\":0,\"endSec\":5,\"text\":\"...\"}]} or plain text."},
 					{
 						"inlineData": map[string]string{
 							"mimeType": audioMIMEType(filename),
@@ -325,6 +335,7 @@ func (a *CloudSTTAdapter) parseResponse(body []byte) (TranscriptResult, error) {
 					Start      float64 `json:"start"`
 					End        float64 `json:"end"`
 					Transcript string  `json:"transcript"`
+					Speaker    *int    `json:"speaker"`
 				} `json:"utterances"`
 			} `json:"results"`
 		}
@@ -342,7 +353,11 @@ func (a *CloudSTTAdapter) parseResponse(body []byte) (TranscriptResult, error) {
 			if t == "" {
 				continue
 			}
-			segs = append(segs, Segment{StartSec: u.Start, EndSec: u.End, Text: t})
+			var spk string
+			if u.Speaker != nil && *u.Speaker >= 0 {
+				spk = fmt.Sprintf("Speaker %d", *u.Speaker+1)
+			}
+			segs = append(segs, Segment{StartSec: u.Start, EndSec: u.End, Text: t, Speaker: spk})
 			parts = append(parts, t)
 		}
 		if text == "" {
@@ -374,8 +389,31 @@ func (a *CloudSTTAdapter) parseResponse(body []byte) (TranscriptResult, error) {
 				}
 			}
 		}
+		rawText := strings.Join(parts, "\n")
+		trimmedJSON := strings.TrimSpace(rawText)
+		trimmedJSON = strings.TrimPrefix(trimmedJSON, "```json")
+		trimmedJSON = strings.TrimPrefix(trimmedJSON, "```")
+		trimmedJSON = strings.TrimSuffix(trimmedJSON, "```")
+		trimmedJSON = strings.TrimSpace(trimmedJSON)
+		if strings.HasPrefix(trimmedJSON, "{") {
+			var diarized struct {
+				Segments []Segment `json:"segments"`
+			}
+			if err := json.Unmarshal([]byte(trimmedJSON), &diarized); err == nil && len(diarized.Segments) > 0 {
+				var textParts []string
+				for _, seg := range diarized.Segments {
+					if t := strings.TrimSpace(seg.Text); t != "" {
+						textParts = append(textParts, t)
+					}
+				}
+				return TranscriptResult{
+					Text:     strings.Join(textParts, " "),
+					Segments: diarized.Segments,
+				}, nil
+			}
+		}
 		return TranscriptResult{
-			Text: strings.Join(parts, "\n"),
+			Text: rawText,
 		}, nil
 
 	default:

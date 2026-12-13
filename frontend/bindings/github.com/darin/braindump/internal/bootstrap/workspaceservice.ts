@@ -102,6 +102,14 @@ export function CreateNote(relPath: string): $CancellablePromise<$models.NoteDoc
 }
 
 /**
+ * DeleteEventRecording removes an audio recording link from an Event's frontmatter
+ * and permanently deletes the audio file from assets/audio/.
+ */
+export function DeleteEventRecording(audioRelPath: string, eventRelPath: string): $CancellablePromise<void> {
+    return $Call.ByID(2209055472, audioRelPath, eventRelPath);
+}
+
+/**
  * DeleteFile removes a Note or Event from the active Mind and cleans up incoming links Mind-wide.
  */
 export function DeleteFile(relPath: string): $CancellablePromise<void> {
@@ -158,6 +166,13 @@ export function GetAISettings(): $CancellablePromise<$models.AISettingsDTO> {
 }
 
 /**
+ * GetAudioSettings returns the active Mind's audio recording post-processing preferences.
+ */
+export function GetAudioSettings(): $CancellablePromise<recorder$0.ProcessingOptions> {
+    return $Call.ByID(1206246835);
+}
+
+/**
  * GetBacklinks returns incoming WikiLink/Markdown references to relPath from SQLite.
  */
 export function GetBacklinks(relPath: string): $CancellablePromise<$models.BacklinkDTO[] | null> {
@@ -176,6 +191,13 @@ export function GetDailyNote(dateYYYYMMDD: string): $CancellablePromise<events$0
  */
 export function GetRecordingStatus(): $CancellablePromise<recorder$0.RecordingStatus> {
     return $Call.ByID(100202801);
+}
+
+/**
+ * GetSTTStatus returns the active Mind's Speech-to-Text configuration and installed Whisper models.
+ */
+export function GetSTTStatus(): $CancellablePromise<$models.STTStatus> {
+    return $Call.ByID(1240582167);
 }
 
 /**
@@ -225,6 +247,13 @@ export function ImportLocalFiles(paths: string[] | null): $CancellablePromise<$m
  */
 export function InstallSemanticModel(modelID: string): $CancellablePromise<$models.SemanticSearchStatus> {
     return $Call.ByID(1383039888, modelID);
+}
+
+/**
+ * InstallWhisperModel downloads a curated GGML Whisper model into modelsDir/whisper/ and activates it.
+ */
+export function InstallWhisperModel(modelID: string): $CancellablePromise<$models.STTStatus> {
+    return $Call.ByID(445784088, modelID);
 }
 
 /**
@@ -333,6 +362,13 @@ export function RemoveSemanticModel(modelID: string): $CancellablePromise<$model
 }
 
 /**
+ * RemoveWhisperModel deletes an installed curated Whisper model from disk.
+ */
+export function RemoveWhisperModel(modelID: string): $CancellablePromise<$models.STTStatus> {
+    return $Call.ByID(1929211359, modelID);
+}
+
+/**
  * RenameMind renames an existing Mind by ID and returns the updated WorkspaceState.
  */
 export function RenameMind(mindID: string, newName: string): $CancellablePromise<$models.WorkspaceState> {
@@ -396,10 +432,25 @@ export function SaveAISettings(cfg: $models.AISettingsDTO, apiKey: string): $Can
 }
 
 /**
+ * SaveAudioSettings updates the active Mind's audio recording post-processing preferences
+ * and applies them to any active recorder session.
+ */
+export function SaveAudioSettings(opts: recorder$0.ProcessingOptions): $CancellablePromise<recorder$0.ProcessingOptions> {
+    return $Call.ByID(2744398604, opts);
+}
+
+/**
  * SaveNote writes Markdown content atomically to the active Mind.
  */
 export function SaveNote(relPath: string, content: string): $CancellablePromise<void> {
     return $Call.ByID(132552949, relPath, content);
+}
+
+/**
+ * SaveSTTSettings updates the Speech-to-Text provider, optional cloud API key, and optional cloud model.
+ */
+export function SaveSTTSettings(sttProvider: string, apiKey: string, sttModel: string): $CancellablePromise<$models.STTStatus> {
+    return $Call.ByID(1066208399, sttProvider, apiKey, sttModel);
 }
 
 /**
@@ -421,6 +472,13 @@ export function SearchNotes(query: string): $CancellablePromise<$models.SearchHi
  */
 export function SelectSemanticModel(modelID: string): $CancellablePromise<$models.SemanticSearchStatus> {
     return $Call.ByID(2862810009, modelID);
+}
+
+/**
+ * SelectWhisperModel activates an installed curated Whisper model for the active Mind.
+ */
+export function SelectWhisperModel(modelID: string): $CancellablePromise<$models.STTStatus> {
+    return $Call.ByID(520757375, modelID);
 }
 
 /**

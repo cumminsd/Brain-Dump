@@ -380,6 +380,9 @@ func TestCloudSTTAdapter_Providers(t *testing.T) {
 				if req.Header.Get("x-goog-api-key") != "gm-secret" {
 					t.Fatalf("unexpected api key header: %q", req.Header.Get("x-goog-api-key"))
 				}
+				if !strings.Contains(req.URL.Path, "/models/gemini-3.5-flash-lite:generateContent") {
+					t.Fatalf("expected default gemini-3.5-flash-lite model in URL, got %q", req.URL.Path)
+				}
 				if !strings.Contains(string(body), `"inlineData"`) {
 					t.Fatalf("expected inlineData in Gemini payload: %s", string(body))
 				}

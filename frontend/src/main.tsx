@@ -188,6 +188,16 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   getRecordingStatus: () => Call.ByName(`${WORKSPACE_SVC}.GetRecordingStatus`),
   transcribeRecording: (audioRelPath, eventRelPath) =>
     Call.ByName(`${WORKSPACE_SVC}.TranscribeRecording`, audioRelPath, eventRelPath),
+  deleteEventRecording: (audioRelPath, eventRelPath) =>
+    Call.ByName(`${WORKSPACE_SVC}.DeleteEventRecording`, audioRelPath, eventRelPath),
+  getSTTStatus: () => Call.ByName(`${WORKSPACE_SVC}.GetSTTStatus`),
+  saveSTTSettings: (sttProvider, apiKey, sttModel = "") =>
+    Call.ByName(`${WORKSPACE_SVC}.SaveSTTSettings`, sttProvider, apiKey, sttModel),
+  getAudioSettings: () => Call.ByName(`${WORKSPACE_SVC}.GetAudioSettings`),
+  saveAudioSettings: (opts) => Call.ByName(`${WORKSPACE_SVC}.SaveAudioSettings`, opts),
+  installWhisperModel: (modelId) => Call.ByName(`${WORKSPACE_SVC}.InstallWhisperModel`, modelId),
+  selectWhisperModel: (modelId) => Call.ByName(`${WORKSPACE_SVC}.SelectWhisperModel`, modelId),
+  removeWhisperModel: (modelId) => Call.ByName(`${WORKSPACE_SVC}.RemoveWhisperModel`, modelId),
   aiRewrite: (text, instruction) =>
     Call.ByName(`${WORKSPACE_SVC}.AIRewrite`, text, instruction),
   aiSummarize: (text, extractTodos) =>

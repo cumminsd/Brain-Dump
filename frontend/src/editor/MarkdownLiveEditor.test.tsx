@@ -1182,6 +1182,8 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
       .map((s) => s.textContent ?? "")
       .join("\n");
     expect(styleTexts).toMatch(/\.cm-scroller\s*>\s*\.cm-selectionLayer[^}]*z-index:\s*1\s*!important/);
+    expect(styleTexts).toMatch(/\.cm-content\s+::selection[^}]*background-color:\s*transparent\s*!important/);
+    expect(styleTexts).toMatch(/\.cm-selectionBackground[^}]*rgba\([^)]+\)\s*!important/);
   });
 
   it("continues bullet lists on Enter inside ```callout blocks", () => {
@@ -1220,5 +1222,40 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     view.dispatch({ selection: { anchor: view.state.doc.line(5).to } });
     fireEvent.keyDown(view.contentDOM, { key: "Enter" });
     expect(view.state.doc.line(6).text).toBe("> - [ ] ");
+  });
+
+  it("renders Transcribe and Delete buttons for event recordings", () => {
+    const onTranscribeRecording = vi.fn();
+    const onDeleteRecording = vi.fn();
+    const eventMd = [
+      "---",
+      "type: event",
+      "audio:",
+      '  - "[[assets/audio/rec1.wav]]"',
+      '  - "[[assets/audio/rec2.wav]]"',
+      "---",
+      "",
+      "Notes",
+    ].join("\n");
+
+    render(
+      <MarkdownLiveEditor
+        value={eventMd}
+        isEvent={true}
+        onChange={vi.fn()}
+        onTranscribeRecording={onTranscribeRecording}
+        onDeleteRecording={onDeleteRecording}
+      />,
+    );
+
+    const bar = screen.getByTestId("event-recordings-bar");
+    expect(bar).toHaveTextContent("Recordings (2)");
+    expect(bar).toHaveTextContent("rec1.wav");
+    expect(bar).toHaveTextContent("rec2.wav");
+
+    const deleteBtns = screen.getAllByRole("button", { name: /^Delete /i });
+    expect(deleteBtns).toHaveLength(2);
+    fireEvent.click(deleteBtns[0]);
+    expect(onDeleteRecording).toHaveBeenCalledWith("assets/audio/rec1.wav");
   });
 });

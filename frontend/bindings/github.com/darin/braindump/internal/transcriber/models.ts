@@ -8,6 +8,7 @@ export interface Segment {
     "startSec": number;
     "endSec": number;
     "text": string;
+    "speaker"?: string;
 }
 
 /**

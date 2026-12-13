@@ -76,12 +76,17 @@ import {
 } from "./todoPillExtension";
 import { wikiLinkExtension, type EmbedDescriptor } from "./wikiLinkExtension";
 import type { TimeFormat } from "../features/dateHelpers";
+import { formatDuration } from "../features/RecorderPanel";
 import { findMatchOffsets } from "../features/highlightText";
 import { MarkdownPreviewProvider } from "../features/MarkdownPreviewContext";
 import { NoteEventsFooter } from "../features/NoteEventsFooter";
 import type { DailyEventEntry, EventSortOrder, LinkedEventEntry } from "../features/types";
 import { DocumentFindBar } from "./DocumentFindBar";
 import { protectedEventsFooterSpanField } from "./eventsFooterParser";
+import {
+  extractTranscriptSpeakers,
+  parseEventAudioPaths,
+} from "./eventRecordings";
 import {
   docSearchHighlightField,
   setDocSearchHighlightsEffect,
@@ -119,6 +124,12 @@ export interface MarkdownLiveEditorProps {
   onOpenProperties?: () => void;
   onPrint?: (linkedEvents: LinkedEventEntry[]) => void;
   isEvent?: boolean;
+  recordingState?: "idle" | "this-event" | "other-event";
+  recordingElapsedSeconds?: number;
+  onToggleRecording?: () => Promise<void> | void;
+  onTranscribeRecording?: (audioPath: string) => Promise<void> | void;
+  onDeleteRecording?: (audioPath: string) => Promise<void> | void;
+  onRenameTranscriptSpeaker?: (oldName: string, newName: string) => void;
   eventCategory?: string;
   onChangeEventCategory?: (category: string) => void;
   initialScrollTop?: number;
@@ -193,9 +204,12 @@ function buildEditorTheme(isDark: boolean, isSource = false) {
         zIndex: "1 !important",
         pointerEvents: "none",
       },
-      ".cm-content ::selection, .cm-selectionBackground, .cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
+      ".cm-content ::selection": {
+        backgroundColor: "transparent !important",
+      },
+      ".cm-selectionBackground, &.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground":
         {
-          backgroundColor: "rgba(97, 175, 239, 0.35)",
+          backgroundColor: `${isDark ? "rgba(97, 175, 239, 0.24)" : "rgba(37, 99, 235, 0.20)"} !important`,
         },
       ".cm-gutters": {
         backgroundColor: "var(--bd-bg-app, #181a1f)",
@@ -423,6 +437,13 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const lastEmittedRef = useRef<string | null>(null);
     const [internalSourceMode, setInternalSourceMode] = useState(false);
     const isSourceMode = props.sourceMode ?? internalSourceMode;
+    const [recordingBusy, setRecordingBusy] = useState(false);
+    const [transcribingPath, setTranscribingPath] = useState<string | null>(null);
+    const [deletingPath, setDeletingPath] = useState<string | null>(null);
+    const [renamingSpeaker, setRenamingSpeaker] = useState<string | null>(null);
+    const [speakerDraft, setSpeakerDraft] = useState("");
+    const eventAudioPaths = props.isEvent ? parseEventAudioPaths(props.value) : [];
+    const transcriptSpeakers = props.isEvent ? extractTranscriptSpeakers(props.value) : [];
     const [selection, setSelection] = useState<SelectionInfo>({
       hasSelection: false,
       activeColor: null,
@@ -1236,6 +1257,61 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               <ThemeIcon name="calendar" size={14} />
             </button>
           )}
+          {props.isEvent && props.onToggleRecording && (
+            <button
+              type="button"
+              aria-label={props.recordingState === "this-event" ? "Stop Recording" : "Start Recording"}
+              title={
+                props.recordingState === "this-event"
+                  ? "Stop Recording"
+                  : props.recordingState === "other-event"
+                    ? "Recording active on another event"
+                    : "Record Mic + Speaker"
+              }
+              disabled={recordingBusy || props.recordingState === "other-event"}
+              onClick={() => {
+                if (!props.onToggleRecording || recordingBusy) return;
+                setRecordingBusy(true);
+                Promise.resolve(props.onToggleRecording())
+                  .catch(() => {})
+                  .finally(() => {
+                    setRecordingBusy(false);
+                  });
+              }}
+              style={{
+                background:
+                  props.recordingState === "this-event"
+                    ? "rgba(224, 108, 117, 0.18)"
+                    : "transparent",
+                border:
+                  props.recordingState === "this-event"
+                    ? "1px solid var(--bd-danger-text, #e06c75)"
+                    : "none",
+                borderRadius: "4px",
+                color:
+                  props.recordingState === "this-event"
+                    ? "var(--bd-danger-text, #e06c75)"
+                    : "var(--bd-text-muted, #9da5b4)",
+                cursor:
+                  recordingBusy || props.recordingState === "other-event"
+                    ? "not-allowed"
+                    : "pointer",
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                padding: props.recordingState === "this-event" ? "2px 6px" : "0",
+                fontSize: "11px",
+                fontVariantNumeric: "tabular-nums",
+                lineHeight: 1,
+                opacity: props.recordingState === "other-event" ? 0.45 : 1,
+              }}
+            >
+              <ThemeIcon name="recorder" size={14} />
+              {props.recordingState === "this-event" && (
+                <span>Stop ({formatDuration(props.recordingElapsedSeconds ?? 0)})</span>
+              )}
+            </button>
+          )}
           {props.isEvent && props.onChangeEventCategory && (
             <EventCategorySelect
               compact
@@ -1366,7 +1442,152 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               flexDirection: "column",
             }}
           >
-            <div ref={containerRef} style={{ flex: hasFooter && !isSourceMode && !props.isEvent ? "0 0 auto" : "1 0 auto" }} />
+            <div ref={containerRef} style={{ flex: (hasFooter && !isSourceMode && !props.isEvent) || (props.isEvent && !props.readOnly && (eventAudioPaths.length > 0 || transcriptSpeakers.length > 0)) ? "0 0 auto" : "1 0 auto" }} />
+            {props.isEvent && !props.readOnly && (eventAudioPaths.length > 0 || transcriptSpeakers.length > 0) && (
+              <div
+                data-testid="event-recordings-bar"
+                style={{
+                  margin: "12px 16px 24px 56px",
+                  padding: "10px 12px",
+                  border: "1px solid var(--bd-border, #2c313c)",
+                  borderRadius: "6px",
+                  background: "var(--bd-bg-elevated, #21252b)",
+                  display: "flex",
+                  flexDirection: "column",
+                  gap: "8px",
+                  fontSize: "12px",
+                }}
+              >
+                {eventAudioPaths.length > 0 && (
+                  <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
+                    <strong style={{ color: "var(--bd-text-strong, #ffffff)", fontSize: "12px" }}>
+                      Recordings ({eventAudioPaths.length})
+                    </strong>
+                    {eventAudioPaths.map((audioPath) => {
+                      const label = audioPath.split("/").pop() ?? audioPath;
+                      const isTranscribing = transcribingPath === audioPath;
+                      const isDeleting = deletingPath === audioPath;
+                      const busy = transcribingPath !== null || deletingPath !== null;
+                      return (
+                        <div
+                          key={audioPath}
+                          style={{
+                            display: "flex",
+                            alignItems: "center",
+                            justifyContent: "space-between",
+                            gap: "8px",
+                          }}
+                        >
+                          <span style={{ color: "var(--bd-text, #dcdfe4)", overflow: "hidden", textOverflow: "ellipsis" }}>
+                            {label}
+                          </span>
+                          <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                            {props.onTranscribeRecording && (
+                              <button
+                                type="button"
+                                className="bd-btn"
+                                disabled={busy}
+                                onClick={() => {
+                                  setTranscribingPath(audioPath);
+                                  Promise.resolve(props.onTranscribeRecording?.(audioPath))
+                                    .catch(() => {})
+                                    .finally(() => {
+                                      setTranscribingPath(null);
+                                    });
+                                }}
+                              >
+                                {isTranscribing ? "Transcribing..." : "Transcribe"}
+                              </button>
+                            )}
+                            {props.onDeleteRecording && (
+                              <button
+                                type="button"
+                                className="bd-btn"
+                                aria-label={`Delete ${label}`}
+                                title="Delete recording"
+                                disabled={busy}
+                                style={{
+                                  color: "var(--bd-danger-text, #e06c75)",
+                                  display: "inline-flex",
+                                  alignItems: "center",
+                                  gap: "4px",
+                                }}
+                                onClick={() => {
+                                  setDeletingPath(audioPath);
+                                  Promise.resolve(props.onDeleteRecording?.(audioPath))
+                                    .catch(() => {})
+                                    .finally(() => {
+                                      setDeletingPath(null);
+                                    });
+                                }}
+                              >
+                                <ThemeIcon name="trash" size={13} />
+                                <span>{isDeleting ? "Deleting..." : "Delete"}</span>
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {transcriptSpeakers.length > 0 && props.onRenameTranscriptSpeaker && (
+                  <div style={{ display: "flex", alignItems: "center", flexWrap: "wrap", gap: "6px" }}>
+                    <span style={{ color: "var(--bd-text-muted, #9da5b4)" }}>Speakers:</span>
+                    {transcriptSpeakers.map((speaker) =>
+                      renamingSpeaker === speaker ? (
+                        <form
+                          key={speaker}
+                          style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+                          onSubmit={(ev) => {
+                            ev.preventDefault();
+                            if (speakerDraft.trim()) {
+                              props.onRenameTranscriptSpeaker?.(speaker, speakerDraft.trim());
+                            }
+                            setRenamingSpeaker(null);
+                          }}
+                        >
+                          <input
+                            type="text"
+                            className="bd-input"
+                            aria-label={`Rename ${speaker}`}
+                            value={speakerDraft}
+                            onChange={(ev) => setSpeakerDraft(ev.target.value)}
+                            autoFocus
+                            style={{ width: "120px", padding: "2px 6px", fontSize: "12px" }}
+                          />
+                          <button type="submit" className="bd-btn">
+                            Save
+                          </button>
+                          <button
+                            type="button"
+                            className="bd-btn"
+                            onClick={() => setRenamingSpeaker(null)}
+                          >
+                            Cancel
+                          </button>
+                        </form>
+                      ) : (
+                        <button
+                          key={speaker}
+                          type="button"
+                          className="bd-pill"
+                          title={`Rename ${speaker}`}
+                          style={{ cursor: "pointer" }}
+                          onClick={() => {
+                            setRenamingSpeaker(speaker);
+                            setSpeakerDraft(speaker);
+                          }}
+                        >
+                          {speaker}
+                        </button>
+                      ),
+                    )}
+                  </div>
+                )}
+              </div>
+            )}
             {hasFooter && !isSourceMode && !props.isEvent && (
               <div style={{ padding: "0 16px 24px 56px" }}>
                 <MarkdownPreviewProvider

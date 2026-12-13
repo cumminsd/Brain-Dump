@@ -21,6 +21,7 @@ type Frontmatter struct {
 	Title        string
 	Category     string
 	Audio        string
+	AudioFiles   []string
 	Links        []string
 	Tags         []string
 	Aliases      []string
@@ -201,8 +202,8 @@ func ParseFrontmatterLines(lines []string) FrontmatterResult {
 		case "category":
 			res.Frontmatter.Category = UnquoteYAMLValue(rest)
 		case "audio":
-			res.Frontmatter.Audio = UnquoteYAMLValue(rest)
 			res.AudioLine = lineNum
+			activeListKey = parseListField(&res, "audio", rest, lineNum, false)
 		case "exclude_todos", "ignore_todos":
 			val := strings.ToLower(strings.TrimSpace(UnquoteYAMLValue(rest)))
 			if val == "true" || val == "1" || val == "yes" {
@@ -254,6 +255,11 @@ func appendFrontmatterListItem(res *FrontmatterResult, key, item string, lineNum
 		res.Frontmatter.Tags = append(res.Frontmatter.Tags, item)
 	case "aliases":
 		res.Frontmatter.Aliases = append(res.Frontmatter.Aliases, item)
+	case "audio":
+		res.Frontmatter.AudioFiles = append(res.Frontmatter.AudioFiles, item)
+		if res.Frontmatter.Audio == "" {
+			res.Frontmatter.Audio = item
+		}
 	}
 }
 

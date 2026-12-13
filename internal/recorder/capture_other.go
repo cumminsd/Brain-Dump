@@ -1,4 +1,4 @@
-//go:build !linux
+//go:build !linux && !windows && !darwin
 
 package recorder
 
@@ -22,10 +22,10 @@ func newOSCaptureDriverWithLookup(lookPath func(string) (string, error)) *OSCapt
 	return &OSCaptureDriver{lookPath: lookPath}
 }
 
-// StartCapture fails fast on non-Linux hosts until native WASAPI/CoreAudio capture is wired.
+// StartCapture fails fast on unsupported platforms.
 func (d *OSCaptureDriver) StartCapture(_ context.Context, sampleRate int) (CaptureSession, error) {
 	if sampleRate <= 0 {
 		return nil, ErrInvalidSampleRate
 	}
-	return nil, fmt.Errorf("%w: native audio capture is not yet implemented on %s", ErrCaptureUnavailable, runtime.GOOS)
+	return nil, fmt.Errorf("%w: native audio capture is not implemented on %s", ErrCaptureUnavailable, runtime.GOOS)
 }

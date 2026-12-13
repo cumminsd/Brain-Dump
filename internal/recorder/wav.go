@@ -13,7 +13,72 @@ const (
 	wavBytesPerFrame        = wavNumChannels * (wavBitsPerSample / 8)
 	wavStreamOutChunkBytes  = 64 << 10
 	wavStreamMonoChunkBytes = wavStreamOutChunkBytes / 2
+
+	normalizeTargetPeak = 23170.0 // -3 dBFS
+	normalizeMinPeak    = 64      // ignore pure noise floor
+	normalizeMaxGain    = 12.0    // +21.5 dB cap
 )
+
+// computePCM16Gain scans a mono 16-bit LE PCM stream from its current offset,
+// restores the original seek position, and returns a peak-normalization gain
+// targeting -3 dBFS (capped at +21.5 dB, or 1.0 for noise-floor signals).
+func computePCM16Gain(r io.ReadSeeker) (float64, error) {
+	startPos, err := r.Seek(0, io.SeekCurrent)
+	if err != nil {
+		return 1.0, err
+	}
+	defer func() {
+		_, _ = r.Seek(startPos, io.SeekStart)
+	}()
+
+	buf := make([]byte, wavStreamMonoChunkBytes)
+	var maxAbs int32
+	for {
+		n, readErr := readPCMChunk(r, buf)
+		if readErr != nil {
+			return 1.0, readErr
+		}
+		if n == 0 {
+			break
+		}
+		for i := 0; i+1 < n; i += 2 {
+			s := int32(int16(binary.LittleEndian.Uint16(buf[i : i+2])))
+			if s < 0 {
+				s = -s
+			}
+			if s > maxAbs {
+				maxAbs = s
+			}
+		}
+	}
+
+	if maxAbs < normalizeMinPeak {
+		return 1.0, nil
+	}
+	gain := normalizeTargetPeak / float64(maxAbs)
+	if gain <= 1.0 {
+		return 1.0, nil
+	}
+	if gain > normalizeMaxGain {
+		return normalizeMaxGain, nil
+	}
+	return gain, nil
+}
+
+func scalePCM16Sample(lo, hi byte, gain float64) (byte, byte) {
+	if gain == 1.0 {
+		return lo, hi
+	}
+	s := float64(int16(binary.LittleEndian.Uint16([]byte{lo, hi}))) * gain
+	if s > math.MaxInt16 {
+		s = math.MaxInt16
+	} else if s < math.MinInt16 {
+		s = math.MinInt16
+	}
+	var out [2]byte
+	binary.LittleEndian.PutUint16(out[:], uint16(int16(math.Round(s))))
+	return out[0], out[1]
+}
 
 func writeWAVHeader(buf []byte, sampleRate int, dataSize uint32) {
 	byteRate := uint32(sampleRate) * wavBytesPerFrame
@@ -75,6 +140,12 @@ func readPCMChunk(r io.Reader, buf []byte) (int, error) {
 // StreamDualChannelWAV interleaves mic and speaker 16-bit LE PCM streams in bounded
 // 64 KiB chunks directly to dst, then updates the RIFF and data chunk sizes in place.
 func StreamDualChannelWAV(dst io.WriteSeeker, mic, speaker io.Reader, sampleRate int) (int, int, error) {
+	return StreamDualChannelWAVWithGain(dst, mic, speaker, sampleRate, 1.0, 1.0)
+}
+
+// StreamDualChannelWAVWithGain interleaves mic and speaker 16-bit LE PCM streams
+// while applying independent per-channel gain multipliers.
+func StreamDualChannelWAVWithGain(dst io.WriteSeeker, mic, speaker io.Reader, sampleRate int, micGain, spkGain float64) (int, int, error) {
 	if sampleRate <= 0 {
 		return 0, 0, ErrInvalidSampleRate
 	}
@@ -119,12 +190,10 @@ func StreamDualChannelWAV(dst io.WriteSeeker, mic, speaker io.Reader, sampleRate
 		for i := range frames {
 			off := i * wavBytesPerFrame
 			if i*2+1 < micN {
-				outBuf[off] = micBuf[i*2]
-				outBuf[off+1] = micBuf[i*2+1]
+				outBuf[off], outBuf[off+1] = scalePCM16Sample(micBuf[i*2], micBuf[i*2+1], micGain)
 			}
 			if i*2+1 < spkN {
-				outBuf[off+2] = spkBuf[i*2]
-				outBuf[off+3] = spkBuf[i*2+1]
+				outBuf[off+2], outBuf[off+3] = scalePCM16Sample(spkBuf[i*2], spkBuf[i*2+1], spkGain)
 			}
 		}
 		if _, err := dst.Write(outBuf[:outLen]); err != nil {

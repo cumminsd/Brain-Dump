@@ -18,16 +18,19 @@ import * as session$0 from "../session/models.js";
 import * as sync$0 from "../sync/models.js";
 
 /**
- * AISettingsDTO stores non-secret AI/STT configuration for a Mind.
+ * AISettingsDTO stores non-secret AI/STT/audio configuration for a Mind.
  */
 export interface AISettingsDTO {
     "provider": string;
     "endpoint": string;
     "model": string;
     "sttProvider": string;
+    "sttModel"?: string;
     "whisperBin": string;
     "whisperModel": string;
     "hasSavedApiKey": boolean;
+    "echoCancellation"?: boolean | null;
+    "residualEchoSuppression"?: boolean | null;
 }
 
 /**
@@ -135,6 +138,22 @@ export interface NoteDocument {
     "title": string;
     "content": string;
     "isEvent": boolean;
+}
+
+/**
+ * STTStatus describes the Speech-to-Text provider and local Whisper model state.
+ */
+export interface STTStatus {
+    "sttProvider": string;
+    "sttModel": string;
+    "defaultSttModel": string;
+    "embeddedWhisper": boolean;
+    "whisperBin": string;
+    "whisperBinDetected": string;
+    "whisperModel": string;
+    "modelsDir": string;
+    "hasSavedApiKey": boolean;
+    "models": WhisperModelStatus[] | null;
 }
 
 /**
@@ -262,6 +281,18 @@ export interface UndockPaneRequest {
  */
 export interface UndockPaneResult {
     "windowId": string;
+}
+
+/**
+ * WhisperModelStatus describes an available or installed GGML Whisper model.
+ */
+export interface WhisperModelStatus {
+    "id": string;
+    "name": string;
+    "description": string;
+    "filename": string;
+    "installed": boolean;
+    "active": boolean;
 }
 
 /**

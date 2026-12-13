@@ -50,6 +50,7 @@ type Segment struct {
 	StartSec float64 `json:"startSec"`
 	EndSec   float64 `json:"endSec"`
 	Text     string  `json:"text"`
+	Speaker  string  `json:"speaker,omitempty"`
 }
 
 // TranscriptResult holds the full transcript, optional timestamped segments, and provenance.

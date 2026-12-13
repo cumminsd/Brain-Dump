@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"strconv"
+	"strings"
 	"sync"
 	"time"
 )
@@ -148,7 +149,7 @@ func (d *OSCaptureDriver) StartCapture(ctx context.Context, sampleRate int) (Cap
 		return nil, fmt.Errorf("recorder: start mic capture (%s): %w", tool, err)
 	}
 	if err := spkProc.Start(); err != nil {
-		_ = stopProcess(micProc, d.stopTimeout)
+		_ = stopProcess(micProc, d.stopTimeout, micErrBuf.String())
 		cancel()
 		cleanupFiles()
 		return nil, fmt.Errorf("recorder: start speaker capture (%s): %w", tool, err)
@@ -221,8 +222,8 @@ func (s *linuxCaptureSession) cleanupLocked() {
 }
 
 func (s *linuxCaptureSession) stopProcessesLocked() error {
-	micErr := stopProcess(s.micProc, s.stopTimeout)
-	spkErr := stopProcess(s.spkProc, s.stopTimeout)
+	micErr := stopProcess(s.micProc, s.stopTimeout, s.micErrBuf.String())
+	spkErr := stopProcess(s.spkProc, s.stopTimeout, s.spkErrBuf.String())
 	if micErr != nil {
 		return fmt.Errorf("recorder: mic capture (%s): %w (%s)", s.tool, micErr, s.micErrBuf.String())
 	}
@@ -277,7 +278,15 @@ func (s *linuxCaptureSession) StopToWAV(dst io.WriteSeeker, sampleRate int) (int
 	if err := seekPastWAVHeader(s.spkFile); err != nil {
 		return 0, 0, fmt.Errorf("recorder: seek speaker temp file: %w", err)
 	}
-	return StreamDualChannelWAV(dst, s.micFile, s.spkFile, sampleRate)
+	micGain, err := computePCM16Gain(s.micFile)
+	if err != nil {
+		return 0, 0, fmt.Errorf("recorder: analyze mic gain: %w", err)
+	}
+	spkGain, err := computePCM16Gain(s.spkFile)
+	if err != nil {
+		return 0, 0, fmt.Errorf("recorder: analyze speaker gain: %w", err)
+	}
+	return StreamDualChannelWAVWithGain(dst, s.micFile, s.spkFile, sampleRate, micGain, spkGain)
 }
 
 func seekPastWAVHeader(f *os.File) error {
@@ -309,7 +318,7 @@ func readAllFromStart(f *os.File) ([]byte, error) {
 	return io.ReadAll(f)
 }
 
-func stopProcess(proc captureProcess, timeout time.Duration) error {
+func stopProcess(proc captureProcess, timeout time.Duration, stderrText string) error {
 	if proc == nil {
 		return nil
 	}
@@ -333,9 +342,16 @@ func stopProcess(proc captureProcess, timeout time.Duration) error {
 		return nil
 	}
 	var exitErr *exec.ExitError
-	// Interrupted capture processes commonly exit with non-zero status on SIGINT.
-	if errors.As(err, &exitErr) && !exitErr.Exited() {
-		return nil
+	// Interrupted capture processes (pw-record / parec) commonly exit with
+	// non-zero status (uncaught signal, 130, or 1 with empty stderr) on SIGINT.
+	if errors.As(err, &exitErr) {
+		if !exitErr.Exited() {
+			return nil
+		}
+		code := exitErr.ExitCode()
+		if (code == 130 || code == 1) && strings.TrimSpace(stderrText) == "" {
+			return nil
+		}
 	}
 	return err
 }

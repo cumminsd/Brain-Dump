@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { MarkdownLiveEditor } from "./editor";
+import { renameTranscriptSpeaker } from "./editor/eventRecordings";
 import { PrintDocumentModal, type PrintDocumentTarget } from "./features/print";
 import {
   AIAssistantPanel,
@@ -25,12 +26,14 @@ import {
   resolveThemeMode,
   roundDateToMinutes,
   savePreferences,
+  type AudioProcessingSettings,
   type ConflictResolutionChoice,
   type DailyEventEntry,
   type MigrationExecutionResult,
   type MigrationProgress,
   type TrashItemEntry,
   type SemanticSearchStatus,
+  type STTStatus,
   type UserPreferences,
   type MigrationPreviewReport,
   formatDuration,
@@ -278,6 +281,14 @@ export interface WorkspaceGateway {
     audioRelPath: string,
     eventRelPath: string,
   ) => Promise<{ text: string; provider: string }>;
+  deleteEventRecording?: (audioRelPath: string, eventRelPath: string) => Promise<void>;
+  getSTTStatus?: () => Promise<STTStatus>;
+  saveSTTSettings?: (sttProvider: string, apiKey: string, sttModel?: string) => Promise<STTStatus>;
+  getAudioSettings?: () => Promise<AudioProcessingSettings>;
+  saveAudioSettings?: (opts: AudioProcessingSettings) => Promise<AudioProcessingSettings>;
+  installWhisperModel?: (modelId: string) => Promise<STTStatus>;
+  selectWhisperModel?: (modelId: string) => Promise<STTStatus>;
+  removeWhisperModel?: (modelId: string) => Promise<STTStatus>;
   aiRewrite?: (text: string, instruction: string) => Promise<RewriteResult>;
   aiSummarize?: (text: string, extractTodos: boolean) => Promise<SummarizeResult>;
   aiResearch?: (
@@ -494,6 +505,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [printTarget, setPrintTarget] = useState<PrintDocumentTarget | null>(null);
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [semanticStatus, setSemanticStatus] = useState<SemanticSearchStatus | null>(null);
+  const [sttStatus, setSttStatus] = useState<STTStatus | null>(null);
+  const [audioSettings, setAudioSettings] = useState<AudioProcessingSettings | null>(null);
   const [semanticIndexState, setSemanticIndexState] = useState<"disabled" | "indexing" | "indexed" | "error">("disabled");
   const [semanticIndexProgress, setSemanticIndexProgress] = useState<{
     completed: number;
@@ -544,18 +557,38 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   }, [workspace?.activeMind?.mindId, workspaceGateway]);
 
   useEffect(() => {
-    if (!preferencesOpen || !workspaceGateway?.getSemanticSearchStatus) return;
+    if (!preferencesOpen || !workspaceGateway) return;
     let cancelled = false;
-    workspaceGateway
-      .getSemanticSearchStatus()
-      .then((status) => {
-        if (!cancelled) {
-          setSemanticStatus(status);
-        }
-      })
-      .catch((err: unknown) => {
-        console.error("Failed to refresh semantic search status:", err);
-      });
+    if (workspaceGateway.getSemanticSearchStatus) {
+      workspaceGateway
+        .getSemanticSearchStatus()
+        .then((status) => {
+          if (!cancelled) setSemanticStatus(status);
+        })
+        .catch((err: unknown) => {
+          console.error("Failed to refresh semantic search status:", err);
+        });
+    }
+    if (workspaceGateway.getSTTStatus) {
+      workspaceGateway
+        .getSTTStatus()
+        .then((status) => {
+          if (!cancelled) setSttStatus(status);
+        })
+        .catch((err: unknown) => {
+          console.error("Failed to refresh STT status:", err);
+        });
+    }
+    if (workspaceGateway.getAudioSettings) {
+      workspaceGateway
+        .getAudioSettings()
+        .then((settings) => {
+          if (!cancelled) setAudioSettings(settings);
+        })
+        .catch((err: unknown) => {
+          console.error("Failed to refresh audio settings:", err);
+        });
+    }
     return () => {
       cancelled = true;
     };
@@ -2085,6 +2118,104 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
     [handleOpenWikiLink, queueOpenUri, viewerDeps, workspace?.files, workspaceGateway],
   );
 
+  const handleStartRecording = useCallback(
+    async (eventPath: string) => {
+      if (!workspaceGateway?.startRecording) return;
+      try {
+        const st = await workspaceGateway.startRecording(eventPath);
+        setLastTranscript(null);
+        setRecorderStatus({
+          recording: st.active,
+          elapsedSeconds: 0,
+          audioPath: st.assetPath,
+          eventPath: st.eventPath,
+        });
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to start recording";
+        setError(msg);
+        throw err;
+      }
+    },
+    [workspaceGateway],
+  );
+
+  const handleStopRecording = useCallback(async () => {
+    if (!workspaceGateway?.stopRecording) return;
+    const elapsedBeforeStop = recorderStatus.elapsedSeconds;
+    setRecorderStatus({ recording: false, elapsedSeconds: 0 });
+    try {
+      const res = await workspaceGateway.stopRecording();
+      const backendDurationSec =
+        typeof res.duration === "number" && res.duration > 0
+          ? res.duration >= 1_000_000
+            ? Math.round(res.duration / 1_000_000_000)
+            : Math.round(res.duration)
+          : elapsedBeforeStop;
+      setLastRecordingResult({
+        audioPath: res.assetPath,
+        eventPath: res.eventPath ?? "",
+        durationSeconds: backendDurationSec,
+      });
+      if (res.eventPath && workspaceGateway.readNote) {
+        try {
+          const updated = await workspaceGateway.readNote(res.eventPath);
+          setNoteBuffers((prev) => ({ ...prev, [res.eventPath!]: updated.content }));
+        } catch {
+          // Ignore if event file was closed or moved.
+        }
+      }
+      await refreshWorkspaceFilesAndTodos();
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to stop recording";
+      setError(msg);
+    }
+  }, [recorderStatus.elapsedSeconds, refreshWorkspaceFilesAndTodos, setNoteBuffers, workspaceGateway]);
+
+  const handleTranscribeRecording = useCallback(
+    async (audioPath: string, eventPath: string) => {
+      if (!workspaceGateway?.transcribeRecording) return;
+      try {
+        const tr = await workspaceGateway.transcribeRecording(audioPath, eventPath);
+        setLastTranscript({ text: tr.text, provider: tr.provider });
+        if (eventPath && workspaceGateway.readNote) {
+          try {
+            const updated = await workspaceGateway.readNote(eventPath);
+            setNoteBuffers((prev) => ({ ...prev, [eventPath]: updated.content }));
+          } catch {
+            // Ignore if event file was closed or moved.
+          }
+        }
+        await refreshWorkspaceFilesAndTodos();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to transcribe recording";
+        setError(msg);
+      }
+    },
+    [refreshWorkspaceFilesAndTodos, setNoteBuffers, workspaceGateway],
+  );
+
+  const handleDeleteEventRecording = useCallback(
+    async (audioPath: string, eventPath: string) => {
+      if (!workspaceGateway?.deleteEventRecording) return;
+      try {
+        await workspaceGateway.deleteEventRecording(audioPath, eventPath);
+        if (eventPath && workspaceGateway.readNote) {
+          try {
+            const updated = await workspaceGateway.readNote(eventPath);
+            setNoteBuffers((prev) => ({ ...prev, [eventPath]: updated.content }));
+          } catch {
+            // Ignore if event file was closed or moved.
+          }
+        }
+        await refreshWorkspaceFilesAndTodos();
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Failed to delete recording";
+        setError(msg);
+      }
+    },
+    [refreshWorkspaceFilesAndTodos, setNoteBuffers, workspaceGateway],
+  );
+
   const renderTabContent = useCallback(
     (
       tab: WorkspaceTab,
@@ -2257,6 +2388,51 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             }
           }}
           isEvent={isEventTab}
+          recordingState={
+            isEventTab
+              ? recorderStatus.recording
+                ? recorderStatus.eventPath === tab.uri
+                  ? "this-event"
+                  : "other-event"
+                : "idle"
+              : undefined
+          }
+          recordingElapsedSeconds={
+            isEventTab && recorderStatus.recording && recorderStatus.eventPath === tab.uri
+              ? recorderStatus.elapsedSeconds
+              : 0
+          }
+          onToggleRecording={
+            isEventTab && workspaceGateway?.startRecording && workspaceGateway?.stopRecording
+              ? async () => {
+                  if (recorderStatus.recording && recorderStatus.eventPath === tab.uri) {
+                    await handleStopRecording();
+                  } else if (!recorderStatus.recording) {
+                    await handleStartRecording(tab.uri);
+                  }
+                }
+              : undefined
+          }
+          onTranscribeRecording={
+            isEventTab && workspaceGateway?.transcribeRecording
+              ? (audioPath) => handleTranscribeRecording(audioPath, tab.uri)
+              : undefined
+          }
+          onDeleteRecording={
+            isEventTab && workspaceGateway?.deleteEventRecording
+              ? (audioPath) => handleDeleteEventRecording(audioPath, tab.uri)
+              : undefined
+          }
+          onRenameTranscriptSpeaker={
+            isEventTab
+              ? (oldName, newName) => {
+                  const nextMarkdown = renameTranscriptSpeaker(value, oldName, newName);
+                  if (nextMarkdown !== value) {
+                    handleNoteChange(tab.uri, nextMarkdown);
+                  }
+                }
+              : undefined
+          }
           eventCategory={eventCategory}
           onChangeEventCategory={
             isEventTab && eventFm
@@ -2314,7 +2490,11 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       handleNoteChange,
       handleOpenExternalUrl,
       handleOpenWikiLink,
+      handleStartRecording,
+      handleStopRecording,
       handleToggleTodo,
+      handleTranscribeRecording,
+      handleDeleteEventRecording,
       loadEventCard,
       loadedNotes,
       noteBuffers,
@@ -2325,6 +2505,9 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       pluginRegistry,
       pluginSlashCommands,
       queueOpenUri,
+      recorderStatus.elapsedSeconds,
+      recorderStatus.eventPath,
+      recorderStatus.recording,
       renderInlineEmbed,
       showLineNumbers,
       todos,
@@ -2662,42 +2845,11 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                   status={recorderStatus}
                   lastResult={lastRecordingResult}
                   transcript={lastTranscript}
-                  onStart={async (eventPath) => {
-                    const st = await workspaceGateway.startRecording!(eventPath);
-                    setLastTranscript(null);
-                    setRecorderStatus({
-                      recording: st.active,
-                      elapsedSeconds: 0,
-                      audioPath: st.assetPath,
-                      eventPath: st.eventPath,
-                    });
-                  }}
-                  onStop={async () => {
-                    const res = await workspaceGateway.stopRecording!();
-                    const backendDurationSec =
-                      typeof res.duration === "number" && res.duration > 0
-                        ? res.duration >= 1_000_000
-                          ? Math.round(res.duration / 1_000_000_000)
-                          : Math.round(res.duration)
-                        : recorderStatus.elapsedSeconds;
-                    setRecorderStatus({ recording: false, elapsedSeconds: 0 });
-                    setLastRecordingResult({
-                      audioPath: res.assetPath,
-                      eventPath: res.eventPath ?? "",
-                      durationSeconds: backendDurationSec,
-                    });
-                    await refreshWorkspaceFilesAndTodos();
-                  }}
+                  onStart={handleStartRecording}
+                  onStop={handleStopRecording}
                   onTranscribe={
                     workspaceGateway.transcribeRecording
-                      ? async (audioPath, eventPath) => {
-                          const tr = await workspaceGateway.transcribeRecording!(
-                            audioPath,
-                            eventPath,
-                          );
-                          setLastTranscript({ text: tr.text, provider: tr.provider });
-                          await refreshWorkspaceFilesAndTodos();
-                        }
+                      ? handleTranscribeRecording
                       : undefined
                   }
                 />
@@ -2954,6 +3106,48 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         }
         onRebuildSemanticIndex={
           workspaceGateway?.rebuildSemanticIndex ? handleRebuildSemanticIndex : undefined
+        }
+        sttStatus={sttStatus}
+        onSaveSTTSettings={
+          workspaceGateway?.saveSTTSettings
+            ? async (sttProvider, apiKey, sttModel) => {
+                const next = await workspaceGateway.saveSTTSettings!(sttProvider, apiKey, sttModel);
+                setSttStatus(next);
+              }
+            : undefined
+        }
+        audioSettings={audioSettings}
+        onSaveAudioSettings={
+          workspaceGateway?.saveAudioSettings
+            ? async (nextOpts) => {
+                const next = await workspaceGateway.saveAudioSettings!(nextOpts);
+                setAudioSettings(next);
+              }
+            : undefined
+        }
+        onInstallWhisperModel={
+          workspaceGateway?.installWhisperModel
+            ? async (modelId) => {
+                const next = await workspaceGateway.installWhisperModel!(modelId);
+                setSttStatus(next);
+              }
+            : undefined
+        }
+        onSelectWhisperModel={
+          workspaceGateway?.selectWhisperModel
+            ? async (modelId) => {
+                const next = await workspaceGateway.selectWhisperModel!(modelId);
+                setSttStatus(next);
+              }
+            : undefined
+        }
+        onRemoveWhisperModel={
+          workspaceGateway?.removeWhisperModel
+            ? async (modelId) => {
+                const next = await workspaceGateway.removeWhisperModel!(modelId);
+                setSttStatus(next);
+              }
+            : undefined
         }
         mindsDir={workspace?.mindsDir}
         hasExistingMinds={(workspace?.minds.length ?? 0) > 0}

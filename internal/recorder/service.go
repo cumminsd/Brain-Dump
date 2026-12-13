@@ -31,6 +31,7 @@ type Service struct {
 	clock       ports.Clock
 	bus         ports.WindowEventBus
 	sampleRate  int
+	processing  ProcessingOptions
 	active      *activeRecording
 }
 
@@ -52,13 +53,32 @@ func NewService(deps Deps) (*Service, error) {
 	if sampleRate <= 0 {
 		sampleRate = DefaultSampleRate
 	}
+	procOpts := DefaultProcessingOptions()
+	if deps.Processing != nil {
+		procOpts = *deps.Processing
+	}
 	return &Service{
 		fs:         deps.MindFS,
 		driver:     deps.CaptureDriver,
 		clock:      deps.Clock,
 		bus:        deps.EventBus,
 		sampleRate: sampleRate,
+		processing: procOpts,
 	}, nil
+}
+
+// SetProcessingOptions updates the audio post-processing preferences used when finalizing recordings.
+func (s *Service) SetProcessingOptions(opts ProcessingOptions) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.processing = opts
+}
+
+// ProcessingOptions returns a snapshot of the active audio post-processing preferences.
+func (s *Service) ProcessingOptions() ProcessingOptions {
+	s.mu.RLock()
+	defer s.mu.RUnlock()
+	return s.processing
 }
 
 // StartRecording begins a dual-channel capture session, reserves a timestamped
@@ -79,7 +99,7 @@ func (s *Service) StartRecording(ctx context.Context, eventRelPath string) (Reco
 		return RecordingStatus{}, ErrRecordingActive
 	}
 
-	startedAt := s.clock.Now().UTC()
+	startedAt := s.clock.Now()
 	assetPath := s.nextAvailableAudioPath(ctx, startedAt)
 
 	session, err := s.driver.StartCapture(ctx, s.sampleRate)
@@ -118,6 +138,7 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 
 	s.mu.RLock()
 	active := s.active
+	procOpts := s.processing
 	s.mu.RUnlock()
 	if active == nil {
 		return RecordingResult{}, ErrNotRecording
@@ -167,6 +188,11 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 		sampleCount = max(len(mic), len(speaker))
 	}
 
+	wavBytes, procErr := ProcessDualChannelWAV(wavBytes, procOpts)
+	if procErr != nil {
+		return RecordingResult{}, procErr
+	}
+
 	if err := s.fs.WriteFileAtomic(ctx, active.assetPath, wavBytes, ports.WriteScopeUser); err != nil {
 		return RecordingResult{}, err
 	}
@@ -177,7 +203,7 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 		}
 	}
 
-	stoppedAt := s.clock.Now().UTC()
+	stoppedAt := s.clock.Now()
 
 	return RecordingResult{
 		AssetPath:   active.assetPath,
@@ -257,7 +283,8 @@ func (s *Service) linkAudioInEvent(ctx context.Context, eventPath, assetPath str
 }
 
 func upsertAudioFrontmatter(raw, assetPath string) string {
-	audioLine := fmt.Sprintf(`audio: "[[%s]]"`, assetPath)
+	audioItem := fmt.Sprintf(`"[[%s]]"`, assetPath)
+	audioLine := fmt.Sprintf(`audio: %s`, audioItem)
 	norm := strings.ReplaceAll(raw, "\r\n", "\n")
 	if !strings.HasPrefix(norm, "---\n") {
 		return "---\n" + audioLine + "\n---\n\n" + strings.TrimPrefix(norm, "\n")
@@ -277,22 +304,171 @@ func upsertAudioFrontmatter(raw, assetPath string) string {
 		return "---\n" + audioLine + "\n---\n\n" + strings.TrimPrefix(norm, "\n")
 	}
 
-	fmLines := lines[:endIdx:endIdx]
-	replaced := false
+	fmLines := append([]string(nil), lines[:endIdx]...)
+	audioIdx := -1
 	for i, line := range fmLines {
 		if strings.HasPrefix(strings.TrimSpace(line), "audio:") {
-			fmLines[i] = audioLine
-			replaced = true
+			audioIdx = i
 			break
 		}
 	}
-	if !replaced {
+
+	if audioIdx < 0 {
 		fmLines = append(fmLines, audioLine)
+	} else {
+		existingRest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(fmLines[audioIdx]), "audio:"))
+		var items []string
+		insertEnd := audioIdx + 1
+		if existingRest != "" {
+			items = append(items, existingRest)
+		} else {
+			for j := audioIdx + 1; j < len(fmLines); j++ {
+				t := strings.TrimSpace(fmLines[j])
+				if strings.HasPrefix(t, "- ") {
+					items = append(items, strings.TrimSpace(strings.TrimPrefix(t, "- ")))
+					insertEnd = j + 1
+				} else if t == "" {
+					insertEnd = j + 1
+				} else {
+					break
+				}
+			}
+		}
+
+		alreadyPresent := false
+		for _, it := range items {
+			unquoted := strings.Trim(it, `"'`)
+			if unquoted == fmt.Sprintf("[[%s]]", assetPath) || unquoted == assetPath {
+				alreadyPresent = true
+				break
+			}
+		}
+		if !alreadyPresent {
+			items = append(items, audioItem)
+		}
+
+		var replacement []string
+		if len(items) == 1 {
+			replacement = []string{fmt.Sprintf("audio: %s", items[0])}
+		} else {
+			replacement = make([]string, 0, 1+len(items))
+			replacement = append(replacement, "audio:")
+			for _, it := range items {
+				if !strings.HasPrefix(it, `"`) && !strings.HasPrefix(it, `'`) {
+					it = fmt.Sprintf(`"%s"`, it)
+				}
+				replacement = append(replacement, "  - "+it)
+			}
+		}
+
+		updated := make([]string, 0, len(fmLines)-insertEnd+audioIdx+len(replacement))
+		updated = append(updated, fmLines[:audioIdx]...)
+		updated = append(updated, replacement...)
+		updated = append(updated, fmLines[insertEnd:]...)
+		fmLines = updated
 	}
 
 	var b strings.Builder
 	b.WriteString("---\n")
 	for _, line := range fmLines {
+		b.WriteString(line)
+		b.WriteByte('\n')
+	}
+	b.WriteString(strings.Join(lines[endIdx:], "\n"))
+	return b.String()
+}
+
+// RemoveAudioFromFrontmatter removes assetPath from an Event's YAML `audio:`
+// scalar or list field, collapsing a remaining 1-item list back to scalar form.
+func RemoveAudioFromFrontmatter(raw, assetPath string) string {
+	norm := strings.ReplaceAll(raw, "\r\n", "\n")
+	if !strings.HasPrefix(norm, "---\n") {
+		return raw
+	}
+	rest := norm[4:]
+	lines := strings.Split(rest, "\n")
+	endIdx := -1
+	for i, line := range lines {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "---" || trimmed == "..." {
+			endIdx = i
+			break
+		}
+	}
+	if endIdx < 0 {
+		return raw
+	}
+
+	fmLines := append([]string(nil), lines[:endIdx]...)
+	audioIdx := -1
+	for i, line := range fmLines {
+		if strings.HasPrefix(strings.TrimSpace(line), "audio:") {
+			audioIdx = i
+			break
+		}
+	}
+	if audioIdx < 0 {
+		return raw
+	}
+
+	existingRest := strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(fmLines[audioIdx]), "audio:"))
+	var items []string
+	insertEnd := audioIdx + 1
+	if existingRest != "" {
+		items = append(items, existingRest)
+	} else {
+		for j := audioIdx + 1; j < len(fmLines); j++ {
+			t := strings.TrimSpace(fmLines[j])
+			if strings.HasPrefix(t, "- ") {
+				items = append(items, strings.TrimSpace(strings.TrimPrefix(t, "- ")))
+				insertEnd = j + 1
+			} else if t == "" {
+				insertEnd = j + 1
+			} else {
+				break
+			}
+		}
+	}
+
+	targetWiki := fmt.Sprintf("[[%s]]", assetPath)
+	kept := make([]string, 0, len(items))
+	for _, it := range items {
+		unquoted := strings.Trim(it, `"'`)
+		if unquoted == targetWiki || unquoted == assetPath {
+			continue
+		}
+		kept = append(kept, it)
+	}
+
+	var replacement []string
+	switch len(kept) {
+	case 0:
+		replacement = nil
+	case 1:
+		it := kept[0]
+		if !strings.HasPrefix(it, `"`) && !strings.HasPrefix(it, `'`) {
+			it = fmt.Sprintf(`"%s"`, it)
+		}
+		replacement = []string{"audio: " + it}
+	default:
+		replacement = make([]string, 0, 1+len(kept))
+		replacement = append(replacement, "audio:")
+		for _, it := range kept {
+			if !strings.HasPrefix(it, `"`) && !strings.HasPrefix(it, `'`) {
+				it = fmt.Sprintf(`"%s"`, it)
+			}
+			replacement = append(replacement, "  - "+it)
+		}
+	}
+
+	updated := make([]string, 0, len(fmLines)-(insertEnd-audioIdx)+len(replacement))
+	updated = append(updated, fmLines[:audioIdx]...)
+	updated = append(updated, replacement...)
+	updated = append(updated, fmLines[insertEnd:]...)
+
+	var b strings.Builder
+	b.WriteString("---\n")
+	for _, line := range updated {
 		b.WriteString(line)
 		b.WriteByte('\n')
 	}

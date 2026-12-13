@@ -295,4 +295,113 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     fireEvent.click(moveBtn);
     expect(onChangeMindsDir).toHaveBeenCalledWith("/home/user/NewBrainDump", true);
   });
+
+  it("renders Speech-to-Text provider selector and Whisper models in the AI tab", async () => {
+    const onInstallWhisperModel = vi.fn().mockResolvedValue(undefined);
+    const onSaveSTTSettings = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="ai"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={vi.fn()}
+        sttStatus={{
+          sttProvider: "local-whisper",
+          whisperBin: "whisper-cli",
+          whisperBinDetected: "whisper-cli",
+          whisperModel: "",
+          modelsDir: "/data/models/whisper",
+          hasSavedApiKey: false,
+          models: [
+            {
+              id: "base.en",
+              name: "Whisper Base (English)",
+              description: "Balanced (~142 MB)",
+              filename: "ggml-base.en.bin",
+              installed: false,
+              active: false,
+            },
+          ],
+        }}
+        onInstallWhisperModel={onInstallWhisperModel}
+        onSaveSTTSettings={onSaveSTTSettings}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText(/\/data\/models\/whisper/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Install & Use" }));
+    expect(onInstallWhisperModel).toHaveBeenCalledWith("base.en");
+
+    fireEvent.change(screen.getByLabelText("Speech-to-Text Provider"), {
+      target: { value: "deepgram" },
+    });
+    expect(onSaveSTTSettings).toHaveBeenCalledWith("deepgram", "", "");
+  });
+
+  it("allows configuring custom cloud STT model and API key for Gemini", async () => {
+    const onSaveSTTSettings = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="ai"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={vi.fn()}
+        sttStatus={{
+          sttProvider: "gemini",
+          sttModel: "",
+          defaultSttModel: "gemini-3.5-flash-lite",
+          whisperBin: "",
+          whisperBinDetected: "",
+          whisperModel: "",
+          modelsDir: "/data/models/whisper",
+          hasSavedApiKey: true,
+          models: [],
+        }}
+        onSaveSTTSettings={onSaveSTTSettings}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const modelInput = screen.getByLabelText("Cloud STT Model") as HTMLInputElement;
+    expect(modelInput.placeholder).toContain("gemini-3.5-flash-lite");
+
+    fireEvent.change(modelInput, { target: { value: "gemini-2.5-pro" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save Cloud Settings" }));
+    expect(onSaveSTTSettings).toHaveBeenCalledWith("gemini", "", "gemini-2.5-pro");
+  });
+
+  it("renders audio echo cancellation toggles in the General tab and persists changes", async () => {
+    const onSaveAudioSettings = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="general"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={vi.fn()}
+        audioSettings={{ echoCancellation: true, residualEchoSuppression: true }}
+        onSaveAudioSettings={onSaveAudioSettings}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const aecToggle = screen.getByLabelText("Acoustic echo cancellation (NLMS)") as HTMLInputElement;
+    const residualToggle = screen.getByLabelText("Residual echo suppression") as HTMLInputElement;
+    expect(aecToggle.checked).toBe(true);
+    expect(residualToggle.checked).toBe(true);
+    expect(residualToggle.disabled).toBe(false);
+
+    fireEvent.click(residualToggle);
+    expect(onSaveAudioSettings).toHaveBeenCalledWith({
+      echoCancellation: true,
+      residualEchoSuppression: false,
+    });
+
+    fireEvent.click(aecToggle);
+    expect(onSaveAudioSettings).toHaveBeenCalledWith({
+      echoCancellation: false,
+      residualEchoSuppression: true,
+    });
+  });
 });

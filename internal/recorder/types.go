@@ -64,6 +64,23 @@ type Deps struct {
 	Clock         ports.Clock
 	EventBus      ports.WindowEventBus
 	SampleRate    int
+	Processing    *ProcessingOptions
+}
+
+// ProcessingOptions controls optional post-capture audio processing such as
+// acoustic echo cancellation and residual echo suppression.
+type ProcessingOptions struct {
+	EchoCancellation        bool `json:"echoCancellation"`
+	ResidualEchoSuppression bool `json:"residualEchoSuppression"`
+}
+
+// DefaultProcessingOptions returns default audio processing preferences with
+// both acoustic echo cancellation and residual echo suppression enabled.
+func DefaultProcessingOptions() ProcessingOptions {
+	return ProcessingOptions{
+		EchoCancellation:        true,
+		ResidualEchoSuppression: true,
+	}
 }
 
 // RecordingStatus describes the current state of the recorder service.

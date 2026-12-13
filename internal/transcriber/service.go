@@ -83,7 +83,7 @@ func (s *Service) TranscribeAndAppend(ctx context.Context, audioRelPath, eventRe
 		return TranscriptResult{}, err
 	}
 
-	result, err := s.transcriber.Transcribe(ctx, path.Base(cleanAudio), audioBytes)
+	result, err := s.transcribeAudioWithDiarization(ctx, path.Base(cleanAudio), audioBytes)
 	if err != nil {
 		s.emitFailure(cleanAudio, cleanEvent, err)
 		return TranscriptResult{}, err
@@ -136,7 +136,11 @@ func formatTranscriptSection(result TranscriptResult) string {
 			if text == "" {
 				continue
 			}
-			b.WriteString(fmt.Sprintf("- **[%s]** %s\n", formatMMSS(seg.StartSec), text))
+			if seg.Speaker != "" {
+				b.WriteString(fmt.Sprintf("- **[%s] %s:** %s\n", formatMMSS(seg.StartSec), seg.Speaker, text))
+			} else {
+				b.WriteString(fmt.Sprintf("- **[%s]** %s\n", formatMMSS(seg.StartSec), text))
+			}
 		}
 		return b.String()
 	}
@@ -147,6 +151,66 @@ func formatTranscriptSection(result TranscriptResult) string {
 		b.WriteByte('\n')
 	}
 	return b.String()
+}
+
+func (s *Service) transcribeAudioWithDiarization(ctx context.Context, filename string, audioBytes []byte) (TranscriptResult, error) {
+	split := splitDualChannelWAV(audioBytes)
+	if !split.isStereo || (!split.micActive && !split.spkActive) {
+		return s.transcriber.Transcribe(ctx, filename, audioBytes)
+	}
+
+	var micSegs, spkSegs []Segment
+	var textParts []string
+	var provider, model string
+
+	if split.micActive {
+		res, err := s.transcriber.Transcribe(ctx, "mic-"+filename, split.micWAV)
+		if err != nil {
+			return TranscriptResult{}, err
+		}
+		provider, model = res.Provider, res.Model
+		if len(res.Segments) > 0 {
+			for _, seg := range res.Segments {
+				if strings.TrimSpace(seg.Text) == "" {
+					continue
+				}
+				seg.Speaker = "Me"
+				micSegs = append(micSegs, seg)
+				textParts = append(textParts, strings.TrimSpace(seg.Text))
+			}
+		} else if t := strings.TrimSpace(res.Text); t != "" {
+			micSegs = append(micSegs, Segment{StartSec: 0, Text: t, Speaker: "Me"})
+			textParts = append(textParts, t)
+		}
+	}
+
+	if split.spkActive {
+		res, err := s.transcriber.Transcribe(ctx, "speaker-"+filename, split.speakerWAV)
+		if err != nil {
+			return TranscriptResult{}, err
+		}
+		if provider == "" {
+			provider, model = res.Provider, res.Model
+		}
+		if len(res.Segments) > 0 {
+			spkSegs = diarizeSpeakerSegments(res.Segments, split.speakerPCM, split.sampleRate)
+			for _, seg := range spkSegs {
+				if t := strings.TrimSpace(seg.Text); t != "" {
+					textParts = append(textParts, t)
+				}
+			}
+		} else if t := strings.TrimSpace(res.Text); t != "" {
+			spkSegs = []Segment{{StartSec: 0, Text: t, Speaker: "Speaker 1"}}
+			textParts = append(textParts, t)
+		}
+	}
+
+	return TranscriptResult{
+		Text:     strings.Join(textParts, " "),
+		Segments: mergeTranscriptSegments(micSegs, spkSegs),
+		Provider: provider,
+		Model:    model,
+	}, nil
 }
 
 func formatMMSS(sec float64) string {

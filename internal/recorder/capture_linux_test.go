@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	"os"
+	"os/exec"
 	"reflect"
 	"sync"
 	"testing"
@@ -214,7 +215,7 @@ func TestStopProcess_TimeoutEscalatesToKill(t *testing.T) {
 		blockWait: make(chan struct{}),
 		waitErr:   errors.New("signal: killed"),
 	}
-	err := stopProcess(proc, 20*time.Millisecond)
+	err := stopProcess(proc, 20*time.Millisecond, "")
 	if err == nil {
 		t.Fatalf("expected timeout/kill error from stopProcess")
 	}
@@ -346,5 +347,79 @@ func TestOSCaptureDriver_StopToWAV_StreamsLargeCapture(t *testing.T) {
 	gotData := binary.LittleEndian.Uint32(hdr[40:44])
 	if gotData != uint32(micSamples*wavBytesPerFrame) || gotRIFF != 36+gotData {
 		t.Fatalf("header sizes mismatch: riff=%d data=%d", gotRIFF, gotData)
+	}
+}
+
+func TestStopProcess_TreatsInterruptExitWithNoStderrAsClean(t *testing.T) {
+	t.Parallel()
+	cmd := exec.Command("sh", "-c", "exit 130")
+	exitErr := cmd.Run()
+	if exitErr == nil {
+		t.Fatal("expected non-zero exit error")
+	}
+
+	p := &fakeCaptureProcess{waitErr: exitErr}
+	if err := stopProcess(p, 100*time.Millisecond, ""); err != nil {
+		t.Fatalf("stopProcess(exit 130, empty stderr) = %v, want nil", err)
+	}
+
+	// Real failure with stderr output must still return an error.
+	if err := stopProcess(p, 100*time.Millisecond, "pw_context_connect() failed"); err == nil {
+		t.Fatal("expected error when stderr is non-empty")
+	}
+}
+
+func TestStreamDualChannelWAVWithGain_BoostsFaintChannelsWithoutClippingSilence(t *testing.T) {
+	t.Parallel()
+
+	// Faint mic (peak 2000) and near-silent speaker (peak 10)
+	micRaw := make([]byte, 8)
+	spkRaw := make([]byte, 8)
+	negMic, negSpk := int16(-2000), int16(-10)
+	binary.LittleEndian.PutUint16(micRaw[0:2], uint16(2000))
+	binary.LittleEndian.PutUint16(micRaw[2:4], uint16(negMic))
+	binary.LittleEndian.PutUint16(spkRaw[0:2], uint16(10))
+	binary.LittleEndian.PutUint16(spkRaw[2:4], uint16(negSpk))
+
+	micGain, err := computePCM16Gain(bytes.NewReader(micRaw))
+	if err != nil {
+		t.Fatalf("computePCM16Gain(mic): %v", err)
+	}
+	if micGain < 10.0 || micGain > 12.0 {
+		t.Fatalf("micGain = %v, want ~11.58 (capped at 12.0)", micGain)
+	}
+
+	spkGain, err := computePCM16Gain(bytes.NewReader(spkRaw))
+	if err != nil {
+		t.Fatalf("computePCM16Gain(spk): %v", err)
+	}
+	if spkGain != 1.0 {
+		t.Fatalf("spkGain = %v, want 1.0 for noise-floor signal", spkGain)
+	}
+
+	tmp, err := os.CreateTemp("", "norm-wav-*.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		_ = tmp.Close()
+		_ = os.Remove(tmp.Name())
+	}()
+
+	if _, _, err := StreamDualChannelWAVWithGain(tmp, bytes.NewReader(micRaw), bytes.NewReader(spkRaw), 16000, micGain, spkGain); err != nil {
+		t.Fatalf("StreamDualChannelWAVWithGain: %v", err)
+	}
+	_, _ = tmp.Seek(wavHeaderSize, io.SeekStart)
+	var frame [4]byte
+	if _, err := io.ReadFull(tmp, frame[:]); err != nil {
+		t.Fatal(err)
+	}
+	gotMic := int16(binary.LittleEndian.Uint16(frame[0:2]))
+	gotSpk := int16(binary.LittleEndian.Uint16(frame[2:4]))
+	if gotMic < 20000 {
+		t.Fatalf("normalized mic sample = %d, want >= 20000", gotMic)
+	}
+	if gotSpk != 10 {
+		t.Fatalf("noise-floor speaker sample = %d, want unchanged 10", gotSpk)
 	}
 }

@@ -105,4 +105,30 @@ describe("highlightExtension — Colored & Obsidian Highlights", () => {
 
     view.destroy();
   });
+
+  it("forces dark readable text color on highlighted spans even inside light-colored theme elements", () => {
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "==highlighted heading==",
+        extensions: [
+          EditorView.theme({
+            ".cm-line": { color: "#ffffff" },
+          }),
+          highlightExtension(),
+        ],
+      }),
+      parent,
+    });
+
+    const el = parent.querySelector(".cm-bd-highlight") as HTMLElement | null;
+    expect(el).not.toBeNull();
+    const styleTexts = Array.from(document.querySelectorAll("style"))
+      .map((s) => s.textContent ?? "")
+      .join("\n");
+    expect(styleTexts).toMatch(/\.cm-bd-highlight[^}]*#1a1d23\s*!important/);
+
+    view.destroy();
+  });
 });

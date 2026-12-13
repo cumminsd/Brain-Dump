@@ -5,6 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"time"
@@ -35,15 +38,18 @@ type TranscriberFactory func(ctx context.Context, secrets ports.SecretStore) (tr
 // AIProviderFactory constructs an AIProvider from non-secret settings and SecretStore.
 type AIProviderFactory func(ctx context.Context, cfg AISettingsDTO, secrets ports.SecretStore) (ai.AIProvider, error)
 
-// AISettingsDTO stores non-secret AI/STT configuration for a Mind.
+// AISettingsDTO stores non-secret AI/STT/audio configuration for a Mind.
 type AISettingsDTO struct {
-	Provider       string `json:"provider"`
-	Endpoint       string `json:"endpoint"`
-	Model          string `json:"model"`
-	STTProvider    string `json:"sttProvider"`
-	WhisperBin     string `json:"whisperBin"`
-	WhisperModel   string `json:"whisperModel"`
-	HasSavedAPIKey bool   `json:"hasSavedApiKey"`
+	Provider                string `json:"provider"`
+	Endpoint                string `json:"endpoint"`
+	Model                   string `json:"model"`
+	STTProvider             string `json:"sttProvider"`
+	STTModel                string `json:"sttModel,omitempty"`
+	WhisperBin              string `json:"whisperBin"`
+	WhisperModel            string `json:"whisperModel"`
+	HasSavedAPIKey          bool   `json:"hasSavedApiKey"`
+	EchoCancellation        *bool  `json:"echoCancellation,omitempty"`
+	ResidualEchoSuppression *bool  `json:"residualEchoSuppression,omitempty"`
 }
 
 func aiAPIKeySecretKey(mindID, provider string) string {
@@ -148,6 +154,8 @@ func (s *WorkspaceService) StartRecording(ctx context.Context, eventRelPath stri
 		return recorder.RecordingStatus{}, err
 	}
 
+	procOpts := s.loadAudioProcessingOptions(ctx, active.FS, active.Manifest.MindID)
+
 	s.mediaMu.Lock()
 	defer s.mediaMu.Unlock()
 
@@ -167,12 +175,15 @@ func (s *WorkspaceService) StartRecording(ctx context.Context, eventRelPath stri
 			CaptureDriver: drv,
 			Clock:         s.clock,
 			EventBus:      s.bus,
+			Processing:    &procOpts,
 		})
 		if newErr != nil {
 			return recorder.RecordingStatus{}, newErr
 		}
 		s.activeRecorder = svc
 		s.activeRecorderMind = active.Manifest.MindID
+	} else {
+		s.activeRecorder.SetProcessingOptions(procOpts)
 	}
 
 	st, err := s.activeRecorder.StartRecording(ctx, eventRelPath)
@@ -254,6 +265,372 @@ func (s *WorkspaceService) TranscribeRecording(ctx context.Context, audioRelPath
 	return res, nil
 }
 
+// DeleteEventRecording removes an audio recording link from an Event's frontmatter
+// and permanently deletes the audio file from assets/audio/.
+func (s *WorkspaceService) DeleteEventRecording(ctx context.Context, audioRelPath, eventRelPath string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	cleanAudio, err := ports.NormalizeMindPath(audioRelPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(cleanAudio, "assets/audio/") {
+		return fmt.Errorf("invalid audio recording path: %q", audioRelPath)
+	}
+	cleanEvent, err := ports.NormalizeEventPath(eventRelPath)
+	if err != nil {
+		return err
+	}
+
+	raw, err := active.FS.ReadFile(ctx, cleanEvent)
+	if err != nil {
+		return err
+	}
+	updated := recorder.RemoveAudioFromFrontmatter(string(raw), cleanAudio)
+	if updated != string(raw) {
+		if err := active.FS.WriteFileAtomic(ctx, cleanEvent, []byte(updated), ports.WriteScopeEventEngine); err != nil {
+			return err
+		}
+	}
+
+	if err := active.FS.Remove(ctx, cleanAudio, ports.WriteScopeUser); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
+		return err
+	}
+
+	s.search.removeFiles(ctx, active, cleanAudio)
+	s.search.indexFiles(ctx, active, cleanEvent)
+	s.recordPendingDeletes(ctx, active, cleanAudio)
+	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
+	return nil
+}
+
+// WhisperModelStatus describes an available or installed GGML Whisper model.
+type WhisperModelStatus struct {
+	ID          string `json:"id"`
+	Name        string `json:"name"`
+	Description string `json:"description"`
+	Filename    string `json:"filename"`
+	Installed   bool   `json:"installed"`
+	Active      bool   `json:"active"`
+}
+
+// STTStatus describes the Speech-to-Text provider and local Whisper model state.
+type STTStatus struct {
+	STTProvider        string               `json:"sttProvider"`
+	STTModel           string               `json:"sttModel"`
+	DefaultSTTModel    string               `json:"defaultSttModel"`
+	EmbeddedWhisper    bool                 `json:"embeddedWhisper"`
+	WhisperBin         string               `json:"whisperBin"`
+	WhisperBinDetected string               `json:"whisperBinDetected"`
+	WhisperModel       string               `json:"whisperModel"`
+	ModelsDir          string               `json:"modelsDir"`
+	HasSavedAPIKey     bool                 `json:"hasSavedApiKey"`
+	Models             []WhisperModelStatus `json:"models"`
+}
+
+func (s *WorkspaceService) whisperModelsDir() string {
+	if s.search == nil {
+		return ""
+	}
+	return transcriber.WhisperModelsDir(s.search.modelsDir)
+}
+
+func (s *WorkspaceService) activeWhisperModelPath() string {
+	if s.search == nil || strings.TrimSpace(s.search.modelsDir) == "" {
+		return ""
+	}
+	activeFile := filepath.Join(transcriber.WhisperModelsDir(s.search.modelsDir), "active.txt")
+	raw, err := os.ReadFile(activeFile)
+	if err != nil {
+		return ""
+	}
+	activeID := strings.TrimSpace(string(raw))
+	for _, spec := range transcriber.DefaultWhisperModels() {
+		if spec.ID == activeID && transcriber.IsWhisperModelInstalled(s.search.modelsDir, spec) {
+			return transcriber.WhisperModelPath(s.search.modelsDir, spec)
+		}
+	}
+	return ""
+}
+
+// GetAudioSettings returns the active Mind's audio recording post-processing preferences.
+func (s *WorkspaceService) GetAudioSettings(ctx context.Context) (recorder.ProcessingOptions, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return recorder.ProcessingOptions{}, err
+	}
+	return s.loadAudioProcessingOptions(ctx, active.FS, active.Manifest.MindID), nil
+}
+
+// SaveAudioSettings updates the active Mind's audio recording post-processing preferences
+// and applies them to any active recorder session.
+func (s *WorkspaceService) SaveAudioSettings(ctx context.Context, opts recorder.ProcessingOptions) (recorder.ProcessingOptions, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return recorder.ProcessingOptions{}, err
+	}
+	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
+	if err != nil {
+		return recorder.ProcessingOptions{}, err
+	}
+	ec := opts.EchoCancellation
+	res := opts.ResidualEchoSuppression
+	cfg.EchoCancellation = &ec
+	cfg.ResidualEchoSuppression = &res
+	if err := s.SaveAISettings(ctx, cfg, ""); err != nil {
+		return recorder.ProcessingOptions{}, err
+	}
+
+	s.mediaMu.Lock()
+	if s.activeRecorder != nil && s.activeRecorderMind == active.Manifest.MindID {
+		s.activeRecorder.SetProcessingOptions(opts)
+	}
+	s.mediaMu.Unlock()
+
+	return opts, nil
+}
+
+func (s *WorkspaceService) loadAudioProcessingOptions(ctx context.Context, fs ports.MindFS, mindID string) recorder.ProcessingOptions {
+	opts := recorder.DefaultProcessingOptions()
+	cfg, err := s.loadAISettingsForMind(ctx, fs, mindID, false, true)
+	if err != nil {
+		return opts
+	}
+	if cfg.EchoCancellation != nil {
+		opts.EchoCancellation = *cfg.EchoCancellation
+	}
+	if cfg.ResidualEchoSuppression != nil {
+		opts.ResidualEchoSuppression = *cfg.ResidualEchoSuppression
+	}
+	return opts
+}
+
+// GetSTTStatus returns the active Mind's Speech-to-Text configuration and installed Whisper models.
+func (s *WorkspaceService) GetSTTStatus(ctx context.Context) (STTStatus, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	stt := strings.ToLower(strings.TrimSpace(cfg.STTProvider))
+	if stt == "" {
+		stt = transcriber.ProviderLocalWhisper
+	}
+
+	hasKey := false
+	if stt != transcriber.ProviderLocalWhisper && s.secrets != nil {
+		if v, secErr := s.secrets.GetSecret(ctx, aiAPIKeySecretKey(active.Manifest.MindID, stt)); secErr == nil && strings.TrimSpace(v) != "" {
+			hasKey = true
+		}
+	}
+
+	sharedModelsDir := ""
+	if s.search != nil {
+		sharedModelsDir = s.search.modelsDir
+	}
+	activeModel := strings.TrimSpace(cfg.WhisperModel)
+	if activeModel == "" {
+		activeModel = s.activeWhisperModelPath()
+	}
+
+	catalog := transcriber.DefaultWhisperModels()
+	models := make([]WhisperModelStatus, 0, len(catalog))
+	for _, spec := range catalog {
+		installed := transcriber.IsWhisperModelInstalled(sharedModelsDir, spec)
+		specPath := transcriber.WhisperModelPath(sharedModelsDir, spec)
+		models = append(models, WhisperModelStatus{
+			ID:          spec.ID,
+			Name:        spec.Name,
+			Description: spec.Description,
+			Filename:    spec.Filename,
+			Installed:   installed,
+			Active:      installed && specPath != "" && activeModel == specPath,
+		})
+	}
+
+	return STTStatus{
+		STTProvider:        stt,
+		STTModel:           strings.TrimSpace(cfg.STTModel),
+		DefaultSTTModel:    transcriber.DefaultCloudSTTModel(stt),
+		EmbeddedWhisper:    transcriber.EmbeddedWhisperAvailable(),
+		WhisperBin:         strings.TrimSpace(cfg.WhisperBin),
+		WhisperBinDetected: transcriber.DetectWhisperBinary(exec.LookPath),
+		WhisperModel:       activeModel,
+		ModelsDir:          s.whisperModelsDir(),
+		HasSavedAPIKey:     hasKey,
+		Models:             models,
+	}, nil
+}
+
+// SaveSTTSettings updates the Speech-to-Text provider, optional cloud API key, and optional cloud model.
+func (s *WorkspaceService) SaveSTTSettings(ctx context.Context, sttProvider, apiKey, sttModel string) (STTStatus, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	stt := strings.ToLower(strings.TrimSpace(sttProvider))
+	if stt == "" {
+		stt = transcriber.ProviderLocalWhisper
+	}
+	switch stt {
+	case transcriber.ProviderLocalWhisper, transcriber.ProviderOpenAI, transcriber.ProviderDeepgram, transcriber.ProviderGemini:
+	default:
+		return STTStatus{}, fmt.Errorf("%w: %q", transcriber.ErrUnsupportedProvider, sttProvider)
+	}
+
+	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	prevProvider := strings.ToLower(strings.TrimSpace(cfg.STTProvider))
+	cfg.STTProvider = stt
+	trimmedModel := strings.TrimSpace(sttModel)
+	if stt != prevProvider && trimmedModel == "" {
+		cfg.STTModel = ""
+	} else {
+		cfg.STTModel = trimmedModel
+	}
+	if stt == transcriber.ProviderLocalWhisper && strings.TrimSpace(cfg.WhisperBin) == "" {
+		cfg.WhisperBin = transcriber.DetectWhisperBinary(exec.LookPath)
+	}
+	if strings.TrimSpace(apiKey) != "" && stt != transcriber.ProviderLocalWhisper {
+		if err := s.secrets.SetSecret(ctx, aiAPIKeySecretKey(active.Manifest.MindID, stt), strings.TrimSpace(apiKey)); err != nil {
+			return STTStatus{}, err
+		}
+	}
+	if err := s.SaveAISettings(ctx, cfg, ""); err != nil {
+		return STTStatus{}, err
+	}
+	return s.GetSTTStatus(ctx)
+}
+
+// InstallWhisperModel downloads a curated GGML Whisper model into modelsDir/whisper/ and activates it.
+func (s *WorkspaceService) InstallWhisperModel(ctx context.Context, modelID string) (STTStatus, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	if s.search == nil || strings.TrimSpace(s.search.modelsDir) == "" {
+		return STTStatus{}, errors.New("models directory is not configured")
+	}
+	var found *transcriber.WhisperModelSpec
+	for _, spec := range transcriber.DefaultWhisperModels() {
+		if spec.ID == strings.TrimSpace(modelID) {
+			cp := spec
+			found = &cp
+			break
+		}
+	}
+	if found == nil {
+		return STTStatus{}, fmt.Errorf("unknown whisper model %q", modelID)
+	}
+	client := s.search.modelHTTPClient
+	if client == nil {
+		client = &http.Client{Timeout: 5 * time.Minute}
+	}
+	destPath, err := transcriber.DownloadWhisperModel(ctx, client, s.search.modelsDir, *found)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	_ = os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(found.ID+"\n"), 0o644)
+
+	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	cfg.STTProvider = transcriber.ProviderLocalWhisper
+	if strings.TrimSpace(cfg.WhisperBin) == "" {
+		cfg.WhisperBin = transcriber.DetectWhisperBinary(exec.LookPath)
+	}
+	cfg.WhisperModel = destPath
+	if err := s.SaveAISettings(ctx, cfg, ""); err != nil {
+		return STTStatus{}, err
+	}
+	return s.GetSTTStatus(ctx)
+}
+
+// SelectWhisperModel activates an installed curated Whisper model for the active Mind.
+func (s *WorkspaceService) SelectWhisperModel(ctx context.Context, modelID string) (STTStatus, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	if s.search == nil || strings.TrimSpace(s.search.modelsDir) == "" {
+		return STTStatus{}, errors.New("models directory is not configured")
+	}
+	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
+	if err != nil {
+		return STTStatus{}, err
+	}
+
+	trimmed := strings.TrimSpace(modelID)
+	if trimmed == "" {
+		_ = os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(""), 0o644)
+		cfg.WhisperModel = ""
+	} else {
+		var found *transcriber.WhisperModelSpec
+		for _, spec := range transcriber.DefaultWhisperModels() {
+			if spec.ID == trimmed {
+				cp := spec
+				found = &cp
+				break
+			}
+		}
+		if found == nil || !transcriber.IsWhisperModelInstalled(s.search.modelsDir, *found) {
+			return STTStatus{}, fmt.Errorf("whisper model %q is not installed", trimmed)
+		}
+		_ = os.MkdirAll(s.whisperModelsDir(), 0o750)
+		_ = os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(found.ID+"\n"), 0o644)
+		cfg.STTProvider = transcriber.ProviderLocalWhisper
+		if strings.TrimSpace(cfg.WhisperBin) == "" {
+			cfg.WhisperBin = transcriber.DetectWhisperBinary(exec.LookPath)
+		}
+		cfg.WhisperModel = transcriber.WhisperModelPath(s.search.modelsDir, *found)
+	}
+	if err := s.SaveAISettings(ctx, cfg, ""); err != nil {
+		return STTStatus{}, err
+	}
+	return s.GetSTTStatus(ctx)
+}
+
+// RemoveWhisperModel deletes an installed curated Whisper model from disk.
+func (s *WorkspaceService) RemoveWhisperModel(ctx context.Context, modelID string) (STTStatus, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return STTStatus{}, err
+	}
+	if s.search == nil || strings.TrimSpace(s.search.modelsDir) == "" {
+		return STTStatus{}, errors.New("models directory is not configured")
+	}
+	var found *transcriber.WhisperModelSpec
+	for _, spec := range transcriber.DefaultWhisperModels() {
+		if spec.ID == strings.TrimSpace(modelID) {
+			cp := spec
+			found = &cp
+			break
+		}
+	}
+	if found == nil {
+		return STTStatus{}, fmt.Errorf("unknown whisper model %q", modelID)
+	}
+	removedPath := transcriber.WhisperModelPath(s.search.modelsDir, *found)
+	if err := transcriber.RemoveWhisperModel(s.search.modelsDir, *found); err != nil {
+		return STTStatus{}, err
+	}
+	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
+	if err == nil && cfg.WhisperModel == removedPath {
+		cfg.WhisperModel = ""
+		_ = os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(""), 0o644)
+		_ = s.SaveAISettings(ctx, cfg, "")
+	}
+	return s.GetSTTStatus(ctx)
+}
+
 func (s *WorkspaceService) transcriberServiceForMind(ctx context.Context, active *mind.Mind) (*transcriber.Service, error) {
 	s.mediaMu.Lock()
 	factory := s.transcriberFactory
@@ -297,7 +674,21 @@ func (s *WorkspaceService) defaultTranscriber(_ context.Context, mindID string, 
 	stt := strings.ToLower(strings.TrimSpace(cfg.STTProvider))
 	switch stt {
 	case "", transcriber.ProviderLocalWhisper, "whisper.cpp", "local":
-		bin, err := validateMindWhisperBin(cfg.WhisperBin)
+		modelPath := strings.TrimSpace(cfg.WhisperModel)
+		if modelPath == "" {
+			modelPath = s.activeWhisperModelPath()
+		}
+		if transcriber.EmbeddedWhisperAvailable() && strings.TrimSpace(cfg.WhisperBin) == "" {
+			return transcriber.NewEmbeddedWhisperAdapter(modelPath)
+		}
+		binRaw := strings.TrimSpace(cfg.WhisperBin)
+		if binRaw == "" {
+			binRaw = transcriber.DetectWhisperBinary(exec.LookPath)
+		}
+		if binRaw == "" {
+			return nil, fmt.Errorf("%w: whisper.cpp binary (whisper-cli or whisper-cpp) not found in PATH — install whisper.cpp or select a cloud STT provider in Preferences", transcriber.ErrInvalidConfig)
+		}
+		bin, err := validateMindWhisperBin(binRaw)
 		if err != nil {
 			return nil, err
 		}
@@ -307,11 +698,12 @@ func (s *WorkspaceService) defaultTranscriber(_ context.Context, mindID string, 
 		}
 		return transcriber.NewLocalWhisperAdapter(transcriber.LocalWhisperConfig{
 			BinaryPath: bin,
-			ModelPath:  cfg.WhisperModel,
+			ModelPath:  modelPath,
 		}, runner)
 	default:
 		return transcriber.NewCloudSTTAdapter(transcriber.CloudSTTConfig{
 			Provider:  stt,
+			Model:     strings.TrimSpace(cfg.STTModel),
 			SecretKey: aiAPIKeySecretKey(mindID, stt),
 		}, s.secrets, s.httpClient)
 	}
@@ -378,6 +770,17 @@ func (s *WorkspaceService) SaveAISettings(ctx context.Context, cfg AISettingsDTO
 			return err
 		}
 	}
+	if cfg.EchoCancellation == nil || cfg.ResidualEchoSuppression == nil {
+		if existing, loadErr := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true); loadErr == nil {
+			if cfg.EchoCancellation == nil {
+				cfg.EchoCancellation = existing.EchoCancellation
+			}
+			if cfg.ResidualEchoSuppression == nil {
+				cfg.ResidualEchoSuppression = existing.ResidualEchoSuppression
+			}
+		}
+	}
+
 	cfg.HasSavedAPIKey = false
 	raw, err := json.MarshalIndent(cfg, "", "  ")
 	if err != nil {

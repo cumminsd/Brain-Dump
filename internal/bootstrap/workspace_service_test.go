@@ -1263,8 +1263,21 @@ func TestWorkspaceService_RecorderTranscriberAndAI(t *testing.T) {
 		t.Fatalf("StopRecording failed: res=%+v err=%v", recRes, err)
 	}
 	trRes, err := ws.TranscribeRecording(ctx, recRes.AssetPath, ev.RelPath)
-	if err != nil || trRes.Text != "Hello team" {
+	if err != nil || !strings.Contains(trRes.Text, "Hello team") {
 		t.Fatalf("TranscribeRecording failed: res=%+v err=%v", trRes, err)
+	}
+
+	// DeleteEventRecording removes both the audio file and its Event frontmatter link.
+	if err := ws.DeleteEventRecording(ctx, recRes.AssetPath, ev.RelPath); err != nil {
+		t.Fatalf("DeleteEventRecording failed: %v", err)
+	}
+	if _, err := ws.ReadNote(ctx, ev.RelPath); err != nil {
+		t.Fatalf("ReadNote after DeleteEventRecording failed: %v", err)
+	} else {
+		doc, _ := ws.ReadNote(ctx, ev.RelPath)
+		if strings.Contains(doc.Content, recRes.AssetPath) {
+			t.Fatalf("expected audio link removed from event frontmatter, got:\n%s", doc.Content)
+		}
 	}
 	noteDoc, err := ws.ReadNote(ctx, ev.RelPath)
 	if err != nil || !strings.Contains(noteDoc.Content, "Hello team") {
@@ -1456,7 +1469,7 @@ func TestWorkspaceService_MediaDefaultsValidationAndShutdown(t *testing.T) {
 	}
 
 	trRes, err := ws.TranscribeRecording(ctx, st.AssetPath, ev.RelPath)
-	if err != nil || trRes.Text != "Cloud STT transcript" {
+	if err != nil || !strings.Contains(trRes.Text, "Cloud STT transcript") {
 		t.Fatalf("TranscribeRecording(default cloud) failed: %+v err=%v", trRes, err)
 	}
 
@@ -2657,5 +2670,98 @@ func TestWorkspaceService_IncrementalIndexingAndSearch(t *testing.T) {
 	}
 	if len(hitsNew) == 0 || hitsNew[0].Path != "Notes/Beta.md" {
 		t.Fatalf("expected Notes/Beta.md in search after RenameNote, got %+v", hitsNew)
+	}
+}
+
+func TestWorkspaceService_STTStatusAndCloudSettings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	if _, err := ws.CreateMind(ctx, "STTMind"); err != nil {
+		t.Fatalf("CreateMind failed: %v", err)
+	}
+	modelsDir := t.TempDir()
+	ws.ConfigureSemanticModels(modelsDir, nil, nil)
+
+	status, err := ws.GetSTTStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetSTTStatus failed: %v", err)
+	}
+	if status.ModelsDir == "" || len(status.Models) < 3 {
+		t.Fatalf("unexpected STTStatus: %+v", status)
+	}
+
+	if _, err := ws.SaveSTTSettings(ctx, "deepgram", "dg-secret-key", "nova-3"); err != nil {
+		t.Fatalf("SaveSTTSettings(deepgram) failed: %v", err)
+	}
+	updated, err := ws.GetSTTStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetSTTStatus after SaveSTTSettings: %v", err)
+	}
+	if updated.STTProvider != "deepgram" || !updated.HasSavedAPIKey || updated.STTModel != "nova-3" {
+		t.Fatalf("unexpected updated STTStatus: %+v", updated)
+	}
+
+	if _, err := ws.SaveSTTSettings(ctx, "gemini", "", ""); err != nil {
+		t.Fatalf("SaveSTTSettings(gemini) failed: %v", err)
+	}
+	geminiStatus, err := ws.GetSTTStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetSTTStatus after switching to gemini: %v", err)
+	}
+	if geminiStatus.STTProvider != "gemini" || geminiStatus.STTModel != "" || geminiStatus.DefaultSTTModel != "gemini-3.5-flash-lite" {
+		t.Fatalf("expected provider switch to reset custom model and expose gemini-3.5-flash-lite default, got %+v", geminiStatus)
+	}
+}
+
+func TestWorkspaceService_AudioSettingsPersistenceAndDefaults(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	if _, err := ws.CreateMind(ctx, "AudioSettingsMind"); err != nil {
+		t.Fatalf("CreateMind failed: %v", err)
+	}
+
+	// Defaults: both echo cancellation and residual echo suppression enabled.
+	def, err := ws.GetAudioSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAudioSettings failed: %v", err)
+	}
+	if !def.EchoCancellation || !def.ResidualEchoSuppression {
+		t.Fatalf("expected both audio toggles enabled by default, got %+v", def)
+	}
+
+	// Save STT settings first, then toggle audio settings; neither should clobber the other.
+	if _, err := ws.SaveSTTSettings(ctx, "deepgram", "dg-key", ""); err != nil {
+		t.Fatalf("SaveSTTSettings failed: %v", err)
+	}
+	saved, err := ws.SaveAudioSettings(ctx, recorder.ProcessingOptions{
+		EchoCancellation:        true,
+		ResidualEchoSuppression: false,
+	})
+	if err != nil {
+		t.Fatalf("SaveAudioSettings failed: %v", err)
+	}
+	if !saved.EchoCancellation || saved.ResidualEchoSuppression {
+		t.Fatalf("unexpected saved audio settings: %+v", saved)
+	}
+
+	got, err := ws.GetAudioSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAudioSettings after save failed: %v", err)
+	}
+	if !got.EchoCancellation || got.ResidualEchoSuppression {
+		t.Fatalf("unexpected GetAudioSettings after save: %+v", got)
+	}
+
+	// Verify STT settings were preserved.
+	stt, err := ws.GetSTTStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetSTTStatus after SaveAudioSettings failed: %v", err)
+	}
+	if stt.STTProvider != "deepgram" || !stt.HasSavedAPIKey {
+		t.Fatalf("SaveAudioSettings clobbered STT settings: %+v", stt)
 	}
 }

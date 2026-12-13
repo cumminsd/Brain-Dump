@@ -235,6 +235,39 @@ export interface SemanticSearchStatus {
   models: SemanticModelInfo[];
 }
 
+export interface WhisperModelStatus {
+  id: string;
+  name: string;
+  description: string;
+  filename: string;
+  installed: boolean;
+  active: boolean;
+}
+
+export interface STTStatus {
+  sttProvider: string;
+  sttModel?: string;
+  defaultSttModel?: string;
+  embeddedWhisper?: boolean;
+  whisperBin: string;
+  whisperBinDetected: string;
+  whisperModel: string;
+  modelsDir: string;
+  hasSavedApiKey: boolean;
+  models: WhisperModelStatus[];
+}
+
+const CLOUD_STT_MODEL_SUGGESTIONS: Record<string, string[]> = {
+  gemini: ["gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash"],
+  deepgram: ["nova-2", "nova-3"],
+  openai: ["whisper-1", "gpt-4o-transcribe"],
+};
+
+export interface AudioProcessingSettings {
+  echoCancellation: boolean;
+  residualEchoSuppression: boolean;
+}
+
 export type SettingsGroupId = "general" | "appearance" | "sync" | "ai";
 
 export interface PreferencesModalProps {
@@ -249,6 +282,13 @@ export interface PreferencesModalProps {
   onSelectSemanticModel?: (modelId: string) => Promise<void>;
   onRemoveSemanticModel?: (modelId: string) => Promise<void>;
   onRebuildSemanticIndex?: () => Promise<void>;
+  sttStatus?: STTStatus | null;
+  onSaveSTTSettings?: (sttProvider: string, apiKey: string, sttModel: string) => Promise<void>;
+  onInstallWhisperModel?: (modelId: string) => Promise<void>;
+  onSelectWhisperModel?: (modelId: string) => Promise<void>;
+  onRemoveWhisperModel?: (modelId: string) => Promise<void>;
+  audioSettings?: AudioProcessingSettings | null;
+  onSaveAudioSettings?: (next: AudioProcessingSettings) => Promise<void>;
   mindsDir?: string;
   hasExistingMinds?: boolean;
   onBrowseMindsDir?: () => Promise<string | null>;
@@ -282,6 +322,13 @@ export function PreferencesModal({
   onSelectSemanticModel,
   onRemoveSemanticModel,
   onRebuildSemanticIndex,
+  sttStatus,
+  onSaveSTTSettings,
+  onInstallWhisperModel,
+  onSelectWhisperModel,
+  onRemoveWhisperModel,
+  audioSettings,
+  onSaveAudioSettings,
   mindsDir,
   hasExistingMinds = false,
   onBrowseMindsDir,
@@ -291,6 +338,14 @@ export function PreferencesModal({
   const [activeGroup, setActiveGroup] = useState<SettingsGroupId>(initialGroup);
   const [busyModelId, setBusyModelId] = useState<string | null>(null);
   const [semanticError, setSemanticError] = useState<string | null>(null);
+  const [busyWhisperId, setBusyWhisperId] = useState<string | null>(null);
+  const [sttError, setSttError] = useState<string | null>(null);
+  const [sttApiKey, setSttApiKey] = useState("");
+  const [sttModelDraft, setSttModelDraft] = useState(sttStatus?.sttModel ?? "");
+
+  useEffect(() => {
+    setSttModelDraft(sttStatus?.sttModel ?? "");
+  }, [sttStatus?.sttProvider, sttStatus?.sttModel]);
   const [draftMindsDir, setDraftMindsDir] = useState(mindsDir ?? "");
   const [pendingMindsDir, setPendingMindsDir] = useState<string | null>(null);
   const [mindsDirBusy, setMindsDirBusy] = useState(false);
@@ -305,6 +360,18 @@ export function PreferencesModal({
       setSemanticError(err instanceof Error ? err.message : String(err));
     } finally {
       setBusyModelId(null);
+    }
+  };
+
+  const runWhisperAction = async (modelId: string, action: () => Promise<void>) => {
+    setSttError(null);
+    setBusyWhisperId(modelId);
+    try {
+      await action();
+    } catch (err) {
+      setSttError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setBusyWhisperId(null);
     }
   };
 
@@ -335,7 +402,7 @@ export function PreferencesModal({
   if (renderSyncPanel || onOpenSyncSettings) {
     groups.push({ id: "sync", label: "Sync" });
   }
-  if (semanticStatus) {
+  if (semanticStatus || sttStatus) {
     groups.push({ id: "ai", label: "AI" });
   }
 
@@ -770,6 +837,74 @@ export function PreferencesModal({
                     style={FIELD_STYLE}
                   />
                 </label>
+
+                {audioSettings && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gap: "8px",
+                      padding: "10px 12px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--bd-border-subtle, #2c313c)",
+                      background: "var(--bd-bg-app, #181a1f)",
+                    }}
+                  >
+                    <span style={{ fontWeight: 600 }}>Audio Recording</span>
+                    <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer" }}>
+                      <input
+                        type="checkbox"
+                        aria-label="Acoustic echo cancellation (NLMS)"
+                        checked={audioSettings.echoCancellation}
+                        disabled={!onSaveAudioSettings}
+                        onChange={(e) => {
+                          if (!onSaveAudioSettings) return;
+                          void onSaveAudioSettings({
+                            ...audioSettings,
+                            echoCancellation: e.target.checked,
+                          });
+                        }}
+                        style={{ marginTop: "2px" }}
+                      />
+                      <span style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                        <span>Acoustic echo cancellation (NLMS)</span>
+                        <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                          Removes speaker audio bleeding into the microphone when recording without headphones.
+                        </span>
+                      </span>
+                    </label>
+                    <label
+                      style={{
+                        display: "flex",
+                        alignItems: "flex-start",
+                        gap: "8px",
+                        paddingLeft: "20px",
+                        cursor: audioSettings.echoCancellation ? "pointer" : "not-allowed",
+                        opacity: audioSettings.echoCancellation ? 1 : 0.55,
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label="Residual echo suppression"
+                        checked={audioSettings.residualEchoSuppression}
+                        disabled={!onSaveAudioSettings || !audioSettings.echoCancellation}
+                        onChange={(e) => {
+                          if (!onSaveAudioSettings) return;
+                          void onSaveAudioSettings({
+                            ...audioSettings,
+                            residualEchoSuppression: e.target.checked,
+                          });
+                        }}
+                        style={{ marginTop: "2px" }}
+                      />
+                      <span style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                        <span>Residual echo suppression</span>
+                        <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                          Suppresses remaining room reverb and speaker distortion after linear echo cancellation.
+                        </span>
+                      </span>
+                    </label>
+                  </div>
+                )}
               </>
             )}
 
@@ -1124,6 +1259,222 @@ export function PreferencesModal({
                     );
                   })}
                 </div>
+              </div>
+            )}
+
+            {resolvedGroup === "ai" && sttStatus && (
+              <div
+                style={{
+                  display: "grid",
+                  gap: "10px",
+                  padding: "10px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid var(--bd-border-subtle, #2c313c)",
+                  background: "var(--bd-bg-app, #181a1f)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <span style={{ fontWeight: 600 }}>Speech-to-Text (Transcription &amp; Diarization)</span>
+                  <select
+                    aria-label="Speech-to-Text Provider"
+                    value={sttStatus.sttProvider || "local-whisper"}
+                    disabled={busyWhisperId !== null}
+                    onChange={(e) => {
+                      const nextProvider = e.target.value;
+                      if (onSaveSTTSettings) {
+                        void runWhisperAction("__provider__", () => onSaveSTTSettings(nextProvider, "", ""));
+                      }
+                    }}
+                    style={FIELD_STYLE}
+                  >
+                    <option value="local-whisper">Local (whisper.cpp + local diarization)</option>
+                    <option value="deepgram">Deepgram (Cloud + native diarization)</option>
+                    <option value="gemini">Google Gemini (Cloud + native diarization)</option>
+                    <option value="openai">OpenAI Whisper (Cloud + local diarization)</option>
+                  </select>
+                </div>
+
+                {sttError && (
+                  <div role="alert" style={{ fontSize: "11px", color: "var(--bd-danger-text, #e06c75)" }}>
+                    {sttError}
+                  </div>
+                )}
+
+                {(sttStatus.sttProvider || "local-whisper") === "local-whisper" ? (
+                  <>
+                    <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                      Whisper models stored in <code>{sttStatus.modelsDir || "models/whisper"}</code>.{" "}
+                      {sttStatus.embeddedWhisper ? (
+                        <span style={{ color: "#98c379" }}>
+                          Embedded <code>whisper.cpp</code> ready (no external binary needed).
+                        </span>
+                      ) : sttStatus.whisperBinDetected ? (
+                        <span style={{ color: "#98c379" }}>
+                          Detected <code>{sttStatus.whisperBinDetected}</code> on PATH.
+                        </span>
+                      ) : (
+                        <span style={{ color: "#e5c07b" }}>
+                          <code>whisper-cli</code> / <code>whisper-cpp</code> not found on PATH — install{" "}
+                          <code>whisper.cpp</code> or pick a Cloud STT provider above.
+                        </span>
+                      )}
+                    </div>
+                    <div style={{ display: "grid", gap: "6px" }}>
+                      {sttStatus.models.map((model) => {
+                        const isBusy = busyWhisperId === model.id;
+                        return (
+                          <div
+                            key={model.id}
+                            style={{
+                              display: "flex",
+                              justifyContent: "space-between",
+                              alignItems: "center",
+                              gap: "8px",
+                              padding: "6px 8px",
+                              borderRadius: "4px",
+                              border: "1px solid var(--bd-border-subtle, #2c313c)",
+                              background: "var(--bd-bg-surface, #1e222a)",
+                            }}
+                          >
+                            <div style={{ display: "grid", gap: "2px" }}>
+                              <div style={{ fontWeight: 600, fontSize: "12px" }}>{model.name}</div>
+                              <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                                {model.description}
+                              </div>
+                            </div>
+                            <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                              {!model.installed && onInstallWhisperModel && (
+                                <button
+                                  type="button"
+                                  disabled={busyWhisperId !== null}
+                                  onClick={() => void runWhisperAction(model.id, () => onInstallWhisperModel(model.id))}
+                                  style={{
+                                    background: "var(--bd-bg-control, #2c313c)",
+                                    color: "var(--bd-link-color, #61afef)",
+                                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                                    padding: "4px 8px",
+                                    borderRadius: "4px",
+                                    cursor: busyWhisperId !== null ? "wait" : "pointer",
+                                    fontSize: "11px",
+                                  }}
+                                >
+                                  {isBusy ? "Downloading..." : "Install & Use"}
+                                </button>
+                              )}
+                              {model.installed && !model.active && onSelectWhisperModel && (
+                                <button
+                                  type="button"
+                                  disabled={busyWhisperId !== null}
+                                  onClick={() => void runWhisperAction(model.id, () => onSelectWhisperModel(model.id))}
+                                  style={{
+                                    background: "var(--bd-bg-control, #2c313c)",
+                                    color: "#98c379",
+                                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                                    padding: "4px 8px",
+                                    borderRadius: "4px",
+                                    cursor: busyWhisperId !== null ? "wait" : "pointer",
+                                    fontSize: "11px",
+                                  }}
+                                >
+                                  {isBusy ? "Activating..." : "Use"}
+                                </button>
+                              )}
+                              {model.active && (
+                                <span
+                                  style={{
+                                    color: "#98c379",
+                                    fontSize: "11px",
+                                    fontWeight: 600,
+                                    alignSelf: "center",
+                                    padding: "0 4px",
+                                  }}
+                                >
+                                  Active
+                                </span>
+                              )}
+                              {model.installed && onRemoveWhisperModel && (
+                                <button
+                                  type="button"
+                                  disabled={busyWhisperId !== null}
+                                  onClick={() => void runWhisperAction(model.id, () => onRemoveWhisperModel(model.id))}
+                                  style={{
+                                    background: "var(--bd-bg-control, #2c313c)",
+                                    color: "var(--bd-text-danger, #e06c75)",
+                                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                                    padding: "4px 8px",
+                                    borderRadius: "4px",
+                                    cursor: busyWhisperId !== null ? "wait" : "pointer",
+                                    fontSize: "11px",
+                                  }}
+                                >
+                                  {isBusy ? "Removing..." : "Remove"}
+                                </button>
+                              )}
+                            </div>
+                          </div>
+                        );
+                      })}
+                    </div>
+                  </>
+                ) : (
+                  <div style={{ display: "grid", gap: "8px" }}>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                        Model (leave blank to use default:{" "}
+                        <code>{sttStatus.defaultSttModel || CLOUD_STT_MODEL_SUGGESTIONS[sttStatus.sttProvider]?.[0] || "default"}</code>)
+                      </span>
+                      <input
+                        type="text"
+                        aria-label="Cloud STT Model"
+                        list={`stt-model-suggestions-${sttStatus.sttProvider}`}
+                        placeholder={`Default: ${sttStatus.defaultSttModel || CLOUD_STT_MODEL_SUGGESTIONS[sttStatus.sttProvider]?.[0] || "provider default"}`}
+                        value={sttModelDraft}
+                        onChange={(e) => setSttModelDraft(e.target.value)}
+                        style={FIELD_STYLE}
+                      />
+                      <datalist id={`stt-model-suggestions-${sttStatus.sttProvider}`}>
+                        {(CLOUD_STT_MODEL_SUGGESTIONS[sttStatus.sttProvider] ?? []).map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    </label>
+                    <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                      <input
+                        type="password"
+                        aria-label="STT API Key"
+                        placeholder={sttStatus.hasSavedApiKey ? "API key saved (enter to replace)" : `Enter ${sttStatus.sttProvider} API key`}
+                        value={sttApiKey}
+                        onChange={(e) => setSttApiKey(e.target.value)}
+                        style={{ ...FIELD_STYLE, flex: "1 1 220px" }}
+                      />
+                      {onSaveSTTSettings && (
+                        <button
+                          type="button"
+                          disabled={busyWhisperId !== null}
+                          onClick={() => {
+                            const keyToSave = sttApiKey;
+                            const modelToSave = sttModelDraft;
+                            void runWhisperAction("__key__", async () => {
+                              await onSaveSTTSettings(sttStatus.sttProvider, keyToSave, modelToSave);
+                              setSttApiKey("");
+                            });
+                          }}
+                          style={{
+                            background: "var(--bd-bg-control, #2c313c)",
+                            color: "var(--bd-link-color, #61afef)",
+                            border: "1px solid var(--bd-border-strong, #3e4451)",
+                            padding: "6px 10px",
+                            borderRadius: "4px",
+                            cursor: "pointer",
+                            fontSize: "12px",
+                          }}
+                        >
+                          {busyWhisperId === "__key__" ? "Saving..." : "Save Cloud Settings"}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
               </div>
             )}
           </div>

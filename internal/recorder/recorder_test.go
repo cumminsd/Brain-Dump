@@ -510,10 +510,16 @@ func TestUpsertAudioFrontmatter_Variants(t *testing.T) {
 			want:      "---\naudio: \"[[assets/audio/a.wav]]\"\n---\n\n# Standup\n\nNotes\n",
 		},
 		{
-			name:      "dot terminator and existing audio",
+			name:      "dot terminator and existing audio upgrades to YAML list",
 			input:     "---\r\ntitle: Sync\r\naudio: \"[[assets/audio/old.wav]]\"\r\n...\r\nBody",
 			assetPath: "assets/audio/new.wav",
-			want:      "---\ntitle: Sync\naudio: \"[[assets/audio/new.wav]]\"\n...\nBody",
+			want:      "---\ntitle: Sync\naudio:\n  - \"[[assets/audio/old.wav]]\"\n  - \"[[assets/audio/new.wav]]\"\n...\nBody",
+		},
+		{
+			name:      "appends third recording to existing YAML audio list without duplicating",
+			input:     "---\ntitle: Sync\naudio:\n  - \"[[assets/audio/one.wav]]\"\n  - \"[[assets/audio/two.wav]]\"\n---\nBody\n",
+			assetPath: "assets/audio/three.wav",
+			want:      "---\ntitle: Sync\naudio:\n  - \"[[assets/audio/one.wav]]\"\n  - \"[[assets/audio/two.wav]]\"\n  - \"[[assets/audio/three.wav]]\"\n---\nBody\n",
 		},
 		{
 			name:      "frontmatter without audio",
@@ -528,6 +534,46 @@ func TestUpsertAudioFrontmatter_Variants(t *testing.T) {
 			got := upsertAudioFrontmatter(tc.input, tc.assetPath)
 			if got != tc.want {
 				t.Fatalf("upsertAudioFrontmatter() =\n%q\nwant:\n%q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestRemoveAudioFromFrontmatter(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		input     string
+		assetPath string
+		want      string
+	}{
+		{
+			name:      "removes scalar audio line",
+			input:     "---\ntitle: Sync\naudio: \"[[assets/audio/a.wav]]\"\n---\n\nBody\n",
+			assetPath: "assets/audio/a.wav",
+			want:      "---\ntitle: Sync\n---\n\nBody\n",
+		},
+		{
+			name:      "collapses two-item list to scalar when one removed",
+			input:     "---\ntitle: Sync\naudio:\n  - \"[[assets/audio/a.wav]]\"\n  - \"[[assets/audio/b.wav]]\"\n---\nBody\n",
+			assetPath: "assets/audio/a.wav",
+			want:      "---\ntitle: Sync\naudio: \"[[assets/audio/b.wav]]\"\n---\nBody\n",
+		},
+		{
+			name:      "removes one item from three-item list",
+			input:     "---\ntitle: Sync\naudio:\n  - \"[[assets/audio/a.wav]]\"\n  - \"[[assets/audio/b.wav]]\"\n  - \"[[assets/audio/c.wav]]\"\n---\nBody\n",
+			assetPath: "assets/audio/b.wav",
+			want:      "---\ntitle: Sync\naudio:\n  - \"[[assets/audio/a.wav]]\"\n  - \"[[assets/audio/c.wav]]\"\n---\nBody\n",
+		},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			got := RemoveAudioFromFrontmatter(tc.input, tc.assetPath)
+			if got != tc.want {
+				t.Fatalf("RemoveAudioFromFrontmatter() =\n%q\nwant:\n%q", got, tc.want)
 			}
 		})
 	}
@@ -555,5 +601,92 @@ func TestService_ConcurrentStartStopAndStatus(t *testing.T) {
 	_, _ = svc.StopRecording(context.Background())
 	if svc.Status().Active {
 		t.Fatalf("expected recorder inactive after draining concurrent goroutines")
+	}
+}
+
+func TestService_UsesClockLocalTimezoneForAudioFilename(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	mst := time.FixedZone("MST", -7*3600)
+	localStart := time.Date(2026, 12, 11, 16, 45, 0, 0, mst)
+
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+	clk := testkit.NewFixedClock(localStart)
+	drv := &fakeCaptureDriver{
+		session: &fakeCaptureSession{mic: []int16{1, 2}},
+	}
+	svc, err := NewService(Deps{MindFS: fs, CaptureDriver: drv, Clock: clk, EventBus: bus})
+	if err != nil {
+		t.Fatal(err)
+	}
+	st, err := svc.StartRecording(ctx, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if st.AssetPath != "assets/audio/2026-12-11T16-45-00.wav" {
+		t.Fatalf("AssetPath = %q, want assets/audio/2026-12-11T16-45-00.wav", st.AssetPath)
+	}
+	_, _ = svc.StopRecording(ctx)
+}
+
+func TestService_RespectsProcessingOptions(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	spk := synthSpeechLikeSignal(DefaultSampleRate, 2.0, 200)
+	mic := make([]int16, len(spk))
+	for i := 320; i < len(spk); i++ {
+		mic[i] = int16(float64(spk[i-320]) * 0.5)
+	}
+
+	run := func(opts ProcessingOptions) []int16 {
+		fs := testkit.NewInMemoryMindFS()
+		bus := testkit.NewInMemoryEventBus()
+		clk := testkit.NewFixedClock(time.Date(2026, 12, 11, 17, 0, 0, 0, time.UTC))
+		drv := &fakeCaptureDriver{
+			session: &fakeCaptureSession{
+				mic:     append([]int16(nil), mic...),
+				speaker: append([]int16(nil), spk...),
+			},
+		}
+		svc, err := NewService(Deps{
+			MindFS:        fs,
+			CaptureDriver: drv,
+			Clock:         clk,
+			EventBus:      bus,
+			Processing:    &opts,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := svc.StartRecording(ctx, ""); err != nil {
+			t.Fatal(err)
+		}
+		res, err := svc.StopRecording(ctx)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wavBytes, err := fs.ReadFile(ctx, res.AssetPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		frames := (len(wavBytes) - wavHeaderSize) / wavBytesPerFrame
+		outMic := make([]int16, frames)
+		for i := range frames {
+			off := wavHeaderSize + i*wavBytesPerFrame
+			outMic[i] = int16(uint16(wavBytes[off]) | uint16(wavBytes[off+1])<<8)
+		}
+		return outMic
+	}
+
+	rawMic := run(ProcessingOptions{EchoCancellation: false, ResidualEchoSuppression: false})
+	cleanMic := run(ProcessingOptions{EchoCancellation: true, ResidualEchoSuppression: true})
+
+	evalStart := DefaultSampleRate
+	rawRMS := rmsRange(rawMic, evalStart, len(rawMic))
+	cleanRMS := rmsRange(cleanMic, evalStart, len(cleanMic))
+	if cleanRMS >= rawRMS*0.25 {
+		t.Fatalf("expected Service with AEC enabled to suppress echo (rawRMS=%.1f cleanRMS=%.1f)", rawRMS, cleanRMS)
 	}
 }

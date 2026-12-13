@@ -231,7 +231,8 @@ const highlightPlugin = ViewPlugin.fromClass(
 );
 
 const highlightTheme = EditorView.baseTheme({
-  ".cm-bd-highlight": { borderRadius: "2px", padding: "0 2px", color: "#1a1d23" },
+  ".cm-bd-highlight, .cm-bd-highlight *": { color: "#1a1d23 !important" },
+  ".cm-bd-highlight": { borderRadius: "2px", padding: "0 2px" },
   ".cm-bd-highlight-yellow": { backgroundColor: HIGHLIGHT_BACKGROUNDS.yellow },
   ".cm-bd-highlight-green": { backgroundColor: HIGHLIGHT_BACKGROUNDS.green },
   ".cm-bd-highlight-red": { backgroundColor: HIGHLIGHT_BACKGROUNDS.red },

@@ -82,8 +82,21 @@ tasks:
       - go vet -tags=load ./tests/load/...
       - cd frontend && npm run lint && npm run typecheck
 
+  whisper:build:
+    desc: Clone (if missing) and compile static whisper.cpp libraries for CGo embedding
+    cmds:
+      - |
+        if [ ! -d third_party/whisper.cpp/.git ]; then
+          mkdir -p third_party
+          git clone --depth 1 --branch v1.7.4 https://github.com/ggerganov/whisper.cpp.git third_party/whisper.cpp
+        fi
+      - cmake -S third_party/whisper.cpp -B third_party/whisper.cpp/build -DBUILD_SHARED_LIBS=OFF -DGGML_OPENMP=OFF -DWHISPER_BUILD_EXAMPLES=OFF -DWHISPER_BUILD_TESTS=OFF -DWHISPER_BUILD_SERVER=OFF
+      - cmake --build third_party/whisper.cpp/build -j
+
   build:
     desc: Build production Brain Dump desktop binary for target OS
+    deps:
+      - task: whisper:build
     preconditions:
       - sh: 'printf "%s" "{{.BASE_VERSION}}" | grep -Eq "^[0-9]+\.[0-9]+\.[0-9]+$"'
         msg: "VERSION must contain a bare semantic version X.Y.Z (got '{{.BASE_VERSION}}')."
@@ -91,6 +104,7 @@ tasks:
       - task: "{{.GOOS}}:build"
         vars:
           VERSION_LDFLAGS: '{{.VERSION_LDFLAGS}}'
+          EXTRA_TAGS: 'whisper_cgo'
 
   package:
     desc: Package production installer/bundle for target OS

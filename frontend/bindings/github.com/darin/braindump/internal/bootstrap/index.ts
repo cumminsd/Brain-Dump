@@ -21,6 +21,7 @@ export type {
     MigrationExecutionResult,
     MigrationPreviewReport,
     NoteDocument,
+    STTStatus,
     SaveWorkspaceSessionRequest,
     SearchHit,
     SemanticModelDTO,
@@ -33,5 +34,6 @@ export type {
     TrashItemDTO,
     UndockPaneRequest,
     UndockPaneResult,
+    WhisperModelStatus,
     WorkspaceState
 } from "./models.js";
