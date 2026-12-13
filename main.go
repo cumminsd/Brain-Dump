@@ -495,7 +495,7 @@ func cleanupStartupArtifacts(appDataDir, currentVersion string, logger *slog.Log
 }
 
 func parseSlogLevel(level string) slog.Level {
-	switch level {
+	switch strings.ToLower(strings.TrimSpace(level)) {
 	case "debug":
 		return slog.LevelDebug
 	case "warn":

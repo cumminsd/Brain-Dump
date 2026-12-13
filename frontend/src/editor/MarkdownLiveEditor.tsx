@@ -442,6 +442,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const [recordingBusy, setRecordingBusy] = useState(false);
     const [transcribingPath, setTranscribingPath] = useState<string | null>(null);
     const [deletingPath, setDeletingPath] = useState<string | null>(null);
+    const [recordingActionError, setRecordingActionError] = useState<string | null>(null);
     const [summarizingTranscript, setSummarizingTranscript] = useState(false);
     const [summarizeError, setSummarizeError] = useState<string | null>(null);
     const [renamingSpeaker, setRenamingSpeaker] = useState<string | null>(null);
@@ -1282,9 +1283,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               disabled={recordingBusy || props.recordingState === "other-event"}
               onClick={() => {
                 if (!props.onToggleRecording || recordingBusy) return;
+                setRecordingActionError(null);
                 setRecordingBusy(true);
                 Promise.resolve(props.onToggleRecording())
-                  .catch(() => {})
+                  .catch((err: unknown) => {
+                    setRecordingActionError(err instanceof Error ? err.message : String(err));
+                  })
                   .finally(() => {
                     setRecordingBusy(false);
                   });
@@ -1499,9 +1503,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                                 className="bd-btn"
                                 disabled={busy}
                                 onClick={() => {
+                                  setRecordingActionError(null);
                                   setTranscribingPath(audioPath);
                                   Promise.resolve(props.onTranscribeRecording?.(audioPath))
-                                    .catch(() => {})
+                                    .catch((err: unknown) => {
+                                      setRecordingActionError(err instanceof Error ? err.message : String(err));
+                                    })
                                     .finally(() => {
                                       setTranscribingPath(null);
                                     });
@@ -1524,9 +1531,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                                   gap: "4px",
                                 }}
                                 onClick={() => {
+                                  setRecordingActionError(null);
                                   setDeletingPath(audioPath);
                                   Promise.resolve(props.onDeleteRecording?.(audioPath))
-                                    .catch(() => {})
+                                    .catch((err: unknown) => {
+                                      setRecordingActionError(err instanceof Error ? err.message : String(err));
+                                    })
                                     .finally(() => {
                                       setDeletingPath(null);
                                     });
@@ -1570,9 +1580,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                   </div>
                 )}
 
-                {summarizeError && (
+                {(summarizeError || recordingActionError) && (
                   <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "11px" }}>
-                    {summarizeError}
+                    {recordingActionError ?? summarizeError}
                   </div>
                 )}
 

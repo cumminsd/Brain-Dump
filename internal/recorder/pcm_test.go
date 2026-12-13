@@ -48,4 +48,17 @@ func TestDownmixAndResampleFloat32(t *testing.T) {
 			t.Fatalf("f = %+v, want [~0.5, ~-0.5]", f)
 		}
 	})
+
+	t.Run("converts 24-bit signed PCM to float32", func(t *testing.T) {
+		t.Parallel()
+		// +0x400000 (+0.5) and -0x400000 (0xc00000, -0.5) in 24-bit little-endian.
+		raw := []byte{0x00, 0x00, 0x40, 0x00, 0x00, 0xc0}
+		f := pcmBytesToFloat32(raw, 24, false)
+		if len(f) != 2 {
+			t.Fatalf("len = %d, want 2", len(f))
+		}
+		if math.Abs(float64(f[0]-0.5)) > 0.001 || math.Abs(float64(f[1]+0.5)) > 0.001 {
+			t.Fatalf("f = %+v, want [~0.5, ~-0.5]", f)
+		}
+	})
 }

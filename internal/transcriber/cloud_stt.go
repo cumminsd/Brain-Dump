@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/url"
@@ -163,6 +164,12 @@ func (a *CloudSTTAdapter) Transcribe(ctx context.Context, filename string, audio
 		}
 		if attempt < maxSTTRetries && isTransientSTTStatus(resp.StatusCode) {
 			_ = resp.Body.Close()
+			slog.Warn("transcriber: transient cloud STT error, retrying",
+				"provider", a.provider,
+				"model", a.model,
+				"status", resp.StatusCode,
+				"attempt", attempt+1,
+			)
 			select {
 			case <-ctx.Done():
 				return TranscriptResult{}, ctx.Err()

@@ -47,6 +47,7 @@ export {
 } from "./PreferencesModal";
 export { RecorderPanel, formatDuration } from "./RecorderPanel";
 export { AIAssistantPanel } from "./AIAssistantPanel";
+export { formatUserError } from "./formatUserError";
 
 export type {
   RecorderStatus,

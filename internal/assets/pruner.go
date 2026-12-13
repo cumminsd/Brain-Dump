@@ -149,7 +149,7 @@ func (p *Pruner) SetIndexQuerier(q AssetIndexQuerier) {
 // SetLogger sets an optional structured logger on the Pruner.
 func (p *Pruner) SetLogger(logger *slog.Logger) {
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -191,7 +191,7 @@ func NewPruner(deps PrunerDeps) (*Pruner, error) {
 	}
 	logger := deps.Logger
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	return &Pruner{
 		fs:             deps.FS,

@@ -3,6 +3,7 @@ package ai
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"net/http"
 
 	"github.com/darin/braindump/internal/ports"
@@ -95,6 +96,7 @@ type Deps struct {
 	Clock      ports.Clock
 	Searcher   Searcher
 	WebFetcher WebFetcher
+	Logger     *slog.Logger
 }
 
 // RewriteRequest asks the AI assistant to transform text according to an instruction.

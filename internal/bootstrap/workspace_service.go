@@ -1680,7 +1680,9 @@ func (s *WorkspaceService) SetMindsDir(ctx context.Context, newDir string, moveE
 			// Close open SQLite/history/plugin handles before moving directories on disk.
 			s.stopAssetPruner()
 			s.search.stopAllBackgroundEmbeddingSyncs()
-			_ = s.plugins.closeAll(ctx)
+			if pluginErr := s.plugins.closeAll(ctx); pluginErr != nil && s.logger != nil {
+				s.logger.Warn("failed closing plugins before moving minds directory", "error", pluginErr)
+			}
 			if err := s.search.closeAll(); err != nil {
 				return WorkspaceState{}, err
 			}

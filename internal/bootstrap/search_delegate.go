@@ -210,7 +210,9 @@ func (d *searchDelegate) startMindWatcher(rootDir string, idx *index.Indexer) (*
 
 func (d *searchDelegate) openAndIndexMind(ctx context.Context, active *mind.Mind) (*index.Indexer, *index.Store, error) {
 	if active.FS != nil && d.clock != nil {
-		if journal, walErr := wal.NewJournal(active.FS, d.clock); walErr == nil {
+		if journal, walErr := wal.NewJournal(active.FS, d.clock); walErr != nil {
+			d.logger.Warn("WAL init failed on mind open", "mindId", active.Manifest.MindID, "error", walErr)
+		} else {
 			report, recErr := journal.RecoverUncommitted(ctx)
 			if recErr != nil {
 				d.logger.Warn("WAL recovery failed on mind open", "mindId", active.Manifest.MindID, "error", recErr)
@@ -273,10 +275,14 @@ func (d *searchDelegate) closeIndexer(mindID string) {
 	}
 	d.mu.Unlock()
 	if wOK && w != nil {
-		_ = w.Close()
+		if err := w.Close(); err != nil && d.logger != nil {
+			d.logger.Warn("failed closing watcher on mind close", "mindId", mindID, "error", err)
+		}
 	}
 	if ok && idx != nil && idx.Store() != nil {
-		_ = idx.Store().Close()
+		if err := idx.Store().Close(); err != nil && d.logger != nil {
+			d.logger.Warn("failed closing index store on mind close", "mindId", mindID, "error", err)
+		}
 	}
 }
 
@@ -750,6 +756,8 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 	var idx *index.Indexer
 	if ensured, idxErr := d.ensureIndexer(ctx, active); idxErr == nil {
 		idx = ensured
+	} else if d.logger != nil {
+		d.logger.Warn("indexer unavailable during search; falling back to disk scan", "mindId", active.Manifest.MindID, "error", idxErr)
 	}
 
 	exactHits, err := d.findExactMatches(ctx, active, idx, q)

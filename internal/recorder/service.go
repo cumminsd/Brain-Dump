@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"strings"
 	"sync"
@@ -32,6 +33,7 @@ type Service struct {
 	bus         ports.WindowEventBus
 	sampleRate  int
 	processing  ProcessingOptions
+	logger      *slog.Logger
 	active      *activeRecording
 }
 
@@ -57,6 +59,10 @@ func NewService(deps Deps) (*Service, error) {
 	if deps.Processing != nil {
 		procOpts = *deps.Processing
 	}
+	logger := deps.Logger
+	if logger == nil {
+		logger = slog.Default()
+	}
 	return &Service{
 		fs:         deps.MindFS,
 		driver:     deps.CaptureDriver,
@@ -64,6 +70,7 @@ func NewService(deps Deps) (*Service, error) {
 		bus:        deps.EventBus,
 		sampleRate: sampleRate,
 		processing: procOpts,
+		logger:     logger,
 	}, nil
 }
 
@@ -100,12 +107,17 @@ func (s *Service) StartRecording(ctx context.Context, eventRelPath string) (Reco
 	}
 
 	startedAt := s.clock.Now()
-	assetPath := s.nextAvailableAudioPath(ctx, startedAt)
-
-	session, err := s.driver.StartCapture(ctx, s.sampleRate)
+	assetPath, err := s.nextAvailableAudioPath(ctx, startedAt)
 	if err != nil {
 		return RecordingStatus{}, err
 	}
+
+	session, err := s.driver.StartCapture(ctx, s.sampleRate)
+	if err != nil {
+		s.logger.Error("recorder: start capture failed", "assetPath", assetPath, "eventPath", cleanEventPath, "sampleRate", s.sampleRate, "error", err)
+		return RecordingStatus{}, err
+	}
+	s.logger.Info("recorder: capture started", "assetPath", assetPath, "eventPath", cleanEventPath, "sampleRate", s.sampleRate)
 
 	status := RecordingStatus{
 		Active:     true,
@@ -158,7 +170,7 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 	if sc, ok := active.session.(StreamingCaptureSession); ok {
 		tmpWav, err := os.CreateTemp("", "braindump-wav-*.wav")
 		if err != nil {
-			return RecordingResult{}, err
+			return RecordingResult{}, fmt.Errorf("recorder: create temp wav: %w", err)
 		}
 		tmpName := tmpWav.Name()
 		defer func() {
@@ -167,43 +179,57 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 		}()
 		sampleCount, _, err = sc.StopToWAV(tmpWav, active.sampleRate)
 		if err != nil {
-			return RecordingResult{}, err
+			s.logger.Error("recorder: stop streaming capture failed", "assetPath", active.assetPath, "error", err)
+			return RecordingResult{}, fmt.Errorf("recorder: stop streaming capture: %w", err)
 		}
 		if _, err := tmpWav.Seek(0, io.SeekStart); err != nil {
-			return RecordingResult{}, err
+			return RecordingResult{}, fmt.Errorf("recorder: rewind temp wav: %w", err)
 		}
 		wavBytes, err = io.ReadAll(tmpWav)
 		if err != nil {
-			return RecordingResult{}, err
+			return RecordingResult{}, fmt.Errorf("recorder: read temp wav: %w", err)
 		}
 	} else {
 		mic, speaker, err := active.session.Stop()
 		if err != nil {
-			return RecordingResult{}, err
+			s.logger.Error("recorder: stop capture failed", "assetPath", active.assetPath, "error", err)
+			return RecordingResult{}, fmt.Errorf("recorder: stop capture: %w", err)
 		}
 		wavBytes, err = EncodeDualChannelWAV(mic, speaker, active.sampleRate)
 		if err != nil {
-			return RecordingResult{}, err
+			return RecordingResult{}, fmt.Errorf("recorder: encode wav: %w", err)
 		}
 		sampleCount = max(len(mic), len(speaker))
 	}
 
 	wavBytes, procErr := ProcessDualChannelWAV(wavBytes, procOpts)
 	if procErr != nil {
-		return RecordingResult{}, procErr
+		s.logger.Error("recorder: post-process wav failed", "assetPath", active.assetPath, "error", procErr)
+		return RecordingResult{}, fmt.Errorf("recorder: post-process wav: %w", procErr)
 	}
 
 	if err := s.fs.WriteFileAtomic(ctx, active.assetPath, wavBytes, ports.WriteScopeUser); err != nil {
-		return RecordingResult{}, err
+		s.logger.Error("recorder: write wav failed", "assetPath", active.assetPath, "error", err)
+		return RecordingResult{}, fmt.Errorf("recorder: write %s: %w", active.assetPath, err)
 	}
 
 	if active.eventPath != "" {
 		if err := s.linkAudioInEvent(ctx, active.eventPath, active.assetPath); err != nil {
-			return RecordingResult{}, err
+			s.logger.Error("recorder: link audio in event failed", "assetPath", active.assetPath, "eventPath", active.eventPath, "error", err)
+			return RecordingResult{}, fmt.Errorf("recorder: link audio in %s: %w", active.eventPath, err)
 		}
 	}
 
 	stoppedAt := s.clock.Now()
+	s.logger.Info("recorder: capture saved",
+		"assetPath", active.assetPath,
+		"eventPath", active.eventPath,
+		"durationMs", stoppedAt.Sub(active.startedAt).Milliseconds(),
+		"sampleCount", sampleCount,
+		"sizeBytes", len(wavBytes),
+		"echoCancellation", procOpts.EchoCancellation,
+		"residualSuppression", procOpts.ResidualEchoSuppression,
+	)
 
 	return RecordingResult{
 		AssetPath:   active.assetPath,
@@ -244,18 +270,21 @@ func (s *Service) Status() RecordingStatus {
 	}
 }
 
-func (s *Service) nextAvailableAudioPath(ctx context.Context, startedAt time.Time) string {
+func (s *Service) nextAvailableAudioPath(ctx context.Context, startedAt time.Time) (string, error) {
 	stamp := startedAt.Format("2006-01-02T15-04-05")
 	candidate := fmt.Sprintf("assets/audio/%s.wav", stamp)
 	for suffix := 2; suffix <= 100; suffix++ {
 		rc, err := s.fs.OpenReader(ctx, candidate)
 		if err != nil {
-			return candidate
+			if errors.Is(err, ports.ErrFileNotFound) {
+				return candidate, nil
+			}
+			return "", fmt.Errorf("recorder: check audio path %s: %w", candidate, err)
 		}
 		_ = rc.Close()
 		candidate = fmt.Sprintf("assets/audio/%s-%d.wav", stamp, suffix)
 	}
-	return candidate
+	return "", fmt.Errorf("recorder: exhausted unique audio filenames for %s", stamp)
 }
 
 func normalizeOptionalEventPath(eventRelPath string) (string, error) {

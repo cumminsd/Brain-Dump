@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"path"
 	"strings"
@@ -18,6 +19,7 @@ type Service struct {
 	transcriber Transcriber
 	clock       ports.Clock
 	bus         ports.WindowEventBus
+	logger      *slog.Logger
 
 	mu        sync.Mutex
 	fileLocks map[string]*sync.Mutex
@@ -42,8 +44,17 @@ func NewService(fs ports.MindFS, t Transcriber, clock ports.Clock, bus ports.Win
 		transcriber: t,
 		clock:       clock,
 		bus:         bus,
+		logger:      slog.Default(),
 		fileLocks:   make(map[string]*sync.Mutex),
 	}, nil
+}
+
+// SetLogger overrides the logger used for transcription diagnostics.
+func (s *Service) SetLogger(logger *slog.Logger) {
+	if logger == nil {
+		logger = slog.Default()
+	}
+	s.logger = logger
 }
 
 func (s *Service) lockForPath(cleanPath string) *sync.Mutex {

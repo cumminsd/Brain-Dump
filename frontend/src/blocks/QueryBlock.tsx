@@ -68,6 +68,7 @@ export function QueryBlock({ code, language, onEditSource, provider }: QueryBloc
   const [notes, setNotes] = useState<QueryNoteResult[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [toggleError, setToggleError] = useState<string | null>(null);
 
   useEffect(() => {
     if (!provider) {
@@ -240,13 +241,15 @@ export function QueryBlock({ code, language, onEditSource, provider }: QueryBloc
 
   const handleToggle = (item: QueryTodoItem) => {
     const next = !item.completed;
+    setToggleError(null);
     setTodos((prev) =>
       prev.map((t) => (t.id === item.id ? { ...t, completed: next } : t)),
     );
-    void provider?.toggleTodo?.(item.id, next)?.catch(() => {
+    void provider?.toggleTodo?.(item.id, next)?.catch((err: unknown) => {
       setTodos((prev) =>
         prev.map((t) => (t.id === item.id ? { ...t, completed: item.completed } : t)),
       );
+      setToggleError(err instanceof Error ? err.message : String(err));
     });
   };
 
@@ -268,6 +271,12 @@ export function QueryBlock({ code, language, onEditSource, provider }: QueryBloc
           {loading ? "Loading…" : `${spec.from === "todos" ? todos.length : notes.length}`}
         </span>
       </div>
+
+      {toggleError && (
+        <div role="alert" className="bd-query-error">
+          {toggleError}
+        </div>
+      )}
 
       {error ? (
         <div className="bd-query-error">{error}</div>

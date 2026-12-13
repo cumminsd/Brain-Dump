@@ -24,6 +24,16 @@ func pcmBytesToFloat32(raw []byte, bitsPerSample int, isFloat bool) []float32 {
 		}
 		return out
 	}
+	if bitsPerSample == 24 && !isFloat {
+		n := len(raw) / 3
+		out := make([]float32, n)
+		for i := range n {
+			off := i * 3
+			v := int32(raw[off]) | int32(raw[off+1])<<8 | int32(int8(raw[off+2]))<<16
+			out[i] = float32(v) / 8388608.0
+		}
+		return out
+	}
 	return nil
 }
 

@@ -585,10 +585,15 @@ func (s *Service) PurgeExpired(ctx context.Context) (int, error) {
 	for _, snap := range expired {
 		delete(s.byID, snap.ID)
 		bucket := idBucketKey(snap.ID)
-		if m, err := s.loadIDBucketLocked(ctx, bucket); err == nil {
-			delete(m, snap.ID)
-			touchedBuckets[bucket] = struct{}{}
+		m, err := s.loadIDBucketLocked(ctx, bucket)
+		if err != nil {
+			if !errors.Is(err, ports.ErrFileNotFound) {
+				return 0, err
+			}
+			continue
 		}
+		delete(m, snap.ID)
+		touchedBuckets[bucket] = struct{}{}
 	}
 	for cleanRel, kept := range touchedPaths {
 		s.byPath[cleanRel] = kept

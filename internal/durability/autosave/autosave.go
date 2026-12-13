@@ -159,7 +159,7 @@ func NewCoordinator(cfg Config) (*Coordinator, error) {
 
 	logger := cfg.Logger
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 
 	return &Coordinator{
@@ -226,7 +226,7 @@ func (c *Coordinator) lockPath(cleanRel string) func() {
 // SetLogger sets an optional structured logger on the Auto-Save Coordinator.
 func (c *Coordinator) SetLogger(logger *slog.Logger) {
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

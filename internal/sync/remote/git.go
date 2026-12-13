@@ -83,7 +83,9 @@ func (a *GitSyncAdapter) openOrCloneRepo(ctx context.Context) (*git.Repository, 
 		}); remErr != nil && !errors.Is(remErr, git.ErrRemoteExists) {
 			return nil, remErr
 		}
-		_ = repo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, branchRef))
+		if setRefErr := repo.Storer.SetReference(plumbing.NewSymbolicReference(plumbing.HEAD, branchRef)); setRefErr != nil {
+			return nil, fmt.Errorf("git set HEAD reference: %w", setRefErr)
+		}
 		return repo, nil
 	}
 	return nil, cloneErr
@@ -116,7 +118,9 @@ func (a *GitSyncAdapter) syncRemoteBranch(ctx context.Context, repo *git.Reposit
 		Create: true,
 		Force:  true,
 	}); err != nil {
-		_ = wt.Reset(&git.ResetOptions{Commit: remoteRef.Hash(), Mode: git.HardReset})
+		if resetErr := wt.Reset(&git.ResetOptions{Commit: remoteRef.Hash(), Mode: git.HardReset}); resetErr != nil {
+			return "", fmt.Errorf("git checkout (%w) and reset failed: %w", err, resetErr)
+		}
 	}
 	return remoteRef.Hash().String(), nil
 }

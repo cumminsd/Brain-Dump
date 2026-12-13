@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"log/slog"
 	"time"
 
 	"github.com/darin/braindump/internal/ports"
@@ -65,6 +66,7 @@ type Deps struct {
 	EventBus      ports.WindowEventBus
 	SampleRate    int
 	Processing    *ProcessingOptions
+	Logger        *slog.Logger
 }
 
 // ProcessingOptions controls optional post-capture audio processing such as

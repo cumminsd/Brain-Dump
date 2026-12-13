@@ -374,7 +374,7 @@ func NewWatcherService(deps WatcherDeps) (*WatcherService, error) {
 	}
 	logger := deps.Logger
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	return &WatcherService{deps: deps, logger: logger}, nil
 }
@@ -382,7 +382,7 @@ func NewWatcherService(deps WatcherDeps) (*WatcherService, error) {
 // SetLogger sets an optional structured logger on the WatcherService.
 func (s *WatcherService) SetLogger(logger *slog.Logger) {
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()

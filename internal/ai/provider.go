@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strings"
@@ -383,6 +384,12 @@ func (p *HTTPProvider) doJSON(ctx context.Context, targetURL string, headers map
 			resp.StatusCode == http.StatusBadGateway ||
 			resp.StatusCode == http.StatusServiceUnavailable ||
 			resp.StatusCode == http.StatusGatewayTimeout) {
+			slog.Warn("ai: transient provider HTTP error, retrying",
+				"provider", p.kind,
+				"model", p.model,
+				"status", resp.StatusCode,
+				"attempt", attempt+1,
+			)
 			select {
 			case <-ctx.Done():
 				return nil, ctx.Err()

@@ -1290,4 +1290,33 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
       ].join("\n"),
     );
   });
+
+  it("renders inline alert when transcribe or delete recording fails", async () => {
+    const onTranscribeRecording = vi.fn().mockRejectedValue(new Error("whisper missing"));
+    const onDeleteRecording = vi.fn().mockRejectedValue(new Error("delete blocked"));
+    const eventMd = [
+      "---",
+      "type: event",
+      'audio: "[[assets/audio/rec1.wav]]"',
+      "---",
+      "",
+      "Body",
+    ].join("\n");
+
+    render(
+      <MarkdownLiveEditor
+        value={eventMd}
+        isEvent={true}
+        onChange={vi.fn()}
+        onTranscribeRecording={onTranscribeRecording}
+        onDeleteRecording={onDeleteRecording}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Transcribe" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("whisper missing");
+
+    fireEvent.click(screen.getByRole("button", { name: /^Delete /i }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("delete blocked");
+  });
 });

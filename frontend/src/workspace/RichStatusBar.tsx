@@ -35,6 +35,7 @@ export interface RichStatusBarProps {
   semanticIndexState?: "disabled" | "indexing" | "indexed" | "error";
   semanticIndexProgress?: { completed: number; total: number } | null;
   pluginItems?: StatusBarItemExtension[];
+  onPluginError?: (itemId: string, err: unknown) => void;
 }
 
 export function RichStatusBar({
@@ -59,6 +60,7 @@ export function RichStatusBar({
   semanticIndexState,
   semanticIndexProgress,
   pluginItems = [],
+  onPluginError,
 }: RichStatusBarProps) {
   const saveLabel =
     saveState === "saved"
@@ -378,9 +380,13 @@ export function RichStatusBar({
             title={item.title ?? item.label}
             onClick={() => {
               try {
-                item.onClick?.();
+                void Promise.resolve(item.onClick?.()).catch((err: unknown) => {
+                  console.error(`[RichStatusBar] status bar item "${item.id}" failed`, err);
+                  onPluginError?.(item.id, err);
+                });
               } catch (err) {
                 console.error(`[RichStatusBar] status bar item "${item.id}" failed`, err);
+                onPluginError?.(item.id, err);
               }
             }}
             style={{

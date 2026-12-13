@@ -292,7 +292,9 @@ func (e *Engine) syncInternal(
 		}
 	if err := e.executeSequentialAction(ctx, act, cipher, store, now, nextFiles, nextKnown, &result, emitProgressSafe); err != nil {
 			if result.Downloaded > 0 || result.Uploaded > 0 {
-				_ = e.persistSyncStats(ctx, now, localByPath, nextKnown)
+				if pErr := e.persistSyncStats(ctx, now, localByPath, nextKnown); pErr != nil && e.logger != nil {
+					e.logger.Warn("sync: failed persisting partial stats after action failure", "mindId", mindID, "error", pErr)
+				}
 			}
 			return e.failWithState(mindID, err.state, err.label, err.err)
 		}
@@ -301,7 +303,9 @@ func (e *Engine) syncInternal(
 	if len(concurrentIdxs) > 0 {
 		if tErr := e.executeConcurrentTransfers(ctx, actions, concurrentIdxs, cipher, store, now, nextFiles, nextKnown, &result, emitProgressSafe); tErr != nil {
 			if result.Downloaded > 0 || result.Uploaded > 0 {
-				_ = e.persistSyncStats(ctx, now, localByPath, nextKnown)
+				if pErr := e.persistSyncStats(ctx, now, localByPath, nextKnown); pErr != nil && e.logger != nil {
+					e.logger.Warn("sync: failed persisting partial stats after transfer failure", "mindId", mindID, "error", pErr)
+				}
 			}
 			return e.failWithState(mindID, tErr.state, tErr.label, tErr.err)
 		}
@@ -331,12 +335,16 @@ func (e *Engine) syncInternal(
 			if errors.Is(casErr, remote.ErrManifestConflict) {
 				// Persist already-downloaded state so the next sync won't treat imported files as conflicts.
 				if result.Downloaded > 0 {
-					e.persistSyncStats(ctx, now, localByPath, nextKnown)
+					if pErr := e.persistSyncStats(ctx, now, localByPath, nextKnown); pErr != nil && e.logger != nil {
+						e.logger.Warn("sync: failed persisting downloaded stats on manifest conflict", "mindId", mindID, "error", pErr)
+					}
 				}
 				return e.failWithState(mindID, StateConflict, "Conflict (Manifest)", casErr)
 			}
 			if result.Downloaded > 0 || result.Uploaded > 0 {
-				_ = e.persistSyncStats(ctx, now, localByPath, nextKnown)
+				if pErr := e.persistSyncStats(ctx, now, localByPath, nextKnown); pErr != nil && e.logger != nil {
+					e.logger.Warn("sync: failed persisting partial stats after manifest failure", "mindId", mindID, "error", pErr)
+				}
 			}
 			return e.failWithState(mindID, StateOffline, "Sync Failed", casErr)
 		}

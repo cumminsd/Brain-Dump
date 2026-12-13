@@ -176,6 +176,7 @@ func (s *WorkspaceService) StartRecording(ctx context.Context, eventRelPath stri
 			Clock:         s.clock,
 			EventBus:      s.bus,
 			Processing:    &procOpts,
+			Logger:        s.logger,
 		})
 		if newErr != nil {
 			return recorder.RecordingStatus{}, newErr
@@ -537,7 +538,9 @@ func (s *WorkspaceService) InstallWhisperModel(ctx context.Context, modelID stri
 	if err != nil {
 		return STTStatus{}, err
 	}
-	_ = os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(found.ID+"\n"), 0o644)
+	if err := os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(found.ID+"\n"), 0o644); err != nil {
+		return STTStatus{}, fmt.Errorf("persist active whisper model: %w", err)
+	}
 
 	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
 	if err != nil {
@@ -570,7 +573,9 @@ func (s *WorkspaceService) SelectWhisperModel(ctx context.Context, modelID strin
 
 	trimmed := strings.TrimSpace(modelID)
 	if trimmed == "" {
-		_ = os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(""), 0o644)
+		if err := os.Remove(filepath.Join(s.whisperModelsDir(), "active.txt")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return STTStatus{}, fmt.Errorf("clear active whisper model: %w", err)
+		}
 		cfg.WhisperModel = ""
 	} else {
 		var found *transcriber.WhisperModelSpec
@@ -584,8 +589,12 @@ func (s *WorkspaceService) SelectWhisperModel(ctx context.Context, modelID strin
 		if found == nil || !transcriber.IsWhisperModelInstalled(s.search.modelsDir, *found) {
 			return STTStatus{}, fmt.Errorf("whisper model %q is not installed", trimmed)
 		}
-		_ = os.MkdirAll(s.whisperModelsDir(), 0o750)
-		_ = os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(found.ID+"\n"), 0o644)
+		if err := os.MkdirAll(s.whisperModelsDir(), 0o750); err != nil {
+			return STTStatus{}, fmt.Errorf("create whisper models dir: %w", err)
+		}
+		if err := os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(found.ID+"\n"), 0o644); err != nil {
+			return STTStatus{}, fmt.Errorf("persist active whisper model: %w", err)
+		}
 		cfg.STTProvider = transcriber.ProviderLocalWhisper
 		if strings.TrimSpace(cfg.WhisperBin) == "" {
 			cfg.WhisperBin = transcriber.DetectWhisperBinary(exec.LookPath)
@@ -623,10 +632,17 @@ func (s *WorkspaceService) RemoveWhisperModel(ctx context.Context, modelID strin
 		return STTStatus{}, err
 	}
 	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
-	if err == nil && cfg.WhisperModel == removedPath {
+	if err != nil {
+		return STTStatus{}, err
+	}
+	if cfg.WhisperModel == removedPath {
 		cfg.WhisperModel = ""
-		_ = os.WriteFile(filepath.Join(s.whisperModelsDir(), "active.txt"), []byte(""), 0o644)
-		_ = s.SaveAISettings(ctx, cfg, "")
+		if err := os.Remove(filepath.Join(s.whisperModelsDir(), "active.txt")); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return STTStatus{}, fmt.Errorf("clear active whisper model: %w", err)
+		}
+		if err := s.writeMindAISettings(ctx, active, cfg, ""); err != nil {
+			return STTStatus{}, err
+		}
 	}
 	return s.GetSTTStatus(ctx)
 }
@@ -642,7 +658,11 @@ func (s *WorkspaceService) transcriberServiceForMind(ctx context.Context, active
 		if err != nil {
 			return nil, err
 		}
-		return transcriber.NewService(active.FS, tr, s.clock, s.bus)
+		svc, fErr := transcriber.NewService(active.FS, tr, s.clock, s.bus)
+		if fErr == nil {
+			svc.SetLogger(s.logger)
+		}
+		return svc, fErr
 	}
 	if cached != nil {
 		return cached, nil
@@ -660,6 +680,7 @@ func (s *WorkspaceService) transcriberServiceForMind(ctx context.Context, active
 	if err != nil {
 		return nil, err
 	}
+	svc.SetLogger(s.logger)
 
 	s.mediaMu.Lock()
 	if s.transcriberServices == nil {
@@ -986,6 +1007,7 @@ func (s *WorkspaceService) buildAIService(ctx context.Context) (*ai.Service, str
 		Clock:      s.clock,
 		Searcher:   workspaceAISearcher{ws: s},
 		WebFetcher: aiFetcher,
+		Logger:     s.logger,
 	})
 	return svc, active.Manifest.MindID, cfg, err
 }

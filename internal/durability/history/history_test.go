@@ -3,6 +3,7 @@ package history_test
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"strings"
@@ -234,6 +235,34 @@ func TestService_PurgeExpired_30DayRetentionViaInjectedClock(t *testing.T) {
 	remaining, err := svc.ListSnapshots(ctx, "Projects/Alpha.md")
 	if err != nil || len(remaining) != 1 || remaining[0].ID != snapNew.ID {
 		t.Fatalf("expected only snapNew remaining, got %+v, err=%v", remaining, err)
+	}
+}
+
+func TestService_PurgeExpired_ReturnsErrorOnCorruptIDBucket(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	clock := testkit.NewFixedClock(time.Date(2026, 11, 1, 9, 0, 0, 0, time.UTC))
+	svc, err := history.NewService(fs, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, _, err := svc.CaptureSnapshot(ctx, "Notes/Test.md", []byte("v1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256([]byte(snap.ID))
+	bucketPath := fmt.Sprintf(".braindump/history/ids/%02x.json", sum[0])
+	if err := fs.WriteFileAtomic(ctx, bucketPath, []byte("{corrupt-json"), ports.WriteScopeSystem); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(31 * 24 * time.Hour)
+	svc2, err := history.NewService(fs, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc2.PurgeExpired(ctx); err == nil {
+		t.Fatal("expected PurgeExpired to return error on corrupt ID bucket")
 	}
 }
 

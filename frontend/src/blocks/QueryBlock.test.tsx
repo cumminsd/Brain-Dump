@@ -111,4 +111,21 @@ describe("QueryBlock", () => {
     );
     expect(screen.queryByRole("button", { name: "1:1 with Jarad" })).toBeNull();
   });
+
+  it("renders inline alert and reverts checkbox when toggleTodo rejects", async () => {
+    const provider: QueryDataProvider = {
+      listTodos: vi.fn().mockResolvedValue([
+        { id: "todo-1", text: "Ship release", completed: false, sourcePath: "notes/A.md" },
+      ]),
+      toggleTodo: vi.fn().mockRejectedValue(new Error("disk read-only")),
+    };
+
+    render(<QueryBlock code={"from: todos"} language="query" provider={provider} />);
+    const checkbox = (await screen.findByRole("checkbox")) as HTMLInputElement;
+    expect(checkbox.checked).toBe(false);
+
+    fireEvent.click(checkbox);
+    expect(await screen.findByRole("alert")).toHaveTextContent("disk read-only");
+    expect(checkbox.checked).toBe(false);
+  });
 });

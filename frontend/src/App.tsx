@@ -22,6 +22,7 @@ import {
   useModalFocusGuard,
   useNoteBuffers,
   applyPreferencesToDocument,
+  formatUserError,
   loadPreferences,
   resolveThemeMode,
   roundDateToMinutes,
@@ -1598,7 +1599,8 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         await refreshWorkspaceFilesAndTodos();
         scheduleAutoSync();
       } catch (err: unknown) {
-        setError(err instanceof Error ? err.message : "Failed to toggle todo");
+        console.error("[App] Failed to toggle todo:", err);
+        throw err;
       }
     },
     [refreshWorkspaceFilesAndTodos, scheduleAutoSync, todos, workspaceGateway],
@@ -1607,7 +1609,9 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
   const handleOpenExternalUrl = useCallback(
     (url: string) => {
       if (gateway.openExternalUrl) {
-        void gateway.openExternalUrl(url);
+        void Promise.resolve(gateway.openExternalUrl(url)).catch((err: unknown) => {
+          setError(err instanceof Error ? err.message : "Failed to open external link");
+        });
       } else if (typeof window !== "undefined") {
         window.open(url, "_blank", "noopener,noreferrer");
       }
@@ -1681,36 +1685,40 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       if (!workspaceGateway?.deleteFile) {
         return;
       }
-      await workspaceGateway.deleteFile(relPath);
-      setNoteBuffers((prev) => {
-        const copy = { ...prev };
-        delete copy[relPath];
-        return copy;
-      });
-      if (relPath.startsWith("events/")) {
-        setDailyNotesByDate({});
-      }
-      await refreshWorkspaceFilesAndTodos();
-      scheduleAutoSync();
-      const remainingPaths = openTabUris.filter(
-        (p) =>
-          p !== relPath &&
-          !p.startsWith("daily://") &&
-          !p.startsWith("todos://") &&
-          pendingSavesRef.current[p] === undefined,
-      );
-      await Promise.all(
-        remainingPaths.map(async (p) => {
-          try {
-            const doc = await workspaceGateway.readNote(p);
-            if (doc?.content !== undefined && pendingSavesRef.current[p] === undefined) {
-              setNoteBuffers((prev) => ({ ...prev, [p]: doc.content }));
+      try {
+        await workspaceGateway.deleteFile(relPath);
+        setNoteBuffers((prev) => {
+          const copy = { ...prev };
+          delete copy[relPath];
+          return copy;
+        });
+        if (relPath.startsWith("events/")) {
+          setDailyNotesByDate({});
+        }
+        await refreshWorkspaceFilesAndTodos();
+        scheduleAutoSync();
+        const remainingPaths = openTabUris.filter(
+          (p) =>
+            p !== relPath &&
+            !p.startsWith("daily://") &&
+            !p.startsWith("todos://") &&
+            pendingSavesRef.current[p] === undefined,
+        );
+        await Promise.all(
+          remainingPaths.map(async (p) => {
+            try {
+              const doc = await workspaceGateway.readNote(p);
+              if (doc?.content !== undefined && pendingSavesRef.current[p] === undefined) {
+                setNoteBuffers((prev) => ({ ...prev, [p]: doc.content }));
+              }
+            } catch (err: unknown) {
+              console.error(`[App] Failed to refresh open note ${p} after delete:`, err);
             }
-          } catch (err: unknown) {
-            console.error(`Failed to refresh open note ${p} after delete:`, err);
-          }
-        }),
-      );
+          }),
+        );
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to delete file");
+      }
     },
     [openTabUris, refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
@@ -1919,26 +1927,30 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
 
   const handleOpenWikiLink = useCallback(
     async (target: string) => {
-      const asset = resolveAssetTargetPath(target, workspace?.files ?? []);
-      if (asset.kind !== "unsupported") {
-        queueOpenUri(asset.relPath, formatTabTitle(asset.relPath));
-        return;
+      try {
+        const asset = resolveAssetTargetPath(target, workspace?.files ?? []);
+        if (asset.kind !== "unsupported") {
+          queueOpenUri(asset.relPath, formatTabTitle(asset.relPath));
+          return;
+        }
+        if (!workspaceGateway) {
+          queueOpenUri(target, target);
+          return;
+        }
+        const resolvedPath = workspaceGateway.resolveWikiLink
+          ? await workspaceGateway.resolveWikiLink(target)
+          : target.endsWith(".md")
+            ? target
+            : `${target}.md`;
+        const existing = (workspace?.files ?? []).some((f) => f.path === resolvedPath);
+        if (!existing && !resolvedPath.startsWith("events/")) {
+          await handleCreateNote(resolvedPath);
+          return;
+        }
+        queueOpenUri(resolvedPath, formatTabTitle(resolvedPath));
+      } catch (err: unknown) {
+        setError(err instanceof Error ? err.message : "Failed to open link");
       }
-      if (!workspaceGateway) {
-        queueOpenUri(target, target);
-        return;
-      }
-      const resolvedPath = workspaceGateway.resolveWikiLink
-        ? await workspaceGateway.resolveWikiLink(target)
-        : target.endsWith(".md")
-          ? target
-          : `${target}.md`;
-      const existing = (workspace?.files ?? []).some((f) => f.path === resolvedPath);
-      if (!existing && !resolvedPath.startsWith("events/")) {
-        await handleCreateNote(resolvedPath);
-        return;
-      }
-      queueOpenUri(resolvedPath, formatTabTitle(resolvedPath));
     },
     [handleCreateNote, queueOpenUri, workspace?.files, workspaceGateway],
   );
@@ -2145,9 +2157,8 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           eventPath: st.eventPath,
         });
       } catch (err) {
-        const msg = err instanceof Error ? err.message : "Failed to start recording";
-        setError(msg);
-        throw err;
+        const msg = formatUserError(err, "Failed to start recording");
+        throw new Error(msg);
       }
     },
     [workspaceGateway],
@@ -2708,15 +2719,16 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                 <button
                   type="button"
                   onClick={() => {
-                    void gateway.selectDirectory?.("Locate Minds Folder").then((picked) => {
-                      if (!picked || !workspaceGateway.locateMindsDir) return;
-                      void workspaceGateway
-                        .locateMindsDir(picked)
-                        .then((next) => activateMindState(next))
-                        .catch((err: unknown) => {
-                          setError(err instanceof Error ? err.message : "Failed to locate Minds folder");
-                        });
-                    });
+                    void gateway.selectDirectory?.("Locate Minds Folder")
+                      .then((picked) => {
+                        if (!picked || !workspaceGateway.locateMindsDir) return;
+                        return workspaceGateway
+                          .locateMindsDir(picked)
+                          .then((next) => activateMindState(next));
+                      })
+                      .catch((err: unknown) => {
+                        setError(err instanceof Error ? err.message : "Failed to locate Minds folder");
+                      });
                   }}
                   style={{
                     alignSelf: "flex-start",
@@ -2735,7 +2747,36 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               )}
             </div>
           )}
-          {error && <div style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "12px" }}>{error}</div>}
+          {error && (
+            <div
+              role="alert"
+              style={{
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                gap: "8px",
+                color: "var(--bd-danger-text, #e06c75)",
+                fontSize: "12px",
+              }}
+            >
+              <span>{formatUserError(error)}</span>
+              <button
+                type="button"
+                aria-label="Dismiss error"
+                onClick={() => setError(null)}
+                style={{
+                  background: "transparent",
+                  border: "none",
+                  color: "inherit",
+                  cursor: "pointer",
+                  fontSize: "14px",
+                  lineHeight: 1,
+                }}
+              >
+                ×
+              </button>
+            </div>
+          )}
           <button
             type="submit"
             disabled={creatingMind}
@@ -2935,7 +2976,9 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         pluginRailPanels={pluginRailPanels}
         renderTabContent={renderTabContent}
         statusBar={{
-          saveState: error ? "unsaved" : !health?.ready ? "saving" : saveState,
+          saveState: !health?.ready ? "saving" : saveState,
+          onPluginError: (itemId, err) =>
+            setError(`Plugin "${itemId}" failed: ${formatUserError(err)}`),
           walActive: true,
           appVersion: health?.version,
           signedUpdateReady,
@@ -3070,7 +3113,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                 ×
               </button>
             </div>
-            <div style={{ lineHeight: 1.45 }}>{error}</div>
+            <div style={{ lineHeight: 1.45 }}>{formatUserError(error)}</div>
             <div style={{ display: "flex", justifyContent: "flex-end" }}>
               <button
                 type="button"

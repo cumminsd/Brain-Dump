@@ -66,7 +66,7 @@ func NewSessionManager(cfg ManagerConfig) (*SessionManager, error) {
 	}
 	logger := cfg.Logger
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	return &SessionManager{
 		globalStore:      cfg.GlobalStore,
@@ -80,7 +80,7 @@ func NewSessionManager(cfg ManagerConfig) (*SessionManager, error) {
 // SetLogger sets an optional structured logger on the SessionManager.
 func (m *SessionManager) SetLogger(logger *slog.Logger) {
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()

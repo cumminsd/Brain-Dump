@@ -795,10 +795,16 @@ func (s *WorkspaceService) loadPendingDeletes(ctx context.Context, active *mind.
 	}
 	raw, err := active.FS.ReadFile(ctx, pendingDeletesRelPath)
 	if err != nil {
+		if !errors.Is(err, ports.ErrFileNotFound) && s.logger != nil {
+			s.logger.Warn("failed reading pending deletes", "mindId", active.Manifest.MindID, "error", err)
+		}
 		return nil
 	}
 	var paths []string
 	if err := json.Unmarshal(raw, &paths); err != nil {
+		if s.logger != nil {
+			s.logger.Warn("failed decoding pending deletes", "mindId", active.Manifest.MindID, "error", err)
+		}
 		return nil
 	}
 	return paths
@@ -860,11 +866,20 @@ func (s *WorkspaceService) clearPendingDeletes(ctx context.Context, active *mind
 		return
 	}
 	if len(kept) == 0 {
-		_ = active.FS.Remove(ctx, pendingDeletesRelPath, ports.WriteScopeSystem)
+		if err := active.FS.Remove(ctx, pendingDeletesRelPath, ports.WriteScopeSystem); err != nil && !errors.Is(err, ports.ErrFileNotFound) && s.logger != nil {
+			s.logger.Warn("failed removing pending deletes", "mindId", active.Manifest.MindID, "error", err)
+		}
 		return
 	}
-	if raw, err := json.Marshal(kept); err == nil {
-		_ = active.FS.WriteFileAtomic(ctx, pendingDeletesRelPath, raw, ports.WriteScopeSystem)
+	raw, err := json.Marshal(kept)
+	if err != nil {
+		if s.logger != nil {
+			s.logger.Warn("failed encoding pending deletes", "mindId", active.Manifest.MindID, "error", err)
+		}
+		return
+	}
+	if err := active.FS.WriteFileAtomic(ctx, pendingDeletesRelPath, raw, ports.WriteScopeSystem); err != nil && s.logger != nil {
+		s.logger.Warn("failed updating pending deletes", "mindId", active.Manifest.MindID, "error", err)
 	}
 }
 

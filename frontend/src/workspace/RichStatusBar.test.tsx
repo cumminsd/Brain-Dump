@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { RichStatusBar } from "./RichStatusBar";
 
 describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, Format & Signed Updater", () => {
@@ -267,5 +267,29 @@ describe("RichStatusBar — Mind, WAL, Sync Conflict, Recorder, Todo, Trash, For
     );
 
     expect(screen.getByTestId("status-semantic-index")).toHaveTextContent(/Index Error/i);
+  });
+
+  it("reports async plugin status bar item click rejections to onPluginError", async () => {
+    const onPluginError = vi.fn();
+    render(
+      <RichStatusBar
+        mindName="Work Mind"
+        saveState="saved"
+        syncStatus={{ state: "synced", label: "Synced" }}
+        openTodoCount={0}
+        assetTrashSummary="Assets: Clean"
+        pluginItems={[
+          {
+            id: "my-plugin:btn",
+            label: "Run Plugin",
+            onClick: () => Promise.reject(new Error("plugin boom")),
+          },
+        ]}
+        onPluginError={onPluginError}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Run Plugin" }));
+    await waitFor(() => expect(onPluginError).toHaveBeenCalledWith("my-plugin:btn", expect.any(Error)));
   });
 });

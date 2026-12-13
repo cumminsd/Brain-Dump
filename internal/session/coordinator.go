@@ -118,7 +118,7 @@ func NewWindowCoordinator(cfg CoordinatorConfig) (*WindowCoordinator, error) {
 
 	logger := cfg.Logger
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	nowStr := cfg.Clock.Now().UTC().Format(time.RFC3339)
 	c := &WindowCoordinator{
@@ -868,7 +868,7 @@ func (c *WindowCoordinator) restoredSnapshot() RestoredSession {
 // SetLogger sets an optional structured logger on the WindowCoordinator.
 func (c *WindowCoordinator) SetLogger(logger *slog.Logger) {
 	if logger == nil {
-		logger = slog.New(slog.DiscardHandler)
+		logger = slog.Default()
 	}
 	c.mu.Lock()
 	defer c.mu.Unlock()

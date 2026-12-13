@@ -207,8 +207,11 @@ func (a *AtomicFileBinaryApplier) ApplyStagedBinary(_ context.Context, stagedPat
 				if retryErr := a.renameFn(tmpPath, a.targetExecutablePath); retryErr == nil {
 					return nil
 				} else {
-					_ = a.renameFn(oldPath, a.targetExecutablePath)
+					rollbackErr := a.renameFn(oldPath, a.targetExecutablePath)
 					cleanup()
+					if rollbackErr != nil {
+						return fmt.Errorf("%w (rollback of %s failed: %v)", retryErr, oldPath, rollbackErr)
+					}
 					return retryErr
 				}
 			}

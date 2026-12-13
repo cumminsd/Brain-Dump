@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/darin/braindump/internal/testkit"
@@ -442,5 +443,42 @@ func TestAtomicFileBinaryApplier_RenameAsideOnLockedTarget(t *testing.T) {
 	}
 	if _, err := os.Stat(target + ".old"); err != nil {
 		t.Fatalf("expected old binary moved aside to %s.old: %v", target, err)
+	}
+}
+
+func TestAtomicFileBinaryApplier_ReportsRollbackFailureOnWindowsSwap(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	target := filepath.Join(dir, "braindump.exe")
+	staged := filepath.Join(dir, "braindump.exe.staged")
+	if err := os.WriteFile(target, []byte("OLD"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(staged, []byte("NEW"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	calls := 0
+	failingSwap := func(oldPath, newPath string) error {
+		calls++
+		switch calls {
+		case 1:
+			return errors.New("access denied on running exe")
+		case 2:
+			return os.Rename(oldPath, newPath) // target -> .old succeeds
+		case 3:
+			return errors.New("retry rename failed")
+		default:
+			return errors.New("rollback rename failed")
+		}
+	}
+
+	applier, err := updater.NewAtomicFileBinaryApplierWithRename(target, failingSwap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	err = applier.ApplyStagedBinary(context.Background(), staged)
+	if err == nil || !strings.Contains(err.Error(), "rollback") {
+		t.Fatalf("expected error to report rollback failure, got: %v", err)
 	}
 }
