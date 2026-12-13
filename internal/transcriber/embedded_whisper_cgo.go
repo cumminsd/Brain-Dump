@@ -1,4 +1,4 @@
-//go:build whisper_cgo
+//go:build whisper_cgo && cgo
 
 package transcriber
 
