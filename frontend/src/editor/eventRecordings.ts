@@ -95,3 +95,89 @@ export function renameTranscriptSpeaker(
     })
     .join("\n");
 }
+
+function findFrontmatterEndLine(lines: string[]): number {
+  if (lines[0]?.trim() !== "---") return 0;
+  for (let i = 1; i < lines.length; i++) {
+    const t = lines[i].trim();
+    if (t === "---" || t === "...") {
+      return i + 1;
+    }
+  }
+  return 0;
+}
+
+function findHeadingSectionRange(
+  lines: string[],
+  startFromLine: number,
+  headingText: string,
+): { headingLine: number; bodyEndLine: number } | null {
+  const target = headingText.trim().toLowerCase();
+  let headingLine = -1;
+  for (let i = startFromLine; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i])) {
+      const label = lines[i].replace(/^##\s+/, "").trim().toLowerCase();
+      if (label === target) {
+        headingLine = i;
+        break;
+      }
+    }
+  }
+  if (headingLine < 0) return null;
+  let bodyEndLine = lines.length;
+  for (let i = headingLine + 1; i < lines.length; i++) {
+    if (/^##\s+/.test(lines[i])) {
+      bodyEndLine = i;
+      break;
+    }
+  }
+  return { headingLine, bodyEndLine };
+}
+
+/** Extracts the body of the `## Transcript` section from an Event note. */
+export function extractEventTranscript(markdown: string): string {
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const fmEnd = findFrontmatterEndLine(lines);
+  const range = findHeadingSectionRange(lines, fmEnd, "Transcript");
+  if (!range) return "";
+  return lines
+    .slice(range.headingLine + 1, range.bodyEndLine)
+    .join("\n")
+    .trim();
+}
+
+/**
+ * Inserts or updates a `## Summary` section in an Event note (placed right before
+ * `## Transcript` when newly inserted).
+ */
+export function upsertEventSummary(markdown: string, summaryText: string): string {
+  const cleanSummary = summaryText.replace(/\r\n/g, "\n").trim();
+  if (!cleanSummary) return markdown;
+
+  const lines = markdown.replace(/\r\n/g, "\n").split("\n");
+  const fmEnd = findFrontmatterEndLine(lines);
+  const summarySection = ["## Summary", "", ...cleanSummary.split("\n"), ""];
+
+  const existingSummary = findHeadingSectionRange(lines, fmEnd, "Summary");
+  if (existingSummary) {
+    const updated = [
+      ...lines.slice(0, existingSummary.headingLine),
+      ...summarySection,
+      ...lines.slice(existingSummary.bodyEndLine),
+    ];
+    return updated.join("\n").replace(/\n{3,}/g, "\n\n");
+  }
+
+  const transcript = findHeadingSectionRange(lines, fmEnd, "Transcript");
+  if (transcript) {
+    const updated = [
+      ...lines.slice(0, transcript.headingLine),
+      ...summarySection,
+      ...lines.slice(transcript.headingLine),
+    ];
+    return updated.join("\n").replace(/\n{3,}/g, "\n\n");
+  }
+
+  const base = lines.join("\n").trimEnd();
+  return `${base}\n\n${summarySection.join("\n").trimEnd()}\n`;
+}

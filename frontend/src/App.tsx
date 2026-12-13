@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { MarkdownLiveEditor } from "./editor";
-import { renameTranscriptSpeaker } from "./editor/eventRecordings";
+import { renameTranscriptSpeaker, upsertEventSummary } from "./editor/eventRecordings";
 import { PrintDocumentModal, type PrintDocumentTarget } from "./features/print";
 import {
   AIAssistantPanel,
@@ -26,6 +26,7 @@ import {
   resolveThemeMode,
   roundDateToMinutes,
   savePreferences,
+  type AISettings,
   type AudioProcessingSettings,
   type ConflictResolutionChoice,
   type DailyEventEntry,
@@ -282,6 +283,8 @@ export interface WorkspaceGateway {
     eventRelPath: string,
   ) => Promise<{ text: string; provider: string }>;
   deleteEventRecording?: (audioRelPath: string, eventRelPath: string) => Promise<void>;
+  getAISettings?: () => Promise<AISettings>;
+  saveAISettings?: (cfg: AISettings, apiKey: string) => Promise<void>;
   getSTTStatus?: () => Promise<STTStatus>;
   saveSTTSettings?: (sttProvider: string, apiKey: string, sttModel?: string) => Promise<STTStatus>;
   getAudioSettings?: () => Promise<AudioProcessingSettings>;
@@ -506,6 +509,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [preferencesOpen, setPreferencesOpen] = useState(false);
   const [semanticStatus, setSemanticStatus] = useState<SemanticSearchStatus | null>(null);
   const [sttStatus, setSttStatus] = useState<STTStatus | null>(null);
+  const [aiSettings, setAiSettings] = useState<AISettings | null>(null);
   const [audioSettings, setAudioSettings] = useState<AudioProcessingSettings | null>(null);
   const [semanticIndexState, setSemanticIndexState] = useState<"disabled" | "indexing" | "indexed" | "error">("disabled");
   const [semanticIndexProgress, setSemanticIndexProgress] = useState<{
@@ -567,6 +571,16 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         })
         .catch((err: unknown) => {
           console.error("Failed to refresh semantic search status:", err);
+        });
+    }
+    if (workspaceGateway.getAISettings) {
+      workspaceGateway
+        .getAISettings()
+        .then((settings) => {
+          if (!cancelled) setAiSettings(settings);
+        })
+        .catch((err: unknown) => {
+          console.error("Failed to refresh AI settings:", err);
         });
     }
     if (workspaceGateway.getSTTStatus) {
@@ -2194,6 +2208,27 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
     [refreshWorkspaceFilesAndTodos, setNoteBuffers, workspaceGateway],
   );
 
+  const handleSummarizeTranscript = useCallback(
+    async (transcriptText: string, eventPath: string) => {
+      if (!workspaceGateway?.aiSummarize) return;
+      const res = await workspaceGateway.aiSummarize(transcriptText, true);
+      const rawSummary =
+        res.summary ?? (res as unknown as { Summary?: string }).Summary ?? "";
+      const summary = rawSummary.trim();
+      if (!summary) {
+        throw new Error("AI summarize returned an empty summary");
+      }
+      const current =
+        noteBuffers[eventPath] ??
+        (workspaceGateway.readNote ? (await workspaceGateway.readNote(eventPath)).content : "");
+      const nextMarkdown = upsertEventSummary(current, summary);
+      if (nextMarkdown !== current) {
+        handleNoteChange(eventPath, nextMarkdown);
+      }
+    },
+    [handleNoteChange, noteBuffers, workspaceGateway],
+  );
+
   const handleDeleteEventRecording = useCallback(
     async (audioPath: string, eventPath: string) => {
       if (!workspaceGateway?.deleteEventRecording) return;
@@ -2421,6 +2456,11 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           onDeleteRecording={
             isEventTab && workspaceGateway?.deleteEventRecording
               ? (audioPath) => handleDeleteEventRecording(audioPath, tab.uri)
+              : undefined
+          }
+          onSummarizeTranscript={
+            isEventTab && workspaceGateway?.aiSummarize
+              ? (transcriptText) => handleSummarizeTranscript(transcriptText, tab.uri)
               : undefined
           }
           onRenameTranscriptSpeaker={
@@ -3108,6 +3148,18 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           workspaceGateway?.rebuildSemanticIndex ? handleRebuildSemanticIndex : undefined
         }
         sttStatus={sttStatus}
+        aiSettings={aiSettings}
+        onSaveAISettings={
+          workspaceGateway?.saveAISettings
+            ? async (nextCfg, apiKey) => {
+                await workspaceGateway.saveAISettings!(nextCfg, apiKey);
+                if (workspaceGateway.getAISettings) {
+                  const refreshed = await workspaceGateway.getAISettings();
+                  setAiSettings(refreshed);
+                }
+              }
+            : undefined
+        }
         onSaveSTTSettings={
           workspaceGateway?.saveSTTSettings
             ? async (sttProvider, apiKey, sttModel) => {

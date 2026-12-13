@@ -244,6 +244,34 @@ export interface WhisperModelStatus {
   active: boolean;
 }
 
+export interface AISettings {
+  provider: string;
+  endpoint: string;
+  model: string;
+  hasSavedApiKey: boolean;
+}
+
+const AI_ASSISTANT_DEFAULT_MODELS: Record<string, string> = {
+  ollama: "llama3.2",
+  gemini: "gemini-3.5-flash-lite",
+  openai: "gpt-4o-mini",
+  anthropic: "claude-sonnet-4-5",
+};
+
+const AI_ASSISTANT_MODEL_SUGGESTIONS: Record<string, string[]> = {
+  ollama: ["llama3.2", "qwen2.5", "mistral"],
+  gemini: ["gemini-3.5-flash-lite", "gemini-2.5-pro", "gemini-2.5-flash"],
+  openai: ["gpt-4o-mini", "gpt-4o"],
+  anthropic: ["claude-sonnet-4-5", "claude-3-5-haiku-latest"],
+};
+
+const AI_ASSISTANT_DEFAULT_ENDPOINTS: Record<string, string> = {
+  ollama: "http://127.0.0.1:11434/v1",
+  gemini: "https://generativelanguage.googleapis.com",
+  openai: "https://api.openai.com/v1",
+  anthropic: "https://api.anthropic.com",
+};
+
 export interface STTStatus {
   sttProvider: string;
   sttModel?: string;
@@ -284,6 +312,8 @@ export interface PreferencesModalProps {
   onRebuildSemanticIndex?: () => Promise<void>;
   sttStatus?: STTStatus | null;
   onSaveSTTSettings?: (sttProvider: string, apiKey: string, sttModel: string) => Promise<void>;
+  aiSettings?: AISettings | null;
+  onSaveAISettings?: (next: AISettings, apiKey: string) => Promise<void>;
   onInstallWhisperModel?: (modelId: string) => Promise<void>;
   onSelectWhisperModel?: (modelId: string) => Promise<void>;
   onRemoveWhisperModel?: (modelId: string) => Promise<void>;
@@ -324,6 +354,8 @@ export function PreferencesModal({
   onRebuildSemanticIndex,
   sttStatus,
   onSaveSTTSettings,
+  aiSettings,
+  onSaveAISettings,
   onInstallWhisperModel,
   onSelectWhisperModel,
   onRemoveWhisperModel,
@@ -343,9 +375,23 @@ export function PreferencesModal({
   const [sttApiKey, setSttApiKey] = useState("");
   const [sttModelDraft, setSttModelDraft] = useState(sttStatus?.sttModel ?? "");
 
+  const [aiProviderDraft, setAiProviderDraft] = useState(aiSettings?.provider || "ollama");
+  const [aiModelDraft, setAiModelDraft] = useState(aiSettings?.model ?? "");
+  const [aiEndpointDraft, setAiEndpointDraft] = useState(aiSettings?.endpoint ?? "");
+  const [aiApiKey, setAiApiKey] = useState("");
+  const [aiBusy, setAiBusy] = useState(false);
+  const [aiError, setAiError] = useState<string | null>(null);
+
   useEffect(() => {
     setSttModelDraft(sttStatus?.sttModel ?? "");
   }, [sttStatus?.sttProvider, sttStatus?.sttModel]);
+
+  useEffect(() => {
+    if (!aiSettings) return;
+    setAiProviderDraft(aiSettings.provider || "ollama");
+    setAiModelDraft(aiSettings.model ?? "");
+    setAiEndpointDraft(aiSettings.endpoint ?? "");
+  }, [aiSettings?.provider, aiSettings?.model, aiSettings?.endpoint, aiSettings]);
   const [draftMindsDir, setDraftMindsDir] = useState(mindsDir ?? "");
   const [pendingMindsDir, setPendingMindsDir] = useState<string | null>(null);
   const [mindsDirBusy, setMindsDirBusy] = useState(false);
@@ -402,7 +448,7 @@ export function PreferencesModal({
   if (renderSyncPanel || onOpenSyncSettings) {
     groups.push({ id: "sync", label: "Sync" });
   }
-  if (semanticStatus || sttStatus) {
+  if (semanticStatus || sttStatus || aiSettings) {
     groups.push({ id: "ai", label: "AI" });
   }
 
@@ -1258,6 +1304,137 @@ export function PreferencesModal({
                       </div>
                     );
                   })}
+                </div>
+              </div>
+            )}
+
+            {resolvedGroup === "ai" && aiSettings && (
+              <div
+                style={{
+                  display: "grid",
+                  gap: "10px",
+                  padding: "10px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid var(--bd-border-subtle, #2c313c)",
+                  background: "var(--bd-bg-app, #181a1f)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <span style={{ fontWeight: 600 }}>AI Assistant (Summarize, Rewrite &amp; Research)</span>
+                  <select
+                    aria-label="AI Assistant Provider"
+                    value={aiProviderDraft}
+                    disabled={aiBusy}
+                    onChange={(e) => {
+                      const nextProvider = e.target.value;
+                      setAiProviderDraft(nextProvider);
+                      setAiEndpointDraft(nextProvider === "ollama" ? AI_ASSISTANT_DEFAULT_ENDPOINTS.ollama : "");
+                      setAiModelDraft(AI_ASSISTANT_DEFAULT_MODELS[nextProvider] ?? "");
+                    }}
+                    style={FIELD_STYLE}
+                  >
+                    <option value="ollama">Ollama (Local)</option>
+                    <option value="gemini">Google Gemini</option>
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic Claude</option>
+                  </select>
+                </div>
+
+                {aiError && (
+                  <div role="alert" style={{ fontSize: "11px", color: "var(--bd-danger-text, #e06c75)" }}>
+                    {aiError}
+                  </div>
+                )}
+
+                <div style={{ display: "grid", gap: "8px" }}>
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                      Model
+                    </span>
+                    <input
+                      type="text"
+                      aria-label="AI Assistant Model"
+                      list={`ai-model-suggestions-${aiProviderDraft}`}
+                      placeholder={AI_ASSISTANT_DEFAULT_MODELS[aiProviderDraft] ?? "model id"}
+                      value={aiModelDraft}
+                      onChange={(e) => setAiModelDraft(e.target.value)}
+                      style={FIELD_STYLE}
+                    />
+                    <datalist id={`ai-model-suggestions-${aiProviderDraft}`}>
+                      {(AI_ASSISTANT_MODEL_SUGGESTIONS[aiProviderDraft] ?? []).map((m) => (
+                        <option key={m} value={m} />
+                      ))}
+                    </datalist>
+                  </label>
+
+                  <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                    <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                      Endpoint (optional)
+                    </span>
+                    <input
+                      type="text"
+                      aria-label="AI Assistant Endpoint"
+                      placeholder={AI_ASSISTANT_DEFAULT_ENDPOINTS[aiProviderDraft] ?? ""}
+                      value={aiEndpointDraft}
+                      onChange={(e) => setAiEndpointDraft(e.target.value)}
+                      style={FIELD_STYLE}
+                    />
+                  </label>
+
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    {aiProviderDraft !== "ollama" && (
+                      <input
+                        type="password"
+                        aria-label="AI Assistant API Key"
+                        placeholder={
+                          aiSettings.hasSavedApiKey && aiProviderDraft === aiSettings.provider
+                            ? "API key saved (enter to replace)"
+                            : `Enter ${aiProviderDraft} API key`
+                        }
+                        value={aiApiKey}
+                        onChange={(e) => setAiApiKey(e.target.value)}
+                        style={{ ...FIELD_STYLE, flex: "1 1 220px" }}
+                      />
+                    )}
+                    {onSaveAISettings && (
+                      <button
+                        type="button"
+                        disabled={aiBusy}
+                        onClick={() => {
+                          setAiError(null);
+                          setAiBusy(true);
+                          const payload: AISettings = {
+                            provider: aiProviderDraft,
+                            endpoint: aiEndpointDraft.trim(),
+                            model: aiModelDraft.trim() || (AI_ASSISTANT_DEFAULT_MODELS[aiProviderDraft] ?? ""),
+                            hasSavedApiKey: aiSettings.hasSavedApiKey,
+                          };
+                          const keyToSave = aiApiKey;
+                          Promise.resolve(onSaveAISettings(payload, keyToSave))
+                            .then(() => {
+                              setAiApiKey("");
+                            })
+                            .catch((err: unknown) => {
+                              setAiError(err instanceof Error ? err.message : String(err));
+                            })
+                            .finally(() => {
+                              setAiBusy(false);
+                            });
+                        }}
+                        style={{
+                          background: "var(--bd-bg-control, #2c313c)",
+                          color: "var(--bd-link-color, #61afef)",
+                          border: "1px solid var(--bd-border-strong, #3e4451)",
+                          padding: "6px 10px",
+                          borderRadius: "4px",
+                          cursor: aiBusy ? "wait" : "pointer",
+                          fontSize: "12px",
+                        }}
+                      >
+                        {aiBusy ? "Saving..." : "Save AI Assistant"}
+                      </button>
+                    )}
+                  </div>
                 </div>
               </div>
             )}

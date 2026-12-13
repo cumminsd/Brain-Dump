@@ -1258,4 +1258,36 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     fireEvent.click(deleteBtns[0]);
     expect(onDeleteRecording).toHaveBeenCalledWith("assets/audio/rec1.wav");
   });
+
+  it("renders Summarize Transcript button when ## Transcript exists even with no audio file", async () => {
+    const onSummarizeTranscript = vi.fn().mockResolvedValue(undefined);
+    const eventMdNoAudio = [
+      "---",
+      "type: event",
+      "---",
+      "",
+      "## Transcript",
+      "",
+      "- **[00:00] Alice:** We should ship on Friday.",
+      "- **[00:05] Me:** Agreed, I will update the docs.",
+    ].join("\n");
+
+    render(
+      <MarkdownLiveEditor
+        value={eventMdNoAudio}
+        isEvent={true}
+        onChange={vi.fn()}
+        onSummarizeTranscript={onSummarizeTranscript}
+      />,
+    );
+
+    const btn = screen.getByRole("button", { name: "Summarize Transcript" });
+    fireEvent.click(btn);
+    expect(onSummarizeTranscript).toHaveBeenCalledWith(
+      [
+        "- **[00:00] Alice:** We should ship on Friday.",
+        "- **[00:05] Me:** Agreed, I will update the docs.",
+      ].join("\n"),
+    );
+  });
 });

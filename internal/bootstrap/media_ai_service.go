@@ -503,7 +503,7 @@ func (s *WorkspaceService) SaveSTTSettings(ctx context.Context, sttProvider, api
 			return STTStatus{}, err
 		}
 	}
-	if err := s.SaveAISettings(ctx, cfg, ""); err != nil {
+	if err := s.writeMindAISettings(ctx, active, cfg, ""); err != nil {
 		return STTStatus{}, err
 	}
 	return s.GetSTTStatus(ctx)
@@ -548,7 +548,7 @@ func (s *WorkspaceService) InstallWhisperModel(ctx context.Context, modelID stri
 		cfg.WhisperBin = transcriber.DetectWhisperBinary(exec.LookPath)
 	}
 	cfg.WhisperModel = destPath
-	if err := s.SaveAISettings(ctx, cfg, ""); err != nil {
+	if err := s.writeMindAISettings(ctx, active, cfg, ""); err != nil {
 		return STTStatus{}, err
 	}
 	return s.GetSTTStatus(ctx)
@@ -592,7 +592,7 @@ func (s *WorkspaceService) SelectWhisperModel(ctx context.Context, modelID strin
 		}
 		cfg.WhisperModel = transcriber.WhisperModelPath(s.search.modelsDir, *found)
 	}
-	if err := s.SaveAISettings(ctx, cfg, ""); err != nil {
+	if err := s.writeMindAISettings(ctx, active, cfg, ""); err != nil {
 		return STTStatus{}, err
 	}
 	return s.GetSTTStatus(ctx)
@@ -741,6 +741,30 @@ func (s *WorkspaceService) SaveAISettings(ctx context.Context, cfg AISettingsDTO
 	if err != nil {
 		return err
 	}
+	if existing, loadErr := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true); loadErr == nil {
+		if strings.TrimSpace(cfg.STTProvider) == "" {
+			cfg.STTProvider = existing.STTProvider
+		}
+		if strings.TrimSpace(cfg.STTModel) == "" {
+			cfg.STTModel = existing.STTModel
+		}
+		if strings.TrimSpace(cfg.WhisperBin) == "" {
+			cfg.WhisperBin = existing.WhisperBin
+		}
+		if strings.TrimSpace(cfg.WhisperModel) == "" {
+			cfg.WhisperModel = existing.WhisperModel
+		}
+		if cfg.EchoCancellation == nil {
+			cfg.EchoCancellation = existing.EchoCancellation
+		}
+		if cfg.ResidualEchoSuppression == nil {
+			cfg.ResidualEchoSuppression = existing.ResidualEchoSuppression
+		}
+	}
+	return s.writeMindAISettings(ctx, active, cfg, apiKey)
+}
+
+func (s *WorkspaceService) writeMindAISettings(ctx context.Context, active *mind.Mind, cfg AISettingsDTO, apiKey string) error {
 	provider := strings.ToLower(strings.TrimSpace(cfg.Provider))
 	if provider == "" {
 		provider = ai.ProviderOllama
@@ -768,16 +792,6 @@ func (s *WorkspaceService) SaveAISettings(ctx context.Context, cfg AISettingsDTO
 		if err := s.secrets.SetSecret(ctx, aiAPIKeySecretKey(active.Manifest.MindID, provider), strings.TrimSpace(apiKey)); err != nil {
 			s.logger.Error("save AI API key failed", "mindId", active.Manifest.MindID, "provider", provider, "err", err)
 			return err
-		}
-	}
-	if cfg.EchoCancellation == nil || cfg.ResidualEchoSuppression == nil {
-		if existing, loadErr := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true); loadErr == nil {
-			if cfg.EchoCancellation == nil {
-				cfg.EchoCancellation = existing.EchoCancellation
-			}
-			if cfg.ResidualEchoSuppression == nil {
-				cfg.ResidualEchoSuppression = existing.ResidualEchoSuppression
-			}
 		}
 	}
 
@@ -832,6 +846,17 @@ func (s *WorkspaceService) loadAISettingsForMind(
 	var cfg AISettingsDTO
 	if uErr := json.Unmarshal(raw, &cfg); uErr != nil {
 		return AISettingsDTO{}, fmt.Errorf("decode %s: %w", aiSettingsFile, uErr)
+	}
+	if allowDefaults {
+		if strings.TrimSpace(cfg.Provider) == "" {
+			cfg.Provider = ai.ProviderOllama
+		}
+		if strings.TrimSpace(cfg.Provider) == ai.ProviderOllama && strings.TrimSpace(cfg.Endpoint) == "" {
+			cfg.Endpoint = "http://127.0.0.1:11434/v1"
+		}
+		if strings.TrimSpace(cfg.Provider) == ai.ProviderOllama && strings.TrimSpace(cfg.Model) == "" {
+			cfg.Model = "llama3.2"
+		}
 	}
 	if probeAPIKey && cfg.Provider != "" {
 		_, secErr := s.secrets.GetSecret(ctx, aiAPIKeySecretKey(mindID, cfg.Provider))
@@ -928,11 +953,22 @@ func (s *WorkspaceService) buildAIService(ctx context.Context) (*ai.Service, str
 	if factory != nil {
 		provider, err = factory(ctx, cfg, s.secrets)
 	} else {
+		if strings.EqualFold(strings.TrimSpace(cfg.Provider), ai.ProviderOllama) {
+			if _, isStdClient := httpClient.(*http.Client); httpClient == nil || isStdClient {
+				httpClient = &http.Client{Timeout: defaultMediaHTTPTimeout}
+			}
+		}
+		secretKey := aiAPIKeySecretKey(active.Manifest.MindID, cfg.Provider)
+		if strings.EqualFold(strings.TrimSpace(cfg.Provider), ai.ProviderOllama) {
+			if val, secErr := s.secrets.GetSecret(ctx, secretKey); secErr != nil || strings.TrimSpace(val) == "" {
+				secretKey = ""
+			}
+		}
 		provider, err = ai.NewHTTPProvider(ctx, ai.ProviderConfig{
 			Kind:      cfg.Provider,
 			Endpoint:  cfg.Endpoint,
 			Model:     cfg.Model,
-			SecretKey: aiAPIKeySecretKey(active.Manifest.MindID, cfg.Provider),
+			SecretKey: secretKey,
 		}, httpClient, s.secrets)
 	}
 	if err != nil {

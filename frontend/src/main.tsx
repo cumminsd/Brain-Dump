@@ -190,6 +190,8 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.TranscribeRecording`, audioRelPath, eventRelPath),
   deleteEventRecording: (audioRelPath, eventRelPath) =>
     Call.ByName(`${WORKSPACE_SVC}.DeleteEventRecording`, audioRelPath, eventRelPath),
+  getAISettings: () => Call.ByName(`${WORKSPACE_SVC}.GetAISettings`),
+  saveAISettings: (cfg, apiKey) => Call.ByName(`${WORKSPACE_SVC}.SaveAISettings`, cfg, apiKey),
   getSTTStatus: () => Call.ByName(`${WORKSPACE_SVC}.GetSTTStatus`),
   saveSTTSettings: (sttProvider, apiKey, sttModel = "") =>
     Call.ByName(`${WORKSPACE_SVC}.SaveSTTSettings`, sttProvider, apiKey, sttModel),

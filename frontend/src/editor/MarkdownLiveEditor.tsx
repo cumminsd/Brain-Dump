@@ -84,6 +84,7 @@ import type { DailyEventEntry, EventSortOrder, LinkedEventEntry } from "../featu
 import { DocumentFindBar } from "./DocumentFindBar";
 import { protectedEventsFooterSpanField } from "./eventsFooterParser";
 import {
+  extractEventTranscript,
   extractTranscriptSpeakers,
   parseEventAudioPaths,
 } from "./eventRecordings";
@@ -129,6 +130,7 @@ export interface MarkdownLiveEditorProps {
   onToggleRecording?: () => Promise<void> | void;
   onTranscribeRecording?: (audioPath: string) => Promise<void> | void;
   onDeleteRecording?: (audioPath: string) => Promise<void> | void;
+  onSummarizeTranscript?: (transcriptText: string) => Promise<void> | void;
   onRenameTranscriptSpeaker?: (oldName: string, newName: string) => void;
   eventCategory?: string;
   onChangeEventCategory?: (category: string) => void;
@@ -440,10 +442,19 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const [recordingBusy, setRecordingBusy] = useState(false);
     const [transcribingPath, setTranscribingPath] = useState<string | null>(null);
     const [deletingPath, setDeletingPath] = useState<string | null>(null);
+    const [summarizingTranscript, setSummarizingTranscript] = useState(false);
+    const [summarizeError, setSummarizeError] = useState<string | null>(null);
     const [renamingSpeaker, setRenamingSpeaker] = useState<string | null>(null);
     const [speakerDraft, setSpeakerDraft] = useState("");
     const eventAudioPaths = props.isEvent ? parseEventAudioPaths(props.value) : [];
     const transcriptSpeakers = props.isEvent ? extractTranscriptSpeakers(props.value) : [];
+    const eventTranscriptText = props.isEvent ? extractEventTranscript(props.value) : "";
+    const showEventMediaBar =
+      props.isEvent &&
+      !props.readOnly &&
+      (eventAudioPaths.length > 0 ||
+        (transcriptSpeakers.length > 0 && Boolean(props.onRenameTranscriptSpeaker)) ||
+        (eventTranscriptText.length > 0 && Boolean(props.onSummarizeTranscript)));
     const [selection, setSelection] = useState<SelectionInfo>({
       hasSelection: false,
       activeColor: null,
@@ -1442,8 +1453,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               flexDirection: "column",
             }}
           >
-            <div ref={containerRef} style={{ flex: (hasFooter && !isSourceMode && !props.isEvent) || (props.isEvent && !props.readOnly && (eventAudioPaths.length > 0 || transcriptSpeakers.length > 0)) ? "0 0 auto" : "1 0 auto" }} />
-            {props.isEvent && !props.readOnly && (eventAudioPaths.length > 0 || transcriptSpeakers.length > 0) && (
+            <div ref={containerRef} style={{ flex: (hasFooter && !isSourceMode && !props.isEvent) || showEventMediaBar ? "0 0 auto" : "1 0 auto" }} />
+            {showEventMediaBar && (
               <div
                 data-testid="event-recordings-bar"
                 style={{
@@ -1529,6 +1540,39 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                         </div>
                       );
                     })}
+                  </div>
+                )}
+
+                {eventTranscriptText.length > 0 && props.onSummarizeTranscript && (
+                  <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: "8px", flexWrap: "wrap" }}>
+                    <span style={{ color: "var(--bd-text-muted, #9da5b4)" }}>
+                      Transcript ({eventTranscriptText.split(/\r?\n/).length} lines)
+                    </span>
+                    <button
+                      type="button"
+                      className="bd-btn"
+                      disabled={summarizingTranscript || transcribingPath !== null}
+                      onClick={() => {
+                        if (!props.onSummarizeTranscript || summarizingTranscript) return;
+                        setSummarizeError(null);
+                        setSummarizingTranscript(true);
+                        Promise.resolve(props.onSummarizeTranscript(eventTranscriptText))
+                          .catch((err: unknown) => {
+                            setSummarizeError(err instanceof Error ? err.message : String(err));
+                          })
+                          .finally(() => {
+                            setSummarizingTranscript(false);
+                          });
+                      }}
+                    >
+                      {summarizingTranscript ? "Summarizing..." : "Summarize Transcript"}
+                    </button>
+                  </div>
+                )}
+
+                {summarizeError && (
+                  <div role="alert" style={{ color: "var(--bd-danger-text, #e06c75)", fontSize: "11px" }}>
+                    {summarizeError}
                   </div>
                 )}
 

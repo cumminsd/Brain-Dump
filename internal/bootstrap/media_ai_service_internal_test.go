@@ -166,3 +166,110 @@ func TestWorkspaceService_CloseBoundsBlockedBackgroundSync(t *testing.T) {
 		t.Fatal("WorkspaceService.Close hung waiting on blocked bgSyncWg instead of respecting ctx")
 	}
 }
+
+func TestAISummarize_OllamaDoesNotRequireSecretAndSaveAISettingsPreservesSTT(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"llama3.2","choices":[{"message":{"content":"- Summary bullet"}}]}`))
+	}))
+	defer srv.Close()
+
+	ws, _ := newSyncLoggingTestWorkspace(t, &stubSecretStore{}, nil)
+	ws.httpClient = srv.Client()
+
+	// Configure STT first (like a user setting up Gemini STT before summarizing).
+	if _, err := ws.SaveSTTSettings(ctx, "gemini", "gm-secret", "gemini-3.5-flash-lite"); err != nil {
+		t.Fatalf("SaveSTTSettings failed: %v", err)
+	}
+
+	// Save Ollama AI settings with no API key (should succeed and preserve STT settings).
+	if err := ws.SaveAISettings(ctx, AISettingsDTO{
+		Provider: "ollama",
+		Endpoint: srv.URL,
+		Model:    "llama3.2",
+	}, ""); err != nil {
+		t.Fatalf("SaveAISettings(ollama) failed: %v", err)
+	}
+
+	res, err := ws.AISummarize(ctx, "Speaker 1: Hello world", false)
+	if err != nil {
+		t.Fatalf("AISummarize(ollama without secret) failed: %v", err)
+	}
+	if res.Summary != "- Summary bullet" {
+		t.Fatalf("unexpected summary: %+v", res)
+	}
+
+	stt, err := ws.GetSTTStatus(ctx)
+	if err != nil {
+		t.Fatalf("GetSTTStatus failed: %v", err)
+	}
+	if stt.STTProvider != "gemini" || stt.STTModel != "gemini-3.5-flash-lite" {
+		t.Fatalf("SaveAISettings clobbered STT settings: %+v", stt)
+	}
+}
+
+func TestBuildContainer_OllamaAllowsLoopbackWhileCloudRemainsSafe(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	appDir := t.TempDir()
+	cfg := config.AppConfig{
+		AppDataDir:      appDir,
+		DefaultMindsDir: filepath.Join(appDir, "Minds"),
+		LogLevel:        "info",
+	}
+	fsMap := make(map[string]ports.MindFS)
+	c, err := BuildContainer(ctx, cfg, Dependencies{
+		Clock:         testkit.NewFixedClock(time.Date(2026, 12, 13, 11, 0, 0, 0, time.UTC)),
+		SecretStore:   testkit.NewFakeSecretStore(nil),
+		EventBus:      testkit.NewInMemoryEventBus(),
+		BrowserOpener: testkit.NewFakeBrowserOpener(),
+		MindFSFactory: func(rootDir string) (ports.MindFS, error) {
+			if existing, ok := fsMap[rootDir]; ok {
+				return existing, nil
+			}
+			fs := testkit.NewInMemoryMindFS()
+			fsMap[rootDir] = fs
+			return fs, nil
+		},
+		MindScaffolder:     &inMemScaffolder{},
+		MindRegistry:       &inMemRegistry{},
+		GlobalSessionStore: session.NewInMemoryGlobalSessionStore(),
+		WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
+			{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
+		}),
+		WebPageFetcher: &stubPageFetcher{},
+	})
+	if err != nil {
+		t.Fatalf("BuildContainer: %v", err)
+	}
+	t.Cleanup(func() { _ = c.WorkspaceService.Close(context.Background()) })
+
+	if _, err := c.WorkspaceService.CreateMind(ctx, "OllamaMind"); err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+
+	ollamaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"model":"llama3.2","choices":[{"message":{"content":"- Local Ollama summary"}}]}`))
+	}))
+	defer ollamaSrv.Close()
+
+	if err := c.WorkspaceService.SaveAISettings(ctx, AISettingsDTO{
+		Provider: "ollama",
+		Endpoint: ollamaSrv.URL,
+		Model:    "llama3.2",
+	}, ""); err != nil {
+		t.Fatalf("SaveAISettings(ollama): %v", err)
+	}
+
+	res, err := c.WorkspaceService.AISummarize(ctx, "Transcript text", false)
+	if err != nil {
+		t.Fatalf("expected Ollama on loopback to succeed with BuildContainer's client, got: %v", err)
+	}
+	if res.Summary != "- Local Ollama summary" {
+		t.Fatalf("unexpected summary: %+v", res)
+	}
+}

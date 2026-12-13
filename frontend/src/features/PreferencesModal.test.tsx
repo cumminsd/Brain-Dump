@@ -404,4 +404,45 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       residualEchoSuppression: true,
     });
   });
+
+  it("renders AI Assistant provider/model/key settings in the AI tab and saves changes", async () => {
+    const onSaveAISettings = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="ai"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={vi.fn()}
+        aiSettings={{
+          provider: "ollama",
+          endpoint: "http://127.0.0.1:11434/v1",
+          model: "llama3.2",
+          hasSavedApiKey: false,
+        }}
+        onSaveAISettings={onSaveAISettings}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("AI Assistant Provider"), {
+      target: { value: "gemini" },
+    });
+    fireEvent.change(screen.getByLabelText("AI Assistant Model"), {
+      target: { value: "gemini-3.5-flash-lite" },
+    });
+    fireEvent.change(screen.getByLabelText("AI Assistant API Key"), {
+      target: { value: "gm-ai-key" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Save AI Assistant" }));
+
+    expect(onSaveAISettings).toHaveBeenCalledWith(
+      {
+        provider: "gemini",
+        endpoint: "",
+        model: "gemini-3.5-flash-lite",
+        hasSavedApiKey: false,
+      },
+      "gm-ai-key",
+    );
+  });
 });

@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  extractEventTranscript,
   extractTranscriptSpeakers,
   parseEventAudioPaths,
   renameTranscriptSpeaker,
+  upsertEventSummary,
 } from "./eventRecordings";
 
 describe("parseEventAudioPaths", () => {
@@ -52,5 +54,34 @@ describe("transcript speaker helpers", () => {
     expect(updated).toContain("- **[00:00] Alice:** Welcome everyone");
     expect(updated).toContain("- **[00:10] Alice:** Let's begin.");
     expect(updated).toContain("- **[00:05] Me:** Thanks!");
+  });
+
+  it("extracts transcript body even when audio frontmatter has been deleted", () => {
+    const extracted = extractEventTranscript(
+      md + "\n\n## Follow-up\n\nNext steps here.",
+    );
+    expect(extracted).toBe(
+      [
+        "- **[00:00] Speaker 1:** Welcome everyone",
+        "- **[00:05] Me:** Thanks!",
+        "- **[00:10] Speaker 1:** Let's begin.",
+      ].join("\n"),
+    );
+  });
+
+  it("inserts ## Summary before ## Transcript and updates existing ## Summary in place", () => {
+    const withSummary = upsertEventSummary(md, "- Discussed kickoff.\n- [ ] Send notes");
+    const summaryIdx = withSummary.indexOf("## Summary");
+    const transcriptIdx = withSummary.indexOf("## Transcript");
+    expect(summaryIdx).toBeGreaterThan(-1);
+    expect(transcriptIdx).toBeGreaterThan(summaryIdx);
+    expect(withSummary).toContain("- Discussed kickoff.");
+    expect(withSummary).toContain("- [ ] Send notes");
+
+    const updated = upsertEventSummary(withSummary, "- Updated summary bullet.");
+    expect(updated.match(/^## Summary$/gm)).toHaveLength(1);
+    expect(updated).toContain("- Updated summary bullet.");
+    expect(updated).not.toContain("- Discussed kickoff.");
+    expect(updated).toContain("## Transcript");
   });
 });
