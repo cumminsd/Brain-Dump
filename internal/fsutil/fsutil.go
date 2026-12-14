@@ -6,7 +6,7 @@ import (
 )
 
 const (
-	defaultMaxAttempts = 5
+	defaultMaxAttempts = 8
 	defaultBaseDelay   = 10 * time.Millisecond
 )
 
