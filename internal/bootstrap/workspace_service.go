@@ -283,6 +283,53 @@ func NewWorkspaceServiceWithMedia(
 	return svc, nil
 }
 
+const slowActivityThreshold = 250 * time.Millisecond
+
+// BeginDelayedActivity schedules an "app:activity" status popup if an operation takes longer than delay.
+//
+//wails:ignore
+func (s *WorkspaceService) BeginDelayedActivity(message string, delay time.Duration) func() {
+	if s == nil || s.bus == nil || strings.TrimSpace(message) == "" {
+		return func() {}
+	}
+	var mu stdsync.Mutex
+	stopped := false
+	shown := false
+	started := time.Now()
+	timer := time.AfterFunc(delay, func() {
+		mu.Lock()
+		if stopped {
+			mu.Unlock()
+			return
+		}
+		shown = true
+		mu.Unlock()
+		if s.logger != nil {
+			s.logger.Info("background wait started", "message", message)
+		}
+		s.bus.Emit("app:activity", map[string]any{
+			"active":  true,
+			"message": message,
+		})
+	})
+	return func() {
+		mu.Lock()
+		stopped = true
+		wasShown := shown
+		mu.Unlock()
+		timer.Stop()
+		if wasShown {
+			if s.logger != nil {
+				s.logger.Info("background wait completed", "message", message, "durationMs", time.Since(started).Milliseconds())
+			}
+			s.bus.Emit("app:activity", map[string]any{
+				"active":  false,
+				"message": "",
+			})
+		}
+	}
+}
+
 func (s *WorkspaceService) requireActiveMind(ctx context.Context) (*mind.Mind, error) {
 	if active := s.mindSvc.ActiveMind(); active != nil {
 		s.syncAssetPruner(active)
@@ -992,6 +1039,8 @@ func (s *WorkspaceService) RenameNote(ctx context.Context, oldPath string, newPa
 	if err != nil {
 		return err
 	}
+	stopActivity := s.BeginDelayedActivity("Renaming note and updating WikiLinks...", slowActivityThreshold)
+	defer stopActivity()
 	moved, err := s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
 	if err != nil {
 		s.logger.Error("rename note failed", "mindId", active.Manifest.MindID, "oldPath", cleanOld, "newPath", cleanNew, "error", err)
@@ -1025,6 +1074,8 @@ func (s *WorkspaceService) MoveFile(ctx context.Context, oldPath string, newPath
 	if strings.HasSuffix(newTrimmed, "/") {
 		cleanNew += "/"
 	}
+	stopActivity := s.BeginDelayedActivity("Moving file and updating WikiLinks...", slowActivityThreshold)
+	defer stopActivity()
 	moved, moveErr := s.refactorSvc.MoveOrRename(ctx, active.FS, cleanOld, cleanNew)
 	if moveErr == nil {
 		if strings.HasSuffix(cleanOld, "/") {
@@ -1276,12 +1327,17 @@ func (s *WorkspaceService) RescheduleEvent(
 	if !strings.HasPrefix(cleanPath, "events/") {
 		return events.RescheduleResult{}, events.ErrInvalidEventPath
 	}
+	stopIdxActivity := s.BeginDelayedActivity("Waiting for Mind indexing before rescheduling event...", slowActivityThreshold)
 	if idx, idxErr := s.search.ensureIndexer(ctx, active); idxErr != nil {
 		s.logger.Warn("reschedule indexer unavailable; falling back to markdown scan", "error", idxErr)
 	} else {
 		s.eventSvc.SetIndexQuerier(idx)
 	}
+	stopIdxActivity()
+
+	stopRescheduleActivity := s.BeginDelayedActivity("Rescheduling event and updating linked notes...", slowActivityThreshold)
 	res, err := s.eventSvc.RescheduleEvent(ctx, active.FS, cleanPath, parsed)
+	stopRescheduleActivity()
 	if err != nil {
 		return events.RescheduleResult{}, err
 	}
@@ -1310,11 +1366,13 @@ func (s *WorkspaceService) ListTodos(ctx context.Context, filterMode string) ([]
 		filter.Completed = todos.FilterDone
 	}
 	var todoQuerier todos.TodoIndexQuerier
+	stopTodoActivity := s.BeginDelayedActivity("Waiting for Mind indexing to load todos...", slowActivityThreshold)
 	if idx, idxErr := s.search.ensureIndexer(ctx, active); idxErr != nil {
 		s.logger.Warn("todo indexer unavailable; falling back to markdown scan", "error", idxErr)
 	} else {
 		todoQuerier = idx
 	}
+	stopTodoActivity()
 	todoSvc, err := todos.NewServiceWithIndex(active.FS, s.clock, s.bus, todoQuerier)
 	if err != nil {
 		return nil, err

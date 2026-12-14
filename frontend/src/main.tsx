@@ -142,6 +142,18 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
       }
     };
   },
+  subscribeAppActivity: (handler) => {
+    const cancel = Events.On("app:activity", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(ev.data as { active: boolean; message: string });
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
   subscribeIndexDelta: (handler) => {
     const cancel = Events.On("index.delta", (ev: { data?: unknown }) => {
       if (ev?.data && typeof ev.data === "object") {

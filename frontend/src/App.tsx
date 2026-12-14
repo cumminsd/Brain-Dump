@@ -282,6 +282,9 @@ export interface WorkspaceGateway {
   subscribeSyncStatus?: (
     handler: (ev: { state: string; label: string; pendingCount?: number; errorMessage?: string }) => void,
   ) => () => void;
+  subscribeAppActivity?: (
+    handler: (ev: { active: boolean; message: string }) => void,
+  ) => () => void;
   subscribeIndexDelta?: (
     handler: (delta: { path?: string; action?: string }) => void,
   ) => () => void;
@@ -431,6 +434,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     version: string;
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [backgroundActivity, setBackgroundActivity] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(!workspaceGateway);
   const [newMindName, setNewMindName] = useState("Personal");
@@ -1194,6 +1198,15 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       }
     });
   }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
+
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeAppActivity) {
+      return;
+    }
+    return workspaceGateway.subscribeAppActivity((ev) => {
+      setBackgroundActivity(ev.active && ev.message ? ev.message : null);
+    });
+  }, [workspaceGateway]);
 
   useEffect(() => {
     if (!workspaceGateway?.subscribeIndexDelta) {
@@ -2847,7 +2860,43 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               )}
             </div>
           )}
-          {error && (
+          {backgroundActivity && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="background-activity-popup"
+          style={{
+            position: "fixed",
+            right: "16px",
+            bottom: "36px",
+            zIndex: 950,
+            background: "var(--bd-bg-surface, #282c34)",
+            border: "1px solid var(--bd-border-strong, #3e4451)",
+            borderRadius: "8px",
+            padding: "10px 14px",
+            color: "var(--bd-text, #dcdfe4)",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            fontSize: "var(--bd-font-size-system, 13px)",
+            maxWidth: "380px",
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: "8px",
+              height: "8px",
+              borderRadius: "50%",
+              background: "var(--bd-link-color, #61afef)",
+              flexShrink: 0,
+            }}
+          />
+          <span>{backgroundActivity}</span>
+        </div>
+      )}
+      {error && (
             <div
               role="alert"
               style={{
@@ -3173,6 +3222,42 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         />
       </MarkdownPreviewProvider>
 
+      {backgroundActivity && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="background-activity-popup"
+          style={{
+            position: "fixed",
+            right: "16px",
+            bottom: "36px",
+            zIndex: 950,
+            background: "var(--bd-bg-surface, #282c34)",
+            border: "1px solid var(--bd-border-strong, #3e4451)",
+            borderRadius: "8px",
+            padding: "10px 14px",
+            color: "var(--bd-text, #dcdfe4)",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+            display: "flex",
+            alignItems: "center",
+            gap: "8px",
+            fontSize: "var(--bd-font-size-system, 13px)",
+            maxWidth: "380px",
+          }}
+        >
+          <span
+            aria-hidden="true"
+            style={{
+              width: "8px",
+              height: "8px",
+              borderRadius: "50%",
+              background: "var(--bd-link-color, #61afef)",
+              flexShrink: 0,
+            }}
+          />
+          <span>{backgroundActivity}</span>
+        </div>
+      )}
       {error && (
         <div
           role="alertdialog"

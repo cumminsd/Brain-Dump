@@ -3258,4 +3258,52 @@ describe("Brain Dump Workspace Shell", () => {
     expect(globalThis.localStorage?.getItem("braindump.workspaceLayout.main./tmp/mind-a")).toBeNull();
     expect(globalThis.localStorage?.getItem("braindump.toolPanel.main./tmp/mind-a")).toBeNull();
   });
+
+  it("shows a non-blocking popup when waiting on a background process via subscribeAppActivity", async () => {
+    let emitActivity: ((ev: { active: boolean; message: string }) => void) | null = null;
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-14T12:35:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true },
+        minds: [{ mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      subscribeAppActivity: vi.fn((handler) => {
+        emitActivity = handler;
+        return () => {
+          emitActivity = null;
+        };
+      }),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+    await waitFor(() => expect(emitActivity).not.toBeNull());
+
+    emitActivity!({ active: true, message: "Waiting for Mind indexing before rescheduling event..." });
+    expect(await screen.findByTestId("background-activity-popup")).toHaveTextContent(
+      "Waiting for Mind indexing before rescheduling event...",
+    );
+
+    emitActivity!({ active: false, message: "" });
+    await waitFor(() => {
+      expect(screen.queryByTestId("background-activity-popup")).not.toBeInTheDocument();
+    });
+  });
 });

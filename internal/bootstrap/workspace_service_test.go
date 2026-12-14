@@ -665,6 +665,52 @@ func TestWorkspaceService_DeleteMindRemovesAllSecretsAndConfig(t *testing.T) {
 	}
 }
 
+func TestWorkspaceService_DelayedActivityEmitsOnlyWhenThresholdExceeded(t *testing.T) {
+	t.Parallel()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+
+	type actEv struct {
+		active  bool
+		message string
+	}
+	var mu sync.Mutex
+	var events []actEv
+	unsub := container.EventBus.Subscribe("app:activity", func(p any) {
+		if m, ok := p.(map[string]any); ok {
+			active, _ := m["active"].(bool)
+			msg, _ := m["message"].(string)
+			mu.Lock()
+			events = append(events, actEv{active: active, message: msg})
+			mu.Unlock()
+		}
+	})
+	defer unsub()
+
+	// Fast operation: completes before delay -> no popup event emitted.
+	stopFast := ws.BeginDelayedActivity("Fast op", 100*time.Millisecond)
+	stopFast()
+	time.Sleep(120 * time.Millisecond)
+
+	mu.Lock()
+	if len(events) != 0 {
+		mu.Unlock()
+		t.Fatalf("expected 0 events for fast op, got %+v", events)
+	}
+	mu.Unlock()
+
+	// Slow operation: exceeds delay -> emits active=true then active=false on stop.
+	stopSlow := ws.BeginDelayedActivity("Indexing Mind files...", 20*time.Millisecond)
+	time.Sleep(60 * time.Millisecond)
+	stopSlow()
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) != 2 || !events[0].active || events[0].message != "Indexing Mind files..." || events[1].active {
+		t.Fatalf("expected [active=true, active=false], got %+v", events)
+	}
+}
+
 func TestWorkspaceService_ReadNoteRepairsStaleEventFooterAndRebuildsIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
