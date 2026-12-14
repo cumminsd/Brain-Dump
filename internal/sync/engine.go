@@ -197,8 +197,15 @@ func (e *Engine) VerifyIntegrity(
 		return VerifyIntegrityResult{}, err
 	}
 
+	activeRemote := make(map[string]decodedEntry, len(remoteByPlain))
+	for relPath, rem := range remoteByPlain {
+		if !rem.entry.Deleted {
+			activeRemote[relPath] = rem
+		}
+	}
+
 	res := VerifyIntegrityResult{
-		RemoteFiles:    len(remoteByPlain),
+		RemoteFiles:    len(activeRemote),
 		LocalFiles:     len(localByPath),
 		MissingLocally: []string{},
 		ExtraLocally:   []string{},
@@ -206,7 +213,7 @@ func (e *Engine) VerifyIntegrity(
 	}
 
 	for relPath, loc := range localByPath {
-		rem, ok := remoteByPlain[relPath]
+		rem, ok := activeRemote[relPath]
 		if !ok {
 			res.ExtraLocally = append(res.ExtraLocally, relPath)
 			continue
@@ -217,7 +224,7 @@ func (e *Engine) VerifyIntegrity(
 		}
 		res.Matched++
 	}
-	for relPath := range remoteByPlain {
+	for relPath := range activeRemote {
 		if _, ok := localByPath[relPath]; !ok {
 			res.MissingLocally = append(res.MissingLocally, relPath)
 		}

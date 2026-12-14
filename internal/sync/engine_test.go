@@ -1020,6 +1020,7 @@ func TestEngine_VerifyIntegrity_MatchesAndDetectsDiscrepancies(t *testing.T) {
 	fsA := testkit.NewInMemoryMindFSWithClock(clk)
 	_ = fsA.WriteFileAtomic(ctx, "notes/a.md", []byte("# Alpha\n"), ports.WriteScopeUser)
 	_ = fsA.WriteFileAtomic(ctx, "notes/b.md", []byte("# Beta\n"), ports.WriteScopeUser)
+	_ = fsA.WriteFileAtomic(ctx, "notes/deleted.md", []byte("# Deleted\n"), ports.WriteScopeUser)
 	secA := testkit.NewFakeSecretStore(nil)
 	kmA, _ := crypto.NewKeyManager(secA)
 	masterKey, _ := crypto.GenerateMasterKey()
@@ -1032,6 +1033,11 @@ func TestEngine_VerifyIntegrity_MatchesAndDetectsDiscrepancies(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := engA.SyncOnce(ctx, "mind-verify", true, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+	// Delete notes/deleted.md on A and sync so manifest.json contains a Deleted: true tombstone.
+	_ = fsA.Remove(ctx, "notes/deleted.md", ports.WriteScopeUser)
+	if _, err := engA.SyncOnce(ctx, "mind-verify", true, storeA, []string{"notes/deleted.md"}); err != nil {
 		t.Fatal(err)
 	}
 
