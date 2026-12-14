@@ -585,16 +585,20 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 				} else {
 					aliases = rec.Aliases
 				}
-			} else if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
-				if strings.HasPrefix(clean, "events/") {
-					rawStr := string(raw)
-					title = events.ExtractEventTitle(clean, rawStr)
-					category = mdmeta.ParseFrontmatter(rawStr).Frontmatter.Category
+			} else if indexedByPath != nil {
+				// Only read individual missing/stale files from disk once the index cache is warm;
+				// during cold startup warmup, avoid synchronously reading 10,000+ files on disk.
+				if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
+					if strings.HasPrefix(clean, "events/") {
+						rawStr := string(raw)
+						title = events.ExtractEventTitle(clean, rawStr)
+						category = mdmeta.ParseFrontmatter(rawStr).Frontmatter.Category
+					} else {
+						aliases = mdmeta.ParseFrontmatter(string(raw)).Frontmatter.Aliases
+					}
 				} else {
-					aliases = mdmeta.ParseFrontmatter(string(raw)).Frontmatter.Aliases
+					s.logger.Warn("failed reading note for metadata extraction", "relPath", clean, "error", readErr)
 				}
-			} else {
-				s.logger.Warn("failed reading note for metadata extraction", "relPath", clean, "error", readErr)
 			}
 		}
 		out = append(out, ExplorerFile{
@@ -1138,6 +1142,7 @@ func (s *WorkspaceService) DeleteFolder(ctx context.Context, relDir string) erro
 	trashSvc, trashErr := s.ensureTrashService(active)
 	prefix := clean + "/"
 	var removedPaths []string
+	var removedMdPaths []string
 	var rewrittenPaths []string
 	for _, entry := range entries {
 		norm := path.Clean(strings.ReplaceAll(entry.RelPath, "\\", "/"))
@@ -1152,13 +1157,16 @@ func (s *WorkspaceService) DeleteFolder(ctx context.Context, relDir string) erro
 			return err
 		}
 		removedPaths = append(removedPaths, norm)
-		if strings.HasSuffix(strings.ToLower(norm), ".md") && s.refactorSvc != nil {
-			rewritten, linkErr := s.refactorSvc.RemoveIncomingLinks(ctx, active.FS, norm)
-			if linkErr != nil {
-				return linkErr
-			}
-			rewrittenPaths = append(rewrittenPaths, rewritten...)
+		if strings.HasSuffix(strings.ToLower(norm), ".md") {
+			removedMdPaths = append(removedMdPaths, norm)
 		}
+	}
+	if len(removedMdPaths) > 0 && s.refactorSvc != nil {
+		rewritten, linkErr := s.refactorSvc.RemoveIncomingLinksBatch(ctx, active.FS, removedMdPaths)
+		if linkErr != nil {
+			return linkErr
+		}
+		rewrittenPaths = append(rewrittenPaths, rewritten...)
 	}
 	if err := active.FS.RemoveDir(ctx, clean, ports.WriteScopeUser); err != nil {
 		return err
@@ -1450,6 +1458,35 @@ func (s *WorkspaceService) ResolveWikiLink(ctx context.Context, target string) (
 	if err != nil {
 		return "", err
 	}
+	wantStem := strings.TrimSuffix(path.Base(normTarget), ".md")
+
+	if idx := s.search.getCachedIndexer(active.Manifest.MindID); idx != nil {
+		if recs, listErr := idx.ListIndexedFiles(ctx); listErr == nil {
+			for _, rec := range recs {
+				if strings.EqualFold(rec.Path, normTarget) {
+					return rec.Path, nil
+				}
+			}
+			for _, rec := range recs {
+				if !strings.HasSuffix(strings.ToLower(rec.Path), ".md") {
+					continue
+				}
+				stem := strings.TrimSuffix(path.Base(rec.Path), ".md")
+				if strings.EqualFold(stem, wantStem) {
+					return rec.Path, nil
+				}
+			}
+			for _, rec := range recs {
+				for _, alias := range rec.Aliases {
+					if strings.EqualFold(alias, cleanTarget) {
+						return rec.Path, nil
+					}
+				}
+			}
+			return normTarget, nil
+		}
+	}
+
 	entries, err := active.FS.ListFiles(ctx)
 	if err != nil {
 		return "", err
@@ -1464,7 +1501,6 @@ func (s *WorkspaceService) ResolveWikiLink(ctx context.Context, target string) (
 	}
 
 	// 2. Filename stem match (case-insensitive)
-	wantStem := strings.TrimSuffix(path.Base(normTarget), ".md")
 	for _, e := range entries {
 		clean := path.Clean(strings.ReplaceAll(e.RelPath, "\\", "/"))
 		if strings.HasPrefix(clean, ".braindump") || !strings.HasSuffix(strings.ToLower(clean), ".md") {

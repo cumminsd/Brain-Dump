@@ -249,6 +249,32 @@ func (m *SandboxedMindFS) ListFiles(_ context.Context) ([]ports.FileEntry, error
 	return entries, nil
 }
 
+// ListCacheFiles lists immediate regular file names under a .braindump/ cache subdirectory in O(1) ReadDir.
+func (m *SandboxedMindFS) ListCacheFiles(_ context.Context, relDir string) ([]string, error) {
+	clean, absDir, err := m.resolveTarget(relDir, ports.WriteScopeSystem, true)
+	if err != nil {
+		return nil, err
+	}
+	if clean != ".braindump" && !strings.HasPrefix(clean, ".braindump/") {
+		return nil, fmt.Errorf("ListCacheFiles requires a .braindump/ path, got %q", clean)
+	}
+	dirEntries, err := os.ReadDir(absDir)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	names := make([]string, 0, len(dirEntries))
+	for _, de := range dirEntries {
+		if de.IsDir() || de.Type()&fs.ModeSymlink != 0 {
+			continue
+		}
+		names = append(names, de.Name())
+	}
+	return names, nil
+}
+
 func (m *SandboxedMindFS) CreateDir(_ context.Context, relDir string, scope ports.WriteScope) error {
 	_, absTarget, err := m.resolveTarget(relDir, scope, true)
 	if err != nil {

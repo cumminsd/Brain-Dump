@@ -107,18 +107,34 @@ type fileMutation struct {
 
 // RemoveIncomingLinks strips wiki-links and Markdown links pointing to targetRelPath across the Mind.
 func (s *Service) RemoveIncomingLinks(ctx context.Context, mindFS ports.MindFS, targetRelPath string) ([]string, error) {
+	return s.RemoveIncomingLinksBatch(ctx, mindFS, []string{targetRelPath})
+}
+
+// RemoveIncomingLinksBatch strips incoming links to all targetRelPaths in a single Mind pass.
+func (s *Service) RemoveIncomingLinksBatch(ctx context.Context, mindFS ports.MindFS, targetRelPaths []string) ([]string, error) {
 	if s == nil || s.eventBus == nil {
 		return nil, ErrNilEventBus
 	}
 	if mindFS == nil {
 		return nil, ErrNilMindFS
 	}
+	if len(targetRelPaths) == 0 {
+		return nil, nil
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	targetClean := path.Clean(strings.ReplaceAll(strings.TrimSpace(targetRelPath), "\\", "/"))
-	if targetClean == "." || targetClean == "" || strings.HasPrefix(targetClean, "..") || isHiddenMetadataPath(targetClean) {
-		return nil, fmt.Errorf("%w: %q", ErrInvalidMoveTarget, targetRelPath)
+	targetMap := make(map[string]string, len(targetRelPaths))
+	targets := make([]string, 0, len(targetRelPaths))
+	for _, rawTarget := range targetRelPaths {
+		targetClean := path.Clean(strings.ReplaceAll(strings.TrimSpace(rawTarget), "\\", "/"))
+		if targetClean == "." || targetClean == "" || strings.HasPrefix(targetClean, "..") || isHiddenMetadataPath(targetClean) {
+			return nil, fmt.Errorf("%w: %q", ErrInvalidMoveTarget, rawTarget)
+		}
+		if _, exists := targetMap[targetClean]; !exists {
+			targetMap[targetClean] = targetClean
+			targets = append(targets, targetClean)
+		}
 	}
 
 	entries, err := mindFS.ListFiles(ctx)
@@ -126,8 +142,8 @@ func (s *Service) RemoveIncomingLinks(ctx context.Context, mindFS ports.MindFS, 
 		return nil, err
 	}
 
-	allPaths := make([]string, 0, len(entries)+1)
-	seenTarget := false
+	allPaths := make([]string, 0, len(entries)+len(targets))
+	seenPaths := make(map[string]struct{}, len(entries)+len(targets))
 	var mdFiles []string
 	for _, e := range entries {
 		clean := path.Clean(strings.ReplaceAll(e.RelPath, "\\", "/"))
@@ -135,31 +151,58 @@ func (s *Service) RemoveIncomingLinks(ctx context.Context, mindFS ports.MindFS, 
 			continue
 		}
 		allPaths = append(allPaths, clean)
-		if clean == targetClean {
-			seenTarget = true
-		} else if strings.HasSuffix(strings.ToLower(clean), ".md") {
+		seenPaths[clean] = struct{}{}
+		if _, isTarget := targetMap[clean]; !isTarget && strings.HasSuffix(strings.ToLower(clean), ".md") {
 			mdFiles = append(mdFiles, clean)
 		}
 	}
-	if !seenTarget {
-		allPaths = append(allPaths, targetClean)
+	for _, t := range targets {
+		if _, ok := seenPaths[t]; !ok {
+			allPaths = append(allPaths, t)
+		}
 	}
 	idx := buildMindLinkIndex(allPaths)
+	needles := buildFastFilterNeedles(targetMap)
 
-	var rewritten []string
-	for _, p := range mdFiles {
+	type writeResult struct {
+		path    string
+		content string
+	}
+	writes, err := runBoundedGather(ctx, mdFiles, func(p string) (writeResult, bool, error) {
 		raw, readErr := mindFS.ReadFile(ctx, p)
 		if readErr != nil {
-			return nil, readErr
+			return writeResult{}, false, readErr
 		}
-		updated, changed := removeTargetLinksInDocument(p, string(raw), targetClean, idx)
-		if !changed || updated == string(raw) {
-			continue
+		if bytes.IndexByte(raw, '[') < 0 {
+			return writeResult{}, false, nil
 		}
-		if writeErr := mindFS.WriteFileAtomic(ctx, p, []byte(updated), writeScopeForExistingFile(p)); writeErr != nil {
+		if len(needles) > 0 && !containsAnyNeedle(raw, needles) {
+			return writeResult{}, false, nil
+		}
+		cur := string(raw)
+		anyChanged := false
+		for _, targetClean := range targets {
+			updated, changed := removeTargetLinksInDocument(p, cur, targetClean, idx)
+			if changed && updated != cur {
+				cur = updated
+				anyChanged = true
+			}
+		}
+		if !anyChanged {
+			return writeResult{}, false, nil
+		}
+		return writeResult{path: p, content: cur}, true, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+
+	rewritten := make([]string, 0, len(writes))
+	for _, w := range writes {
+		if writeErr := mindFS.WriteFileAtomic(ctx, w.path, []byte(w.content), writeScopeForExistingFile(w.path)); writeErr != nil {
 			return nil, writeErr
 		}
-		rewritten = append(rewritten, p)
+		rewritten = append(rewritten, w.path)
 	}
 	sort.Strings(rewritten)
 	return rewritten, nil

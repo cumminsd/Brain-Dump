@@ -26,20 +26,25 @@ type matchPair struct {
 	b int
 }
 
-// isMergeableText reports whether a file is small UTF-8 text suitable for 3-way line merging.
-func isMergeableText(relPath string, data []byte) bool {
-	if len(data) > maxMergeableTextBytes {
-		return false
-	}
-	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
-		return false
-	}
+// isMergeableTextExt reports whether a file extension can be 3-way line merged.
+func isMergeableTextExt(relPath string) bool {
 	switch strings.ToLower(path.Ext(relPath)) {
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp", ".pdf", ".docx", ".xlsx", ".pptx", ".mp3", ".wav", ".ogg", ".webm", ".zip", ".zst":
 		return false
 	default:
 		return true
 	}
+}
+
+// isMergeableText reports whether a file is small UTF-8 text suitable for 3-way line merging.
+func isMergeableText(relPath string, data []byte) bool {
+	if len(data) > maxMergeableTextBytes || !isMergeableTextExt(relPath) {
+		return false
+	}
+	if bytes.IndexByte(data, 0) >= 0 || !utf8.Valid(data) {
+		return false
+	}
+	return true
 }
 
 // ThreeWayMerge performs a deterministic line-based 3-way merge of local and remote against base.

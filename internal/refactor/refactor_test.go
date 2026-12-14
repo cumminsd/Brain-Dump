@@ -344,6 +344,37 @@ func TestRemoveIncomingLinks_CleansWikiAndMarkdownLinksSkipsCode(t *testing.T) {
 	}
 }
 
+func TestService_RemoveIncomingLinksBatch(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+	svc, err := refactor.NewService(bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrite(t, fs, "Archive/OldA.md", "# OldA\n", ports.WriteScopeUser)
+	mustWrite(t, fs, "Archive/OldB.md", "# OldB\n", ports.WriteScopeUser)
+	mustWrite(t, fs, "Notes/Hub.md", "# Hub\nSee [[Archive/OldA]] and [[Archive/OldB|Bob]].\n", ports.WriteScopeUser)
+	mustWrite(t, fs, "Notes/Unrelated.md", "# Unrelated\nPlain text without brackets.\n", ports.WriteScopeUser)
+
+	_ = fs.Remove(ctx, "Archive/OldA.md", ports.WriteScopeUser)
+	_ = fs.Remove(ctx, "Archive/OldB.md", ports.WriteScopeUser)
+
+	rewritten, err := svc.RemoveIncomingLinksBatch(ctx, fs, []string{"Archive/OldA.md", "Archive/OldB.md"})
+	if err != nil {
+		t.Fatalf("RemoveIncomingLinksBatch failed: %v", err)
+	}
+	if len(rewritten) != 1 || rewritten[0] != "Notes/Hub.md" {
+		t.Fatalf("expected [Notes/Hub.md], got %v", rewritten)
+	}
+	hub := mustRead(t, fs, "Notes/Hub.md")
+	if strings.Contains(hub, "[[") {
+		t.Fatalf("expected all links to removed targets stripped, got:\n%s", hub)
+	}
+}
+
 func mustWrite(t *testing.T, fs ports.MindFS, relPath, content string, scope ports.WriteScope) {
 	t.Helper()
 	if err := fs.WriteFileAtomic(context.Background(), relPath, []byte(content), scope); err != nil {

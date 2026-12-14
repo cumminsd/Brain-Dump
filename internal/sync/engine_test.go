@@ -1084,3 +1084,91 @@ func TestEngine_VerifyIntegrity_MatchesAndDetectsDiscrepancies(t *testing.T) {
 		t.Fatalf("expected ExtraLocally=[notes/extra.md], got %+v", badRes.ExtraLocally)
 	}
 }
+
+type readTrackingFS struct {
+	ports.MindFS
+	mu    stdsync.Mutex
+	reads map[string]int
+}
+
+func (r *readTrackingFS) ReadFile(ctx context.Context, relPath string) ([]byte, error) {
+	r.mu.Lock()
+	if r.reads == nil {
+		r.reads = make(map[string]int)
+	}
+	r.reads[relPath]++
+	r.mu.Unlock()
+	return r.MindFS.ReadFile(ctx, relPath)
+}
+
+func (r *readTrackingFS) resetReads() {
+	r.mu.Lock()
+	r.reads = make(map[string]int)
+	r.mu.Unlock()
+}
+
+func (r *readTrackingFS) readCount(relPath string) int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return r.reads[relPath]
+}
+
+func TestEngine_NoopSyncSkipsReadingCachedBaseSnapshotsAndBinaries(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 14, 12, 50, 0, 0, time.UTC))
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	store, err := remote.NewBlobSyncAdapter(bucket, "mind-noop-reads")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	baseFS := testkit.NewInMemoryMindFSWithClock(clk)
+	rfs := &readTrackingFS{MindFS: baseFS}
+	_ = rfs.WriteFileAtomic(ctx, "notes/unchanged.md", []byte("# Unchanged\n"), ports.WriteScopeUser)
+	_ = rfs.WriteFileAtomic(ctx, "assets/images/pic.png", []byte{0x89, 0x50, 0x4e, 0x47, 0x00, 0x01}, ports.WriteScopeUser)
+	_ = rfs.WriteFileAtomic(ctx, "events/2026-12-14T12-00-00.md", []byte("# Meeting\n"), ports.WriteScopeEventEngine)
+
+	km, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	eng, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     rfs,
+		KeyManager: km,
+		Clock:      clk,
+		EventBus:   testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Initial sync populates remote, local state, and .braindump/sync-base/<sha> for text files.
+	if _, err := eng.SyncOnce(ctx, "mind-noop-reads", false, store, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// Advance clock and modify ONLY the event file.
+	clk.Advance(2 * time.Second)
+	_ = rfs.WriteFileAtomic(ctx, "events/2026-12-14T12-00-00.md", []byte("# Meeting\nUpdated note\n"), ports.WriteScopeEventEngine)
+	rfs.resetReads()
+
+	res, err := eng.SyncOnce(ctx, "mind-noop-reads", false, store, nil)
+	if err != nil {
+		t.Fatalf("second SyncOnce failed: %v", err)
+	}
+	if res.Uploaded != 1 {
+		t.Fatalf("expected 1 upload, got %+v", res)
+	}
+
+	// Unchanged binary and unchanged text files with cached base snapshots must NOT be read from disk.
+	if got := rfs.readCount("assets/images/pic.png"); got != 0 {
+		t.Fatalf("expected 0 reads for unchanged binary asset, got %d", got)
+	}
+	if got := rfs.readCount("notes/unchanged.md"); got != 0 {
+		t.Fatalf("expected 0 reads for unchanged note, got %d", got)
+	}
+	unchangedSum := sha256.Sum256([]byte("# Unchanged\n"))
+	unchangedBasePath := ".braindump/sync-base/" + hex.EncodeToString(unchangedSum[:])
+	if got := rfs.readCount(unchangedBasePath); got != 0 {
+		t.Fatalf("expected 0 reads for cached sync-base snapshot %s, got %d", unchangedBasePath, got)
+	}
+}

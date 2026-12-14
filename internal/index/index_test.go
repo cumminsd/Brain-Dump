@@ -634,3 +634,70 @@ func TestWatcherService_PauseDrainsEventsWithoutIndexingUntilResume(t *testing.T
 		t.Fatalf("expected Paused.md not to be indexed while watcher was paused, got %+v", hits)
 	}
 }
+
+type statReadCountingFS struct {
+	*testkit.InMemoryMindFS
+	reads int
+}
+
+func (s *statReadCountingFS) Stat(ctx context.Context, relPath string) (ports.FileEntry, error) {
+	entries, err := s.InMemoryMindFS.ListFiles(ctx)
+	if err != nil {
+		return ports.FileEntry{}, err
+	}
+	for _, e := range entries {
+		if e.RelPath == relPath {
+			return e, nil
+		}
+	}
+	return ports.FileEntry{}, ports.ErrFileNotFound
+}
+
+func (s *statReadCountingFS) ReadFile(ctx context.Context, relPath string) ([]byte, error) {
+	s.reads++
+	return s.InMemoryMindFS.ReadFile(ctx, relPath)
+}
+
+func TestIndexer_IndexFileSkipsUnchangedMtimeAndSize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 14, 13, 0, 0, 0, time.UTC))
+	sfs := &statReadCountingFS{InMemoryMindFS: testkit.NewInMemoryMindFSWithClock(clk)}
+	if err := sfs.WriteFileAtomic(ctx, "Note.md", []byte("# Note\nHello\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := index.OpenStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{
+		Store:    store,
+		MindFS:   sfs,
+		Clock:    clk,
+		EventBus: testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	delta1, err := idx.IndexFile(ctx, "Note.md")
+	if err != nil || delta1 == nil {
+		t.Fatalf("first IndexFile failed: delta=%+v err=%v", delta1, err)
+	}
+	readsAfterFirst := sfs.reads
+
+	// Second IndexFile (e.g., from FSNotifyWatcher 50ms after SaveNote) with identical mtime & size must skip reading/writing.
+	delta2, err := idx.IndexFile(ctx, "Note.md")
+	if err != nil {
+		t.Fatalf("second IndexFile failed: %v", err)
+	}
+	if delta2 != nil {
+		t.Fatalf("expected nil delta on unchanged IndexFile, got %+v", delta2)
+	}
+	if sfs.reads != readsAfterFirst {
+		t.Fatalf("expected 0 extra ReadFile calls on unchanged IndexFile, got %d", sfs.reads-readsAfterFirst)
+	}
+}

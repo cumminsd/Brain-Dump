@@ -3306,4 +3306,116 @@ describe("Brain Dump Workspace Shell", () => {
       expect(screen.queryByTestId("background-activity-popup")).not.toBeInTheDocument();
     });
   });
+
+  it("does not overwrite unsaved or in-flight-saving editor text when a sync pass completes", async () => {
+    let resolveSave!: () => void;
+    const saveNote = vi.fn().mockImplementation(
+      () =>
+        new Promise<void>((res) => {
+          resolveSave = res;
+        }),
+    );
+    let currentDiskContent = "# Note A\nRemote change from earlier\n";
+    const readNote = vi.fn().mockImplementation(async (relPath: string) => ({
+      relPath,
+      title: "a",
+      content: currentDiskContent,
+      isEvent: false,
+    }));
+    const triggerSync = vi.fn().mockResolvedValue({
+      status: { state: "synced", label: "Synced" },
+      conflicts: [],
+    });
+    let syncHandler: ((ev: { state: string; label: string }) => void) | null = null;
+
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-14T12:45:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true },
+        minds: [{ mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true }],
+        files: [{ path: "notes/a.md", name: "a.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "notes/a.md", name: "a.md", isDir: false }]),
+      readNote,
+      createNote: vi.fn(),
+      saveNote,
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      getSyncSettings: vi.fn().mockResolvedValue({
+        provider: "s3",
+        bucketOrRepo: "b",
+        regionOrBranch: "us-west-2",
+        prefix: "Work",
+        e2eeEnabled: false,
+        hasSavedPassphrase: false,
+      }),
+      triggerSync,
+      subscribeSyncStatus: vi.fn((h) => {
+        syncHandler = h;
+        return () => {
+          syncHandler = null;
+        };
+      }),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-a",
+                uri: "notes/a.md",
+                title: "a",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/Remote change from earlier/i)).toBeInTheDocument();
+
+    // User types new text, then the 500ms save timer fires and saveNote is in-flight.
+    const cmContent = document.querySelector(".cm-content") as HTMLElement;
+    expect(cmContent).toBeTruthy();
+    fireEvent.input(cmContent, { target: { textContent: "# Note A\nMy brand new unsaved text\n" } });
+
+    // Wait for saveNote to be called (timer fired -> pendingSavesRef was cleared while saveNote is in-flight).
+    await waitFor(() => expect(saveNote).toHaveBeenCalled(), { timeout: 2000 });
+
+    // Trigger Sync Now while saveNote is still in-flight!
+    const callsBeforeSync = readNote.mock.calls.length;
+    const syncBtn = await screen.findByRole("button", { name: /Synced/i });
+    fireEvent.click(syncBtn);
+    await waitFor(() => expect(triggerSync).toHaveBeenCalledTimes(2));
+
+    // Even if readNote returns the older remote content, the editor MUST NOT lose "My brand new unsaved text"
+    // and readNote should not be called again while saveNote is in flight.
+    await new Promise((r) => setTimeout(r, 30));
+    expect(readNote).toHaveBeenCalledTimes(callsBeforeSync);
+    expect(document.body.textContent).toContain("My brand new unsaved text");
+    resolveSave?.();
+    void syncHandler;
+  });
 });

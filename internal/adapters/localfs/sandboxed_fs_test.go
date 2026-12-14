@@ -454,3 +454,46 @@ func TestSandboxedMindFS_ListDirs(t *testing.T) {
 		}
 	}
 }
+
+func TestSandboxedMindFS_ListCacheFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	rawFS, err := localfs.NewSandboxedMindFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fs, ok := rawFS.(*localfs.SandboxedMindFS)
+	if !ok {
+		t.Fatalf("expected *localfs.SandboxedMindFS, got %T", rawFS)
+	}
+
+	// Missing directory returns empty slice without error.
+	missing, err := fs.ListCacheFiles(ctx, ".braindump/sync-base")
+	if err != nil {
+		t.Fatalf("ListCacheFiles missing dir: %v", err)
+	}
+	if len(missing) != 0 {
+		t.Fatalf("expected 0 entries for missing dir, got %v", missing)
+	}
+
+	if err := fs.WriteCacheFile(ctx, ".braindump/sync-base/abc123", []byte("data1"), ports.WriteScopeSystem); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteCacheFile(ctx, ".braindump/sync-base/def456", []byte("data2"), ports.WriteScopeSystem); err != nil {
+		t.Fatal(err)
+	}
+
+	files, err := fs.ListCacheFiles(ctx, ".braindump/sync-base")
+	if err != nil {
+		t.Fatalf("ListCacheFiles: %v", err)
+	}
+	if len(files) != 2 || files[0] != "abc123" || files[1] != "def456" {
+		t.Fatalf("expected [abc123 def456], got %v", files)
+	}
+
+	// Rejects paths outside .braindump/
+	if _, err := fs.ListCacheFiles(ctx, "notes"); err == nil {
+		t.Fatal("expected error for non-.braindump path")
+	}
+}

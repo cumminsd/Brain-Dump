@@ -308,6 +308,9 @@ func (d *searchDelegate) resumeIndexing(ctx context.Context, active *mind.Mind, 
 				d.logger.Warn("post-sync batched IndexAll failed", "mindId", mindID, "error", idxErr)
 			}
 		}
+		// IndexAll already ran synchronously above; only embed new/changed notes without re-running IndexAll.
+		d.triggerBackgroundEmbeddingSyncWithOptions(active, false)
+		return
 	}
 	d.triggerBackgroundEmbeddingSync(active)
 }
@@ -485,6 +488,10 @@ func (d *searchDelegate) emitSemanticIndexState(state, modelID string, progress 
 }
 
 func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-chan struct{} {
+	return d.triggerBackgroundEmbeddingSyncWithOptions(active, true)
+}
+
+func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.Mind, refreshIfCached bool) <-chan struct{} {
 	if active == nil {
 		return nil
 	}
@@ -507,10 +514,12 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 		d.syncEmbedding = make(map[string]bool)
 	}
 	if ch, ok := d.syncRunning[mindID]; ok {
-		if d.syncResync == nil {
-			d.syncResync = make(map[string]bool)
+		if refreshIfCached {
+			if d.syncResync == nil {
+				d.syncResync = make(map[string]bool)
+			}
+			d.syncResync[mindID] = true
 		}
-		d.syncResync[mindID] = true
 		d.syncMu.Unlock()
 		return ch
 	}
@@ -560,7 +569,7 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-cha
 				return
 			}
 			iterFailed := false
-			if wasCached {
+			if wasCached && refreshIfCached {
 				if _, idxErr := idx.IndexAll(syncCtx); idxErr != nil && !errors.Is(idxErr, context.Canceled) {
 					d.logger.Warn("background index refresh failed", "mindId", mindID, "modelId", modelID, "error", idxErr)
 					iterFailed = true
@@ -907,7 +916,7 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 		d.mu.Unlock()
 
 		if emb != nil {
-			if done := d.triggerBackgroundEmbeddingSync(active); done != nil {
+			if done := d.triggerBackgroundEmbeddingSyncWithOptions(active, false); done != nil {
 				timer := time.NewTimer(100 * time.Millisecond)
 				select {
 				case <-done:

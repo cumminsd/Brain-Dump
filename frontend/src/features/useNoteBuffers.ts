@@ -28,6 +28,7 @@ export function useNoteBuffers({
   const loadingNotesRef = useRef<Set<string>>(new Set());
   const movedAwayPathsRef = useRef<Set<string>>(new Set());
   const pendingSavesRef = useRef<Record<string, string>>({});
+  const inFlightSavesRef = useRef<Record<string, string>>({});
   const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   const onErrorRef = useRef(onError);
@@ -110,9 +111,14 @@ export function useNoteBuffers({
       saveTimersRef.current[relPath] = setTimeout(() => {
         delete saveTimersRef.current[relPath];
         delete pendingSavesRef.current[relPath];
+        const formatted = formatAllMarkdownTables(next);
+        inFlightSavesRef.current[relPath] = formatted;
         setSaveState("saving");
-        saveNote(relPath, formatAllMarkdownTables(next))
+        saveNote(relPath, formatted)
           .then(async () => {
+            if (inFlightSavesRef.current[relPath] === formatted) {
+              delete inFlightSavesRef.current[relPath];
+            }
             setSaveState("saved");
             if (relPath.startsWith("events/")) {
               onEventSavedRef.current?.(relPath);
@@ -152,6 +158,11 @@ export function useNoteBuffers({
               }
             }
             setSaveState("unsaved");
+          })
+          .finally(() => {
+            if (inFlightSavesRef.current[relPath] === formatted) {
+              delete inFlightSavesRef.current[relPath];
+            }
           });
       }, 500);
     },
@@ -164,6 +175,7 @@ export function useNoteBuffers({
     }
     saveTimersRef.current = {};
     pendingSavesRef.current = {};
+    inFlightSavesRef.current = {};
     failedNotesRef.current.clear();
     loadingNotesRef.current.clear();
     movedAwayPathsRef.current.clear();
@@ -185,6 +197,7 @@ export function useNoteBuffers({
     loadingNotesRef,
     movedAwayPathsRef,
     pendingSavesRef,
+    inFlightSavesRef,
     saveTimersRef,
     ensureNoteLoaded,
     handleNoteChange,

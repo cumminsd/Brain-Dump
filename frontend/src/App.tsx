@@ -759,6 +759,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     failedNotesRef,
     movedAwayPathsRef,
     pendingSavesRef,
+    inFlightSavesRef,
     saveTimersRef,
     ensureNoteLoaded,
     handleNoteChange,
@@ -909,13 +910,21 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
             (!existingPaths || existingPaths.has(p)) &&
             loadedNotesRef.current[p] &&
             pendingSavesRef.current[p] === undefined &&
+            inFlightSavesRef.current[p] === undefined &&
             saveTimersRef.current[p] === undefined,
         );
         await Promise.all(
           cleanOpenPaths.map(async (p) => {
+            const bufferBeforeRead = noteBuffersRef.current[p];
             try {
               const doc = await workspaceGateway.readNote(p);
-              if (doc?.content !== undefined && pendingSavesRef.current[p] === undefined) {
+              if (
+                doc?.content !== undefined &&
+                pendingSavesRef.current[p] === undefined &&
+                inFlightSavesRef.current[p] === undefined &&
+                saveTimersRef.current[p] === undefined &&
+                noteBuffersRef.current[p] === bufferBeforeRead
+              ) {
                 setNoteBuffers((prev) =>
                   prev[p] === doc.content ? prev : { ...prev, [p]: doc.content },
                 );
@@ -1845,7 +1854,11 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       if (ev.mindId && activeMindId && ev.mindId !== activeMindId) {
         return;
       }
-      if (pendingSavesRef.current[ev.relPath] !== undefined) {
+      if (
+        pendingSavesRef.current[ev.relPath] !== undefined ||
+        inFlightSavesRef.current[ev.relPath] !== undefined ||
+        saveTimersRef.current[ev.relPath] !== undefined
+      ) {
         return;
       }
       if (noteBuffersRef.current[ev.relPath] === ev.content) {
@@ -3557,13 +3570,20 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                   !p.startsWith("todos://") &&
                   loadedNotesRef.current[p] &&
                   pendingSavesRef.current[p] === undefined &&
+                  inFlightSavesRef.current[p] === undefined &&
                   saveTimersRef.current[p] === undefined,
               );
               void Promise.all(
                 cleanOpenPaths.map(async (p) => {
+                  const bufferBeforeRead = noteBuffersRef.current[p];
                   try {
                     const fresh = await workspaceGateway.readNote(p);
-                    if (pendingSavesRef.current[p] === undefined && saveTimersRef.current[p] === undefined) {
+                    if (
+                      pendingSavesRef.current[p] === undefined &&
+                      inFlightSavesRef.current[p] === undefined &&
+                      saveTimersRef.current[p] === undefined &&
+                      noteBuffersRef.current[p] === bufferBeforeRead
+                    ) {
                       setNoteBuffers((prev) => ({ ...prev, [p]: fresh.content }));
                     }
                   } catch {

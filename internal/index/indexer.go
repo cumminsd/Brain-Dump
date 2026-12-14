@@ -602,6 +602,7 @@ func (idx *Indexer) IndexFile(ctx context.Context, relPath string) (*IndexDelta,
 	if shouldSkipIndexPath(relPath) {
 		return nil, nil
 	}
+	cleanRel := strings.TrimPrefix(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"), "./")
 	modTime := idx.clock.Now()
 	if sfs, ok := idx.mindFS.(statMindFS); ok {
 		entry, statErr := sfs.Stat(ctx, relPath)
@@ -611,6 +612,16 @@ func (idx *Indexer) IndexFile(ctx context.Context, relPath string) (*IndexDelta,
 			}
 		} else if entry.ModTime.UnixNano() > 0 {
 			modTime = entry.ModTime
+			var knownMtime, knownSize int64
+			if qErr := idx.store.db.QueryRowContext(
+				ctx,
+				`SELECT mtime_unix_ns, size_bytes FROM files WHERE path = ?`,
+				cleanRel,
+			).Scan(&knownMtime, &knownSize); qErr == nil &&
+				knownMtime == entry.ModTime.UnixNano() &&
+				knownSize == entry.SizeBytes {
+				return nil, nil
+			}
 		}
 	}
 	item, skipped, err := idx.prepareEntry(ctx, relPath, modTime)
@@ -912,7 +923,7 @@ func (idx *Indexer) ListEventsForNote(ctx context.Context, notePath string) ([]E
 	}
 
 	const q = `
-SELECT
+SELECT DISTINCT
 	e.path,
 	e.event_id,
 	f.title,
@@ -922,13 +933,10 @@ SELECT
 	f.sha256,
 	f.mtime_unix_ns,
 	f.size_bytes
-FROM events e
+FROM links l
+JOIN events e ON e.path = l.source_path
 JOIN files f ON f.path = e.path
-WHERE EXISTS (
-	SELECT 1 FROM links l
-	WHERE l.source_path = e.path
-	  AND (l.target_path = ? OR (? <> '' AND l.target_path = ?))
-)
+WHERE (l.target_path = ? OR (? <> '' AND l.target_path = ?))
 ORDER BY e.occurred_at_iso DESC, e.path DESC`
 
 	rows, err := idx.store.db.QueryContext(ctx, q, norm, base, base)

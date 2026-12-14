@@ -374,13 +374,14 @@ func (e *Engine) syncInternal(
 	}
 
 	// Phase 2: Execute planned transfers.
+	knownBaseSnapshots := e.collectBaseSnapshotSHAs(ctx, localEntries)
 	var concurrentIdxs []int
 	for idx, act := range actions {
 		if act.kind == "upload" || act.kind == "download" {
 			concurrentIdxs = append(concurrentIdxs, idx)
 			continue
 		}
-	if err := e.executeSequentialAction(ctx, act, cipher, store, now, nextFiles, nextKnown, &result, emitProgressSafe); err != nil {
+		if err := e.executeSequentialAction(ctx, act, cipher, store, now, nextFiles, nextKnown, knownBaseSnapshots, &result, emitProgressSafe); err != nil {
 			if result.Downloaded > 0 || result.Uploaded > 0 {
 				if pErr := e.persistSyncStats(ctx, now, localByPath, nextKnown); pErr != nil && e.logger != nil {
 					e.logger.Warn("sync: failed persisting partial stats after action failure", "mindId", mindID, "error", pErr)
@@ -443,7 +444,7 @@ func (e *Engine) syncInternal(
 	if saveErr := e.persistSyncStats(ctx, now, localByPath, nextKnown); saveErr != nil {
 		return e.failWithState(mindID, StateAuthError, "Sync State Error", saveErr)
 	}
-	e.pruneBaseSnapshots(ctx, localEntries, nextKnown)
+	e.pruneBaseSnapshots(ctx, knownBaseSnapshots, nextKnown)
 
 	result.State = StateSynced
 	result.LastSyncedAt = now
@@ -824,6 +825,7 @@ func (e *Engine) executeSequentialAction(
 	now time.Time,
 	nextFiles map[string]remote.RemoteFileEntry,
 	nextKnown map[string]string,
+	knownBaseSnapshots map[string]struct{},
 	result *SyncResult,
 	emitProgress func(),
 ) *transferError {
@@ -834,7 +836,7 @@ func (e *Engine) executeSequentialAction(
 		}
 		if act.loc.sha256 != "" {
 			nextKnown[act.relPath] = act.loc.sha256
-			e.ensureBaseSnapshotFromDisk(ctx, act.relPath, act.loc.sha256)
+			e.ensureBaseSnapshotFromDisk(ctx, act.relPath, act.loc.sha256, act.loc.size, knownBaseSnapshots)
 		}
 
 	case "delete_remote":
@@ -1147,7 +1149,7 @@ func (e *Engine) loadLocalState(ctx context.Context) (localSyncState, error) {
 }
 
 func (e *Engine) saveLocalState(ctx context.Context, st localSyncState) error {
-	raw, err := json.MarshalIndent(st, "", "  ")
+	raw, err := json.Marshal(st)
 	if err != nil {
 		return err
 	}
@@ -1188,25 +1190,43 @@ func (e *Engine) saveBaseSnapshot(ctx context.Context, relPath, sha string, data
 	}
 }
 
-func (e *Engine) ensureBaseSnapshotFromDisk(ctx context.Context, relPath, sha string) {
-	if sha == "" {
+func (e *Engine) ensureBaseSnapshotFromDisk(ctx context.Context, relPath, sha string, size int64, knownBaseSnapshots map[string]struct{}) {
+	if sha == "" || !isMergeableTextExt(relPath) || size > maxMergeableTextBytes {
+		return
+	}
+	if _, ok := knownBaseSnapshots[sha]; ok {
 		return
 	}
 	if _, ok := e.loadBaseSnapshot(ctx, sha); ok {
+		knownBaseSnapshots[sha] = struct{}{}
 		return
 	}
 	raw, err := e.fs.ReadFile(ctx, relPath)
 	if err != nil {
 		return
 	}
+	if !isMergeableText(relPath, raw) {
+		return
+	}
 	e.saveBaseSnapshot(ctx, relPath, sha, raw)
+	knownBaseSnapshots[sha] = struct{}{}
 }
 
-func (e *Engine) pruneBaseSnapshots(ctx context.Context, entries []ports.FileEntry, known map[string]string) {
-	keep := make(map[string]struct{}, len(known))
-	for _, sha := range known {
-		if sha != "" {
-			keep[sha] = struct{}{}
+type cacheLister interface {
+	ListCacheFiles(ctx context.Context, relDir string) ([]string, error)
+}
+
+func (e *Engine) collectBaseSnapshotSHAs(ctx context.Context, entries []ports.FileEntry) map[string]struct{} {
+	known := make(map[string]struct{})
+	if cl, ok := e.fs.(cacheLister); ok {
+		names, err := cl.ListCacheFiles(ctx, syncBaseDir)
+		if err == nil {
+			for _, name := range names {
+				if name != "" && !strings.Contains(name, "/") {
+					known[name] = struct{}{}
+				}
+			}
+			return known
 		}
 	}
 	prefix := syncBaseDir + "/"
@@ -1218,11 +1238,25 @@ func (e *Engine) pruneBaseSnapshots(ctx context.Context, entries []ports.FileEnt
 		if sha == "" || strings.Contains(sha, "/") {
 			continue
 		}
+		known[sha] = struct{}{}
+	}
+	return known
+}
+
+func (e *Engine) pruneBaseSnapshots(ctx context.Context, existing map[string]struct{}, known map[string]string) {
+	keep := make(map[string]struct{}, len(known))
+	for _, sha := range known {
+		if sha != "" {
+			keep[sha] = struct{}{}
+		}
+	}
+	for sha := range existing {
 		if _, ok := keep[sha]; ok {
 			continue
 		}
-		if err := e.fs.Remove(ctx, entry.RelPath, ports.WriteScopeSystem); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
-			e.logger.Warn("failed pruning obsolete sync base snapshot", "path", entry.RelPath, "err", err)
+		relPath := path.Join(syncBaseDir, sha)
+		if err := e.fs.Remove(ctx, relPath, ports.WriteScopeSystem); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
+			e.logger.Warn("failed pruning obsolete sync base snapshot", "path", relPath, "err", err)
 		}
 	}
 }

@@ -164,11 +164,10 @@ func (a *BlobSyncAdapter) PutManifestCAS(ctx context.Context, manifest RemoteMan
 	if manifest.Files == nil {
 		manifest.Files = map[string]RemoteFileEntry{}
 	}
-	data, err := json.MarshalIndent(manifest, "", "  ")
+	data, err := json.Marshal(manifest)
 	if err != nil {
 		return "", err
 	}
-	data = append(data, '\n')
 
 	mKey := a.manifestKey()
 	var writeOpts *blob.WriterOptions
