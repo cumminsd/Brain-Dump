@@ -528,4 +528,56 @@ func TestSearchDelegate_CloseBoundsBlockedEmbeddingSyncAndPreservesIndexResume(t
 	}
 }
 
+type blockingListMindFS struct {
+	ports.MindFS
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingListMindFS) ListFiles(ctx context.Context) ([]ports.FileEntry, error) {
+	b.once.Do(func() { close(b.entered) })
+	select {
+	case <-b.release:
+		return b.MindFS.ListFiles(ctx)
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	}
+}
+
+func TestSearchDelegate_CloseCancelsWarmupAndBoundsTeardown(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	baseFS := testkit.NewInMemoryMindFS()
+	bfs := &blockingListMindFS{
+		MindFS:  baseFS,
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	m := &mind.Mind{
+		RootDir:  "",
+		Manifest: mind.Manifest{MindID: "mind_warmup_cancel"},
+		FS:       bfs,
+	}
+
+	d := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	d.warmupIndexer(m)
+
+	select {
+	case <-bfs.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for warmupIndexer to start")
+	}
+
+	closeCtx, cancel := context.WithTimeout(ctx, 150*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := d.closeAllContext(closeCtx); err != nil {
+		t.Fatalf("closeAllContext failed: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 600*time.Millisecond {
+		t.Fatalf("expected closeAllContext to cancel warmupIndexer promptly, took %v", elapsed)
+	}
+}
+
 var _ ports.MindFS = (ports.MindFS)(nil)

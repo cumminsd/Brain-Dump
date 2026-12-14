@@ -24,14 +24,17 @@ func (s *Service) nextShortID() string {
 	return fmt.Sprintf("%08x", seq)
 }
 
-func (s *Service) allocateEventPath(ctx context.Context, mindFS ports.MindFS, occurredAt time.Time, shortID string) (string, error) {
-	base := "events/" + occurredAt.Format("2006-01-02T15-04") + ".md"
-	if _, err := mindFS.ReadFile(ctx, base); errors.Is(err, ports.ErrFileNotFound) {
-		return base, nil
-	} else if err != nil {
-		return "", err
+func (s *Service) allocateEventPath(ctx context.Context, mindFS ports.MindFS, occurredAt time.Time, shortID string) (string, time.Time, error) {
+	for offset := 0; offset < 24*60; offset++ {
+		candidateTime := occurredAt.Add(time.Duration(offset) * time.Minute)
+		cand := "events/" + candidateTime.Format("2006-01-02T15-04") + ".md"
+		if _, err := mindFS.ReadFile(ctx, cand); errors.Is(err, ports.ErrFileNotFound) {
+			return cand, candidateTime, nil
+		} else if err != nil {
+			return "", time.Time{}, err
+		}
 	}
-	// Exact same-minute collision: append -<short-id>.
+	// Fallback only if all 1,440 minutes in a 24-hour window are occupied.
 	for attempt := 0; attempt < 16; attempt++ {
 		suffix := shortID
 		if attempt > 0 {
@@ -39,16 +42,16 @@ func (s *Service) allocateEventPath(ctx context.Context, mindFS ports.MindFS, oc
 		}
 		cand := fmt.Sprintf("events/%s-%s.md", occurredAt.Format("2006-01-02T15-04"), suffix)
 		if _, err := mindFS.ReadFile(ctx, cand); errors.Is(err, ports.ErrFileNotFound) {
-			return cand, nil
+			return cand, occurredAt, nil
 		} else if err != nil {
-			return "", err
+			return "", time.Time{}, err
 		}
 	}
-	return "", fmt.Errorf("events: failed to allocate unique event path for %s", occurredAt.Format(time.RFC3339))
+	return "", time.Time{}, fmt.Errorf("events: failed to allocate unique event path for %s", occurredAt.Format(time.RFC3339))
 }
 
-// CreateEvent creates a new guarded Event file under events/YYYY-MM-DDTHH-mm-ss.md
-// (appending -<short-id> on same-second collision), reconciles existing linked Note footers,
+// CreateEvent creates a new guarded Event file under events/YYYY-MM-DDTHH-mm.md
+// (advancing by 1 minute on same-minute collision), reconciles existing linked Note footers,
 // and emits TopicEventCreated.
 func (s *Service) CreateEvent(ctx context.Context, mindFS ports.MindFS, req CreateEventRequest) (EventRecord, error) {
 	if mindFS == nil {
@@ -78,10 +81,11 @@ func (s *Service) CreateEvent(ctx context.Context, mindFS ports.MindFS, req Crea
 	defer s.mu.Unlock()
 
 	shortID := s.nextShortID()
-	relPath, err := s.allocateEventPath(ctx, mindFS, occurredAt, shortID)
+	relPath, resolvedAt, err := s.allocateEventPath(ctx, mindFS, occurredAt, shortID)
 	if err != nil {
 		return EventRecord{}, err
 	}
+	occurredAt = resolvedAt
 
 	normLinks := make([]string, 0, len(req.Links))
 	seenLinks := make(map[string]struct{}, len(req.Links))

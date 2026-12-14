@@ -379,6 +379,45 @@ function findFrontmatterEndOffset(state: EditorState): number {
   return match ? match[0].length : 0;
 }
 
+function findProtectedFrontmatterEnd(state: EditorState): number {
+  const fmEnd = findFrontmatterEndOffset(state);
+  if (fmEnd <= 0) return 0;
+  const tail = state.doc.sliceString(fmEnd, Math.min(state.doc.length, fmEnd + 2));
+  const nl = tail.match(/^\r?\n/);
+  return fmEnd + (nl ? nl[0].length : 0);
+}
+
+const hiddenFrontmatterProtectionFilter = EditorState.transactionFilter.of((tr) => {
+  if (!tr.docChanged || tr.annotation(externalValue)) {
+    return tr;
+  }
+  const protectedEnd = findProtectedFrontmatterEnd(tr.startState);
+  if (protectedEnd <= 0) {
+    return tr;
+  }
+  const kept: { from: number; to: number; insert: string }[] = [];
+  let modified = false;
+  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+    if (toA <= protectedEnd) {
+      modified = true;
+      return;
+    }
+    if (fromA < protectedEnd) {
+      modified = true;
+      kept.push({ from: protectedEnd, to: toA, insert: inserted.toString() });
+      return;
+    }
+    kept.push({ from: fromA, to: toA, insert: inserted.toString() });
+  });
+  if (!modified) {
+    return tr;
+  }
+  if (kept.length === 0) {
+    return [];
+  }
+  return [tr.startState.update({ changes: kept })];
+});
+
 const hiddenFrontmatterField = StateField.define<DecorationSet>({
   create(state) {
     const end = findFrontmatterEndOffset(state);
@@ -666,7 +705,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               getEditorTheme(initial.themeMode === "light", Boolean(initial.sourceMode)),
             ),
             lineNumbersCompartmentRef.current.of(initial.showLineNumbers ? lineNumbers() : []),
-            frontmatterCompartmentRef.current.of(initial.sourceMode ? [] : hiddenFrontmatterField),
+            frontmatterCompartmentRef.current.of(
+              initial.sourceMode ? [] : [hiddenFrontmatterField, hiddenFrontmatterProtectionFilter],
+            ),
             sourceModeCompartmentRef.current.of(
               initial.sourceMode ? buildSourceModeExtensions(initial.themeMode === "light") : [],
             ),
@@ -1001,7 +1042,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       view.dispatch({
         effects: [
           themeCompartmentRef.current.reconfigure(getEditorTheme(isLight, isSource)),
-          frontmatterCompartmentRef.current.reconfigure(isSource ? [] : hiddenFrontmatterField),
+          frontmatterCompartmentRef.current.reconfigure(
+            isSource ? [] : [hiddenFrontmatterField, hiddenFrontmatterProtectionFilter],
+          ),
           sourceModeCompartmentRef.current.reconfigure(
             isSource ? buildSourceModeExtensions(isLight) : [],
           ),

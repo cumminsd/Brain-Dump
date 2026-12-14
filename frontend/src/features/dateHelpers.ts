@@ -42,9 +42,14 @@ export function formatEventDisplayName(
   if (fileMatch) {
     return `${fileMatch[1]} ${formatTimePart(`${fileMatch[2]}:${fileMatch[3]}`, timeFormat)}`;
   }
-  const displayMatch = trimmed.match(/^(\d{4}-\d{2}-\d{2})\s+(\d{2}:\d{2})(.*)$/);
+  const displayMatch = trimmed.match(
+    /^(\d{4}-\d{2}-\d{2})\s+(\d{1,2}:\d{2})(?:\s*(AM|PM))?(.*)$/i,
+  );
   if (displayMatch) {
-    return `${displayMatch[1]} ${formatTimePart(displayMatch[2], timeFormat)}${displayMatch[3]}`;
+    if (displayMatch[3]) {
+      return `${displayMatch[1]} ${displayMatch[2]} ${displayMatch[3].toUpperCase()}${displayMatch[4]}`;
+    }
+    return `${displayMatch[1]} ${formatTimePart(displayMatch[2], timeFormat)}${displayMatch[4]}`;
   }
   return raw;
 }

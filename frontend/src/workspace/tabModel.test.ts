@@ -125,6 +125,12 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     expect(formatFileDisplayName("events/custom-meeting.md", { timeFormat: "12h" })).toBe(
       "custom-meeting",
     );
+    // Repeated formatting of an already-12h-formatted title must be idempotent (never append AM AM).
+    const once = formatTabTitle("events/2026-12-14T10-15.md", "12h");
+    expect(once).toBe("2026-12-14 10:15 AM");
+    expect(formatTabTitle(once, "12h")).toBe("2026-12-14 10:15 AM");
+    expect(formatTabTitle(formatTabTitle(once, "12h"), "12h")).toBe("2026-12-14 10:15 AM");
+    expect(formatTabTitle("2026-12-14 12:30 PM — Sync", "12h")).toBe("2026-12-14 12:30 PM — Sync");
   });
 
   it("reorders tabs within a pane while keeping pinned tabs to the left", () => {

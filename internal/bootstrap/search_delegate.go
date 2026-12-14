@@ -55,7 +55,8 @@ type searchDelegate struct {
 	syncResync    map[string]bool
 	syncWg        stdsync.WaitGroup
 
-	warmupWg stdsync.WaitGroup
+	warmupWg      stdsync.WaitGroup
+	warmupCancels map[string]context.CancelFunc
 }
 
 func newSearchDelegate(clock ports.Clock, bus ports.WindowEventBus, logger *slog.Logger) *searchDelegate {
@@ -90,15 +91,28 @@ func (d *searchDelegate) warmupIndexer(active *mind.Mind) {
 	d.mu.Lock()
 	_, cached := d.indexers[mindID]
 	_, inFlight := d.initCalls[mindID]
-	d.mu.Unlock()
 	if cached || inFlight {
+		d.mu.Unlock()
 		return
 	}
+	if d.warmupCancels == nil {
+		d.warmupCancels = make(map[string]context.CancelFunc)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	if prev := d.warmupCancels[mindID]; prev != nil {
+		prev()
+	}
+	d.warmupCancels[mindID] = cancel
+	d.mu.Unlock()
 	d.warmupWg.Add(1)
 	go func() {
 		defer d.warmupWg.Done()
-		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
-		defer cancel()
+		defer func() {
+			cancel()
+			d.mu.Lock()
+			delete(d.warmupCancels, mindID)
+			d.mu.Unlock()
+		}()
 		if _, err := d.ensureIndexer(ctx, active); err != nil {
 			d.logger.Warn("background indexer warmup failed", "mindId", mindID, "error", err)
 			return
@@ -335,6 +349,13 @@ func (d *searchDelegate) closeAllContext(ctx context.Context) error {
 	var errs []error
 	d.mu.Lock()
 	d.epoch++
+	warmupCancels := make([]context.CancelFunc, 0, len(d.warmupCancels))
+	for _, cancel := range d.warmupCancels {
+		if cancel != nil {
+			warmupCancels = append(warmupCancels, cancel)
+		}
+	}
+	clear(d.warmupCancels)
 	toClose := make(map[string]*index.Indexer, len(d.indexers))
 	for mindID, idx := range d.indexers {
 		toClose[mindID] = idx
@@ -348,19 +369,45 @@ func (d *searchDelegate) closeAllContext(ctx context.Context) error {
 	}
 	clear(d.watchers)
 	d.mu.Unlock()
+	for _, cancel := range warmupCancels {
+		cancel()
+	}
 	waitGroupContext(ctx, &d.warmupWg)
+
+	var closeWG stdsync.WaitGroup
+	var errMu stdsync.Mutex
+	appendErr := func(e error) {
+		errMu.Lock()
+		errs = append(errs, e)
+		errMu.Unlock()
+	}
 	for _, w := range watchersToClose {
-		if err := w.Close(); err != nil {
-			errs = append(errs, fmt.Errorf("close watcher: %w", err))
-		}
+		w := w
+		closeWG.Add(1)
+		go func() {
+			defer closeWG.Done()
+			if err := w.Close(); err != nil {
+				appendErr(fmt.Errorf("close watcher: %w", err))
+			}
+		}()
 	}
 	for mindID, idx := range toClose {
 		if idx != nil && idx.Store() != nil {
-			if err := idx.Store().Close(); err != nil {
-				errs = append(errs, fmt.Errorf("close index store %s: %w", mindID, err))
-			}
+			mindID, store := mindID, idx.Store()
+			closeWG.Add(1)
+			go func() {
+				defer closeWG.Done()
+				if err := store.Close(); err != nil {
+					appendErr(fmt.Errorf("close index store %s: %w", mindID, err))
+				}
+			}()
 		}
 	}
+	if !waitGroupContext(ctx, &closeWG) && d.logger != nil {
+		d.logger.Warn("timed out waiting for index/watcher close on shutdown")
+	}
+	errMu.Lock()
+	defer errMu.Unlock()
 	return errors.Join(errs...)
 }
 

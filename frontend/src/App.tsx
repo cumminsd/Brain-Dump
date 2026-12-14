@@ -3463,9 +3463,9 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             const remaining = res.conflicts ?? [];
             setSyncConflicts(remaining);
             setSyncStatus(mapBackendSyncStatus(res.status));
-            await refreshWorkspaceFilesAndTodos();
             if (remaining.length === 0) {
               setConflictModalOpen(false);
+              void refreshWorkspaceFilesAndTodos();
               const cleanOpenPaths = openTabUrisRef.current.filter(
                 (p) =>
                   !p.startsWith("daily://") &&
@@ -3474,7 +3474,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                   pendingSavesRef.current[p] === undefined &&
                   saveTimersRef.current[p] === undefined,
               );
-              await Promise.all(
+              void Promise.all(
                 cleanOpenPaths.map(async (p) => {
                   try {
                     const fresh = await workspaceGateway.readNote(p);
@@ -3487,6 +3487,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                 }),
               );
             } else {
+              await refreshWorkspaceFilesAndTodos();
               throw new Error(`${remaining.length} sync conflict(s) still remain.`);
             }
           }}

@@ -1319,4 +1319,34 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     fireEvent.click(screen.getByRole("button", { name: /^Delete /i }));
     expect(await screen.findByRole("alert")).toHaveTextContent("delete blocked");
   });
+
+  it("protects hidden YAML frontmatter from accidental deletion in Live Preview mode", () => {
+    const eventMd = [
+      "---",
+      "type: event",
+      "id: evt_abc123",
+      "created_at: 2026-12-14T10:15:00-07:00",
+      "---",
+      "",
+      "# New Event",
+      "",
+    ].join("\n");
+
+    const onChange = vi.fn();
+    const ref = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={ref} value={eventMd} isEvent={true} onChange={onChange} />);
+
+    const view = ref.current?.getView();
+    expect(view).toBeTruthy();
+
+    // Simulate Ctrl+A + typing "# Renamed Event" while frontmatter is hidden.
+    view!.dispatch({
+      changes: { from: 0, to: view!.state.doc.length, insert: "# Renamed Event\n" },
+    });
+
+    const latest = onChange.mock.calls[onChange.mock.calls.length - 1]?.[0] as string;
+    expect(latest).toContain("type: event");
+    expect(latest).toContain("id: evt_abc123");
+    expect(latest).toContain("# Renamed Event");
+  });
 });

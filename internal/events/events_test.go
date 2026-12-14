@@ -72,7 +72,7 @@ func TestCreateEvent_GuardedNamingAndCollision(t *testing.T) {
 		t.Fatalf("expected evt_ prefix on ID, got %q", rec1.ID)
 	}
 
-	// Same-second collision must append -<short-id> instead of overwriting.
+	// Same-minute collision must advance by 1 minute instead of appending -<short-id>.
 	rec2, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
 		Title: "Follow-up Sync",
 		Body:  "Second event in same second.",
@@ -80,11 +80,11 @@ func TestCreateEvent_GuardedNamingAndCollision(t *testing.T) {
 	if err != nil {
 		t.Fatalf("CreateEvent 2 failed: %v", err)
 	}
-	if rec2.RelPath == rec1.RelPath {
-		t.Fatalf("same-second collision overwrote %q", rec1.RelPath)
+	if rec2.RelPath != "events/2026-11-28T14-31.md" {
+		t.Fatalf("expected same-minute collision to advance by 1 minute to events/2026-11-28T14-31.md, got %q", rec2.RelPath)
 	}
-	if !strings.HasPrefix(rec2.RelPath, "events/2026-11-28T14-30-") || !strings.HasSuffix(rec2.RelPath, ".md") {
-		t.Fatalf("unexpected collision path: %q", rec2.RelPath)
+	if !rec2.OccurredAt.Equal(rec1.OccurredAt.Add(time.Minute)) {
+		t.Fatalf("expected OccurredAt %v, got %v", rec1.OccurredAt.Add(time.Minute), rec2.OccurredAt)
 	}
 	if len(created) != 2 {
 		t.Fatalf("expected 2 TopicEventCreated broadcasts, got %d", len(created))
