@@ -120,6 +120,7 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   detectS3BucketRegion: (bucketName) =>
     Call.ByName(`${WORKSPACE_SVC}.DetectS3BucketRegion`, bucketName),
   triggerSync: () => Call.ByName(`${WORKSPACE_SVC}.TriggerSync`),
+  verifySyncIntegrity: () => Call.ByName(`${WORKSPACE_SVC}.VerifySyncIntegrity`),
   resolveSyncConflicts: (resolutions, mergedContents) =>
     Call.ByName(`${WORKSPACE_SVC}.ResolveSyncConflictsWithMerge`, resolutions, mergedContents ?? {}),
   subscribeSyncStatus: (handler) => {
@@ -190,6 +191,9 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.TranscribeRecording`, audioRelPath, eventRelPath),
   deleteEventRecording: (audioRelPath, eventRelPath) =>
     Call.ByName(`${WORKSPACE_SVC}.DeleteEventRecording`, audioRelPath, eventRelPath),
+  getAppSettings: () => Call.ByName(`${WORKSPACE_SVC}.GetAppSettings`),
+  saveUIPreferences: (prefs) => Call.ByName(`${WORKSPACE_SVC}.SaveUIPreferences`, prefs),
+  saveLastPDFExportDir: (dir) => Call.ByName(`${WORKSPACE_SVC}.SaveLastPDFExportDir`, dir),
   getAISettings: () => Call.ByName(`${WORKSPACE_SVC}.GetAISettings`),
   saveAISettings: (cfg, apiKey) => Call.ByName(`${WORKSPACE_SVC}.SaveAISettings`, cfg, apiKey),
   getSTTStatus: () => Call.ByName(`${WORKSPACE_SVC}.GetSTTStatus`),

@@ -18,6 +18,9 @@ import * as ai$0 from "../ai/models.js";
 import * as assets$0 from "../assets/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as config$0 from "../config/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as events$0 from "../events/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -25,6 +28,9 @@ import * as plugins$0 from "../plugins/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as recorder$0 from "../recorder/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as sync$0 from "../sync/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as todos$0 from "../todos/models.js";
@@ -163,6 +169,13 @@ export function ExecuteObsidianMigration(sourceDir: string, mindName: string, sc
  */
 export function GetAISettings(): $CancellablePromise<$models.AISettingsDTO> {
     return $Call.ByID(3612837487);
+}
+
+/**
+ * GetAppSettings returns device-local settings stored in <AppDataDir>/settings.json.
+ */
+export function GetAppSettings(): $CancellablePromise<config$0.AppSettings> {
+    return $Call.ByID(3619265266);
 }
 
 /**
@@ -440,6 +453,13 @@ export function SaveAudioSettings(opts: recorder$0.ProcessingOptions): $Cancella
 }
 
 /**
+ * SaveLastPDFExportDir persists the last PDF export directory into <AppDataDir>/settings.json.
+ */
+export function SaveLastPDFExportDir(dir: string): $CancellablePromise<config$0.AppSettings> {
+    return $Call.ByID(2850568206, dir);
+}
+
+/**
  * SaveNote writes Markdown content atomically to the active Mind.
  */
 export function SaveNote(relPath: string, content: string): $CancellablePromise<void> {
@@ -461,6 +481,13 @@ export function SaveSyncSettings(cfg: $models.SyncSettingsDTO, creds: $models.Sy
 }
 
 /**
+ * SaveUIPreferences persists global UI preferences into <AppDataDir>/settings.json.
+ */
+export function SaveUIPreferences(prefs: config$0.UIPreferences): $CancellablePromise<config$0.AppSettings> {
+    return $Call.ByID(1668136367, prefs);
+}
+
+/**
  * SearchNotes performs a case-insensitive search across Markdown filenames and contents.
  */
 export function SearchNotes(query: string): $CancellablePromise<$models.SearchHit[] | null> {
@@ -475,7 +502,7 @@ export function SelectSemanticModel(modelID: string): $CancellablePromise<$model
 }
 
 /**
- * SelectWhisperModel activates an installed curated Whisper model for the active Mind.
+ * SelectWhisperModel activates an installed curated Whisper model in <AppDataDir>/settings.json.
  */
 export function SelectWhisperModel(modelID: string): $CancellablePromise<$models.STTStatus> {
     return $Call.ByID(520757375, modelID);
@@ -550,4 +577,11 @@ export function TranscribeRecording(audioRelPath: string, eventRelPath: string):
  */
 export function TriggerSync(): $CancellablePromise<$models.SyncRunResultDTO> {
     return $Call.ByID(3974063775);
+}
+
+/**
+ * VerifySyncIntegrity hashes all local Mind files from disk and compares them against the remote manifest.
+ */
+export function VerifySyncIntegrity(): $CancellablePromise<sync$0.VerifyIntegrityResult> {
+    return $Call.ByID(2107071297);
 }

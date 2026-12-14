@@ -1261,3 +1261,50 @@ Random untimed note from today.
 		t.Fatalf("expected scratch event at 00:00 (events/2026-11-18T00-00.md): %v", err)
 	}
 }
+
+func TestService_ScanWarnsOnDuplicateSuffixWikiLinks(t *testing.T) {
+	ctx := context.Background()
+	vault := t.TempDir()
+	write := func(rel string, body string) {
+		p := filepath.Join(vault, filepath.FromSlash(rel))
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	write("People/Kris Denos.md", "# Kris Denos\n")
+	write("People/Rob Grimstad.md", "# Rob Grimstad\n")
+	write("Projects/Phase 1.md", "# Phase 1\n")
+	write("Daily Notes/2026-11-12.md", "### [[Kris Denos 1]] - Branching Strategies\nDiscussed [[Phase 1]].\n")
+	write("Lightspeed/HR.md", "Attendees: [[Rob Grimstad 1|Rob]]\n\n```md\n[[Kris Denos 1]]\n```\n")
+
+	loc := time.FixedZone("MST", -7*3600)
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 14, 8, 15, 0, 0, loc))
+	evSvc, err := events.NewService(clock, testkit.NewInMemoryEventBus())
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc, err := migrate.NewService(evSvc, clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := svc.Scan(ctx, vault, "TestMind")
+	if err != nil {
+		t.Fatalf("Scan failed: %v", err)
+	}
+
+	if len(report.Warnings) != 2 {
+		t.Fatalf("expected exactly 2 duplicate-suffix link warnings, got %d: %+v", len(report.Warnings), report.Warnings)
+	}
+	joined := strings.Join(report.Warnings, "\n")
+	if !strings.Contains(joined, "Daily Notes/2026-11-12.md:1:") || !strings.Contains(joined, "[[Kris Denos 1]]") || !strings.Contains(joined, "[[People/Kris Denos]]") {
+		t.Fatalf("expected Kris Denos 1 warning with suggested People/Kris Denos, got:\n%s", joined)
+	}
+	if !strings.Contains(joined, "Lightspeed/HR.md:1:") || !strings.Contains(joined, "[[Rob Grimstad 1]]") || !strings.Contains(joined, "[[People/Rob Grimstad]]") {
+		t.Fatalf("expected Rob Grimstad 1 warning with suggested People/Rob Grimstad, got:\n%s", joined)
+	}
+}

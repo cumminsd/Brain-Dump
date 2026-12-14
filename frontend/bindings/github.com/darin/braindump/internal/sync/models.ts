@@ -16,3 +16,16 @@ export interface ConflictItem {
     "mergedPreview"?: string;
     "isBinary"?: boolean;
 }
+
+/**
+ * VerifyIntegrityResult summarizes a full disk-to-remote-manifest SHA-256 verification pass.
+ */
+export interface VerifyIntegrityResult {
+    "remoteFiles": number;
+    "localFiles": number;
+    "matched": number;
+    "missingLocally": string[] | null;
+    "extraLocally": string[] | null;
+    "shaMismatches": string[] | null;
+    "passed": boolean;
+}

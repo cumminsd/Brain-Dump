@@ -250,6 +250,15 @@ export interface WorkspaceGateway {
     status: { state: string; label: string; pendingCount?: number; errorMessage?: string };
     conflicts: SyncConflictItem[];
   }>;
+  verifySyncIntegrity?: () => Promise<{
+    remoteFiles: number;
+    localFiles: number;
+    matched: number;
+    missingLocally: string[];
+    extraLocally: string[];
+    shaMismatches: string[];
+    passed: boolean;
+  }>;
   resolveSyncConflicts?: (
     resolutions: Record<string, ConflictResolutionChoice>,
     mergedContents?: Record<string, string>,
@@ -284,6 +293,14 @@ export interface WorkspaceGateway {
     eventRelPath: string,
   ) => Promise<{ text: string; provider: string }>;
   deleteEventRecording?: (audioRelPath: string, eventRelPath: string) => Promise<void>;
+  getAppSettings?: () => Promise<{
+    semanticModelId?: string;
+    whisperModelId?: string;
+    lastPdfExportDir?: string;
+    preferences?: UserPreferences | null;
+  }>;
+  saveUIPreferences?: (prefs: UserPreferences) => Promise<unknown>;
+  saveLastPDFExportDir?: (dir: string) => Promise<unknown>;
   getAISettings?: () => Promise<AISettings>;
   saveAISettings?: (cfg: AISettings, apiKey: string) => Promise<void>;
   getSTTStatus?: () => Promise<STTStatus>;
@@ -486,6 +503,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [trashItems, setTrashItems] = useState<TrashItemEntry[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
+  const [lastPdfExportDir, setLastPdfExportDir] = useState<string>("");
   const [systemThemeTick, setSystemThemeTick] = useState(0);
   const effectiveTheme = useMemo(() => {
     void systemThemeTick;
@@ -650,10 +668,68 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     applyPreferencesToDocument(preferences);
   }, [preferences, effectiveTheme]);
 
-  const handleChangePreferences = useCallback((next: UserPreferences) => {
-    setPreferences(next);
-    savePreferences(next);
-  }, []);
+  useEffect(() => {
+    if (!workspaceGateway?.getAppSettings) return;
+    let cancelled = false;
+    workspaceGateway
+      .getAppSettings()
+      .then((settings) => {
+        if (cancelled) return;
+        if (settings.preferences) {
+          const merged: UserPreferences = {
+            ...loadPreferences(),
+            ...settings.preferences,
+            fontSizes: {
+              ...loadPreferences().fontSizes,
+              ...(settings.preferences.fontSizes ?? {}),
+            },
+          };
+          setPreferences(merged);
+          savePreferences(merged);
+        } else if (workspaceGateway.saveUIPreferences) {
+          // One-time migration from WebView localStorage into <AppDataDir>/settings.json.
+          try {
+            if (window.localStorage.getItem("braindump.preferences")) {
+              void workspaceGateway.saveUIPreferences(loadPreferences()).catch(() => {});
+            }
+          } catch {
+            // Ignore localStorage access errors.
+          }
+        }
+        if (settings.lastPdfExportDir) {
+          setLastPdfExportDir(settings.lastPdfExportDir);
+        } else if (workspaceGateway.saveLastPDFExportDir) {
+          try {
+            const legacyDir = window.localStorage.getItem("braindump.lastPdfExportDir");
+            if (legacyDir) {
+              setLastPdfExportDir(legacyDir);
+              void workspaceGateway.saveLastPDFExportDir(legacyDir).catch(() => {});
+            }
+          } catch {
+            // Ignore localStorage access errors.
+          }
+        }
+      })
+      .catch((err: unknown) => {
+        console.error("[App] Failed to load app settings:", err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspaceGateway]);
+
+  const handleChangePreferences = useCallback(
+    (next: UserPreferences) => {
+      setPreferences(next);
+      savePreferences(next);
+      if (workspaceGateway?.saveUIPreferences) {
+        void workspaceGateway.saveUIPreferences(next).catch((err: unknown) => {
+          console.error("[App] Failed to persist UI preferences:", err);
+        });
+      }
+    },
+    [workspaceGateway],
+  );
 
   const showLineNumbers = preferences.showLineNumbers;
   const eventTimeRounding = preferences.eventTimeRounding;
@@ -1440,8 +1516,20 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       setLastTranscript(null);
       setLastRecordingResult(null);
       setError(null);
+      if (!nextState.activeMind) {
+        setSyncSettings({
+          provider: "",
+          bucketOrRepo: "",
+          regionOrBranch: "",
+          prefix: "",
+          e2eeEnabled: false,
+          hasSavedPassphrase: false,
+        });
+        setSyncStatus({ state: "disabled", label: "Local Only" });
+        setSyncConflicts([]);
+      }
       setWorkspace(nextState);
-      if (workspaceGateway) {
+      if (workspaceGateway && nextState.activeMind) {
         const todoList = await workspaceGateway.listTodos("all");
         setTodos(todoList ?? []);
       }
@@ -1494,6 +1582,18 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       const deletedRoot = workspace?.minds.find((m) => m.mindId === mindId)?.rootDir;
       setCreatingMind(true);
       try {
+        if (deletedActive) {
+          resetNoteBuffers();
+          tabScrollTopRef.current = {};
+          eventCardCacheRef.current = {};
+          setDailyNotesByDate({});
+          setOpenTabUris([]);
+          setRequestOpenUri(null);
+          setRequestRenameTab(null);
+          setActiveInitialPanes(undefined);
+          setActiveInitialLayout(undefined);
+          setActiveInitialToolPanel(undefined);
+        }
         const nextState = await workspaceGateway.deleteMind(mindId);
         if (deletedRoot) {
           try {
@@ -1516,7 +1616,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         setCreatingMind(false);
       }
     },
-    [activateMindState, workspace?.activeMind?.mindId, workspaceGateway],
+    [activateMindState, resetNoteBuffers, windowId, workspace?.activeMind?.mindId, workspace?.minds, workspaceGateway],
   );
 
   const handleCreateMind = async (e: FormEvent) => {
@@ -3061,6 +3161,15 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           target={printTarget}
           onClose={() => setPrintTarget(null)}
           onExportPDF={gateway?.exportPDF}
+          lastExportDir={lastPdfExportDir}
+          onChangeLastExportDir={(dir) => {
+            setLastPdfExportDir(dir);
+            if (workspaceGateway?.saveLastPDFExportDir) {
+              void workspaceGateway.saveLastPDFExportDir(dir).catch((err: unknown) => {
+                console.error("[App] Failed to persist PDF export dir:", err);
+              });
+            }
+          }}
         />
       </MarkdownPreviewProvider>
 
@@ -3147,6 +3256,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                   defaultMindName={workspace?.activeMind?.name}
                   hasSavedPassphrase={Boolean(syncSettings.hasSavedPassphrase)}
                   onTestConnection={workspaceGateway.testSyncConnection}
+                  onVerifySync={workspaceGateway.verifySyncIntegrity}
                   onDetectS3Region={workspaceGateway.detectS3BucketRegion}
                   onSaved={() => setPreferencesOpen(false)}
                   onSave={async (cfg, creds) => {

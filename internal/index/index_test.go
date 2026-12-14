@@ -562,3 +562,75 @@ func TestWatcherService_LogsWatcherAndIndexErrors(t *testing.T) {
 		t.Fatalf("expected structured log with mindId and err, got: %s", logged)
 	}
 }
+
+func TestWatcherService_PauseDrainsEventsWithoutIndexingUntilResume(t *testing.T) {
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	_ = fs.WriteFileAtomic(ctx, "Paused.md", []byte("# Paused\n"), ports.WriteScopeUser)
+	_ = fs.WriteFileAtomic(ctx, "Resumed.md", []byte("# Resumed\n"), ports.WriteScopeUser)
+
+	store, err := index.OpenStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	bus := testkit.NewInMemoryEventBus()
+	idx, err := index.NewIndexer(index.IndexerDeps{
+		MindFS:   fs,
+		Store:    store,
+		Clock:    testkit.NewFixedClock(time.Date(2026, 12, 14, 9, 45, 0, 0, time.UTC)),
+		EventBus: bus,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := index.NewChannelWatcher(8)
+	ws, err := index.NewWatcherService(index.WatcherDeps{
+		MindRootDir: "/mind/pause-test",
+		Indexer:     idx,
+		Watcher:     w,
+		EventBus:    bus,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	deltaCh := make(chan index.IndexDelta, 8)
+	unsub := bus.Subscribe(index.TopicIndexDelta, func(p any) {
+		if d, ok := p.(index.IndexDelta); ok {
+			deltaCh <- d
+		}
+	})
+	defer unsub()
+
+	if err := ws.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	defer ws.Close()
+
+	ws.Pause()
+	w.Send(index.WatchEvent{RelPath: "Paused.md", Op: index.FSOpCreate})
+	time.Sleep(25 * time.Millisecond)
+
+	// Send a sentinel after Resume so we know the paused event was already drained.
+	ws.Resume()
+	w.Send(index.WatchEvent{RelPath: "Resumed.md", Op: index.FSOpCreate})
+
+	select {
+	case d := <-deltaCh:
+		if d.Path != "Resumed.md" {
+			t.Fatalf("expected only Resumed.md indexed, got %+v", d)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for Resumed.md IndexDelta")
+	}
+
+	hits, err := idx.SearchFTS(ctx, "Paused", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(hits) != 0 {
+		t.Fatalf("expected Paused.md not to be indexed while watcher was paused, got %+v", hits)
+	}
+}

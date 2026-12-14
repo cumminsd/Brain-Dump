@@ -609,6 +609,62 @@ func TestWorkspaceService_RenameAndDeleteMind(t *testing.T) {
 	}
 }
 
+func TestWorkspaceService_DeleteMindRemovesAllSecretsAndConfig(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	container := newTestWorkspaceContainer(t)
+	ws := container.WorkspaceService
+
+	state, err := ws.CreateMind(ctx, "SecretMind")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mindID := state.ActiveMind.MindID
+	rootDir := state.ActiveMind.RootDir
+
+	for _, kv := range [][2]string{
+		{"braindump/mind/" + mindID + "/sync_token", "AKIA_TEST_KEY"},
+		{"braindump/mind/" + mindID + "/sync_secret", "SECRET_TEST_KEY"},
+		{"braindump/mind/" + mindID + "/master_key", "base64-master-key"},
+		{"braindump/mind/" + mindID + "/wrapped_key", `{"salt":"abc"}`},
+	} {
+		if err := container.SecretStore.SetSecret(ctx, kv[0], kv[1]); err != nil {
+			t.Fatalf("SetSecret(%s) failed: %v", kv[0], err)
+		}
+	}
+	if err := ws.SaveAISettings(ctx, bootstrap.AISettingsDTO{
+		Provider: "openai",
+		Model:    "gpt-4o-mini",
+	}, "sk-openai-test"); err != nil {
+		t.Fatalf("SaveAISettings failed: %v", err)
+	}
+	if _, err := ws.SaveSTTSettings(ctx, "deepgram", "nova-2", "dg-test-key"); err != nil {
+		t.Fatalf("SaveSTTSettings failed: %v", err)
+	}
+
+	if _, err := ws.DeleteMind(ctx, mindID); err != nil {
+		t.Fatalf("DeleteMind failed: %v", err)
+	}
+
+	if _, statErr := os.Stat(rootDir); !os.IsNotExist(statErr) {
+		t.Fatalf("expected deleted mind directory %s to be removed, statErr=%v", rootDir, statErr)
+	}
+
+	secretKeys := []string{
+		"braindump/mind/" + mindID + "/sync_token",
+		"braindump/mind/" + mindID + "/sync_secret",
+		"braindump/mind/" + mindID + "/master_key",
+		"braindump/mind/" + mindID + "/wrapped_key",
+		"braindump/mind/" + mindID + "/ai/openai/api_key",
+		"braindump/mind/" + mindID + "/ai/deepgram/api_key",
+	}
+	for _, k := range secretKeys {
+		if _, err := container.SecretStore.GetSecret(ctx, k); !errors.Is(err, ports.ErrSecretNotFound) {
+			t.Fatalf("expected secret %q to be deleted, got err=%v", k, err)
+		}
+	}
+}
+
 func TestWorkspaceService_ReadNoteRepairsStaleEventFooterAndRebuildsIndex(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
@@ -2055,6 +2111,7 @@ func TestWorkspaceService_SelectSemanticModel_PropagatesWriteErrors(t *testing.T
 	if err := os.WriteFile(blockerFile, []byte("x"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	ws.SetAppSettingsStore(config.NewAppSettingsStore(blockerFile))
 	ws.ConfigureSemanticModels(filepath.Join(blockerFile, "models"), nil, nil)
 
 	if _, err := ws.SelectSemanticModel(ctx, ""); err == nil {
@@ -2763,5 +2820,79 @@ func TestWorkspaceService_AudioSettingsPersistenceAndDefaults(t *testing.T) {
 	}
 	if stt.STTProvider != "deepgram" || !stt.HasSavedAPIKey {
 		t.Fatalf("SaveAudioSettings clobbered STT settings: %+v", stt)
+	}
+}
+
+func TestWorkspaceService_AppSettingsUnifiedStorageAndNoAbsoluteWhisperPaths(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	appDir := t.TempDir()
+	modelsDir := filepath.Join(appDir, "models")
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	ws.SetAppSettingsStore(config.NewAppSettingsStore(appDir))
+	ws.ConfigureSemanticModels(modelsDir, nil, nil)
+
+	if _, err := ws.CreateMind(ctx, "UnifiedSettingsMind"); err != nil {
+		t.Fatalf("CreateMind failed: %v", err)
+	}
+
+	// Save UI preferences & last PDF export dir into <AppDataDir>/settings.json.
+	savedPrefs, err := ws.SaveUIPreferences(ctx, config.UIPreferences{
+		EventTimeRounding:   15,
+		TimeFormat:          "12h",
+		NoteEventsSortOrder: "newest",
+		DailyNoteSortOrder:  "oldest",
+		EventCardMaxLines:   25,
+		ShowLineNumbers:     true,
+		ThemeMode:           "light",
+		LinkColor:           "#56b6c2",
+	})
+	if err != nil {
+		t.Fatalf("SaveUIPreferences failed: %v", err)
+	}
+	if savedPrefs.Preferences == nil || savedPrefs.Preferences.ThemeMode != "light" || !savedPrefs.Preferences.ShowLineNumbers {
+		t.Fatalf("unexpected savedPrefs: %+v", savedPrefs)
+	}
+
+	if _, err := ws.SaveLastPDFExportDir(ctx, "/tmp/exports"); err != nil {
+		t.Fatalf("SaveLastPDFExportDir failed: %v", err)
+	}
+
+	// Seed an installed whisper model and select it.
+	whisperDir := filepath.Join(modelsDir, "whisper")
+	if err := os.MkdirAll(whisperDir, 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(whisperDir, "ggml-base.en.bin"), []byte("ggml-stub"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stt, err := ws.SelectWhisperModel(ctx, "base.en")
+	if err != nil {
+		t.Fatalf("SelectWhisperModel failed: %v", err)
+	}
+	if stt.WhisperModel == "" {
+		t.Fatal("expected resolved WhisperModel path in STTStatus")
+	}
+
+	// Verify active.txt was NOT created inside models/whisper/ and settings.json holds WhisperModelID.
+	if _, err := os.Stat(filepath.Join(whisperDir, "active.txt")); !os.IsNotExist(err) {
+		t.Fatalf("expected no active.txt inside models/whisper/, got err=%v", err)
+	}
+	appCfg, err := ws.GetAppSettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAppSettings failed: %v", err)
+	}
+	if appCfg.WhisperModelID != "base.en" || appCfg.LastPDFExportDir != "/tmp/exports" || appCfg.Preferences == nil {
+		t.Fatalf("unexpected GetAppSettings: %+v", appCfg)
+	}
+
+	// Verify per-Mind ai-settings.json does NOT persist host-specific absolute WhisperModel paths.
+	aiCfg, err := ws.GetAISettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAISettings failed: %v", err)
+	}
+	if aiCfg.WhisperModel != "" {
+		t.Fatalf("expected per-Mind ai-settings.json WhisperModel to stay empty (portable), got %q", aiCfg.WhisperModel)
 	}
 }

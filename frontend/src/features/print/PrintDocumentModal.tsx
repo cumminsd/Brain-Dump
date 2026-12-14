@@ -12,6 +12,8 @@ export interface PrintDocumentModalProps {
   onClose: () => void;
   onPrint?: () => void;
   onExportPDF?: (defaultFilename: string, initialDir?: string) => Promise<string | null>;
+  lastExportDir?: string;
+  onChangeLastExportDir?: (dir: string) => void;
 }
 
 const LAST_PDF_DIR_KEY = "braindump.lastPdfExportDir";
@@ -42,6 +44,8 @@ export function PrintDocumentModal({
   onClose,
   onPrint = () => window.print(),
   onExportPDF,
+  lastExportDir,
+  onChangeLastExportDir,
 }: PrintDocumentModalProps) {
   const [noteMode, setNoteMode] = useState<NotePrintMode>("note-event-summaries");
   const [dailyMode, setDailyMode] = useState<DailyPrintMode>("full-events");
@@ -69,9 +73,14 @@ export function PrintDocumentModal({
       setExporting(true);
       setExportError(null);
       try {
-        const savedPath = await onExportPDF(`${defaultBase}.pdf`, readLastPdfDir());
+        const savedPath = await onExportPDF(`${defaultBase}.pdf`, lastExportDir || readLastPdfDir());
         if (savedPath) {
           saveLastPdfDir(savedPath);
+          const normalized = savedPath.replace(/\\/g, "/");
+          const idx = normalized.lastIndexOf("/");
+          if (idx > 0) {
+            onChangeLastExportDir?.(savedPath.slice(0, idx));
+          }
           onClose();
         }
       } catch (err) {
@@ -100,7 +109,7 @@ export function PrintDocumentModal({
       restoreTitle();
       throw err;
     }
-  }, [onClose, onExportPDF, onPrint, target]);
+  }, [lastExportDir, onChangeLastExportDir, onClose, onExportPDF, onPrint, target]);
 
   if (!open || !target) {
     return null;

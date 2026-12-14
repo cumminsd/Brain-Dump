@@ -405,4 +405,55 @@ describe("SyncSettingsModal", () => {
       warnSpy.mockRestore();
     }
   });
+
+  it("runs Verify Sync and displays exact match and discrepancy summary", async () => {
+    const onVerifySync = vi
+      .fn()
+      .mockResolvedValueOnce({
+        remoteFiles: 42,
+        localFiles: 42,
+        matched: 42,
+        missingLocally: [],
+        extraLocally: [],
+        shaMismatches: [],
+        passed: true,
+      })
+      .mockResolvedValueOnce({
+        remoteFiles: 42,
+        localFiles: 42,
+        matched: 40,
+        missingLocally: ["notes/missing.md"],
+        extraLocally: ["notes/extra.md"],
+        shaMismatches: ["notes/changed.md"],
+        passed: false,
+      });
+
+    render(
+      <SyncSettingsModal
+        isOpen
+        initialConfig={{
+          provider: "s3",
+          bucketOrRepo: "my-bucket",
+          regionOrBranch: "us-west-2",
+          prefix: "Work",
+          e2eeEnabled: true,
+        }}
+        hasSavedPassphrase
+        onVerifySync={onVerifySync}
+        onSave={vi.fn()}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const verifyBtn = screen.getByRole("button", { name: /Verify Sync/i });
+    fireEvent.click(verifyBtn);
+    expect(await screen.findByRole("status")).toHaveTextContent(/42\/42 files verified/i);
+
+    fireEvent.click(verifyBtn);
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/40 matched/i);
+    expect(alert).toHaveTextContent(/1 missing locally/i);
+    expect(alert).toHaveTextContent(/1 extra locally/i);
+    expect(alert).toHaveTextContent(/1 SHA-256 mismatch/i);
+  });
 });

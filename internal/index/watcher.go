@@ -355,9 +355,19 @@ type WatcherService struct {
 	mu        sync.Mutex // guards cancel, closed, and logger between Start and Close
 	cancel    context.CancelFunc
 	closed    bool
+	paused    atomic.Bool
 	wg        sync.WaitGroup
 	closeOnce sync.Once
 }
+
+// Pause suspends incremental per-file indexing (draining fsnotify events) during bulk operations such as sync.
+func (s *WatcherService) Pause() { s.paused.Store(true) }
+
+// Resume re-enables incremental per-file indexing.
+func (s *WatcherService) Resume() { s.paused.Store(false) }
+
+// IsPaused reports whether incremental indexing is currently paused.
+func (s *WatcherService) IsPaused() bool { return s.paused.Load() }
 
 func NewWatcherService(deps WatcherDeps) (*WatcherService, error) {
 	if strings.TrimSpace(deps.MindRootDir) == "" {
@@ -432,6 +442,9 @@ func (s *WatcherService) loop(ctx context.Context) {
 		case ev, ok := <-s.deps.Watcher.Events():
 			if !ok {
 				return
+			}
+			if s.paused.Load() {
+				continue
 			}
 			var (
 				delta *IndexDelta

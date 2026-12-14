@@ -18,6 +18,7 @@ import (
 
 	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/assets"
+	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/durability/history"
 	"github.com/darin/braindump/internal/durability/trash"
 	"github.com/darin/braindump/internal/events"
@@ -116,6 +117,7 @@ type WorkspaceService struct {
 	bus                 ports.WindowEventBus
 	defaultMindsDir     string
 	logger              *slog.Logger
+	appSettings         *config.AppSettingsStore
 	mediaMu             stdsync.Mutex
 	activeRecorder      *recorder.Service
 	activeRecorderMind  string
@@ -462,6 +464,7 @@ func (s *WorkspaceService) DeleteMind(ctx context.Context, mindID string) (Works
 			break
 		}
 	}
+	s.deleteMindSecrets(ctx, trimmedID, targetRoot)
 	if err := s.mindSvc.DeleteMindByID(ctx, trimmedID); err != nil {
 		return WorkspaceState{}, err
 	}
@@ -656,10 +659,77 @@ func (s *WorkspaceService) SetEmbeddingProvider(provider semantic.EmbeddingProvi
 	s.search.setEmbeddingProvider(provider, active)
 }
 
+// SetAppSettingsStore overrides the device-local AppSettingsStore (<AppDataDir>/settings.json).
+//
+//wails:ignore
+func (s *WorkspaceService) SetAppSettingsStore(store *config.AppSettingsStore) {
+	s.mediaMu.Lock()
+	s.appSettings = store
+	s.mediaMu.Unlock()
+	if s.search != nil {
+		s.search.setAppSettingsStore(store)
+	}
+}
+
+func (s *WorkspaceService) ensureAppSettingsStore() *config.AppSettingsStore {
+	s.mediaMu.Lock()
+	store := s.appSettings
+	if store == nil && s.search != nil && strings.TrimSpace(s.search.modelsDir) != "" {
+		store = config.NewAppSettingsStore(filepath.Dir(s.search.modelsDir))
+		s.appSettings = store
+		s.search.setAppSettingsStore(store)
+	}
+	s.mediaMu.Unlock()
+	return store
+}
+
+// GetAppSettings returns device-local settings stored in <AppDataDir>/settings.json.
+func (s *WorkspaceService) GetAppSettings(_ context.Context) (config.AppSettings, error) {
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return config.AppSettings{}, nil
+	}
+	return store.Load()
+}
+
+// SaveUIPreferences persists global UI preferences into <AppDataDir>/settings.json.
+func (s *WorkspaceService) SaveUIPreferences(_ context.Context, prefs config.UIPreferences) (config.AppSettings, error) {
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return config.AppSettings{Preferences: &prefs}, nil
+	}
+	return store.Update(func(cfg *config.AppSettings) {
+		p := prefs
+		cfg.Preferences = &p
+	})
+}
+
+// SaveLastPDFExportDir persists the last PDF export directory into <AppDataDir>/settings.json.
+func (s *WorkspaceService) SaveLastPDFExportDir(_ context.Context, dir string) (config.AppSettings, error) {
+	clean := strings.TrimSpace(dir)
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return config.AppSettings{LastPDFExportDir: clean}, nil
+	}
+	return store.Update(func(cfg *config.AppSettings) {
+		cfg.LastPDFExportDir = clean
+	})
+}
+
 // ConfigureSemanticModels configures the data-only models directory and optional HTTP client/catalog for model installation.
 //
 //wails:ignore
 func (s *WorkspaceService) ConfigureSemanticModels(modelsDir string, client *http.Client, catalog []semantic.ModelSpec) {
+	store := s.ensureAppSettingsStore()
+	if store == nil && strings.TrimSpace(modelsDir) != "" {
+		store = config.NewAppSettingsStore(filepath.Dir(modelsDir))
+		s.SetAppSettingsStore(store)
+	}
+	if store != nil && strings.TrimSpace(modelsDir) != "" {
+		if _, err := store.MigrateLegacyActiveModels(modelsDir); err != nil && s.logger != nil {
+			s.logger.Warn("failed migrating legacy model active.txt files", "modelsDir", modelsDir, "error", err)
+		}
+	}
 	s.search.configureSemanticModels(modelsDir, client, catalog)
 }
 

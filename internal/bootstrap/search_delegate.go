@@ -14,6 +14,7 @@ import (
 	stdsync "sync"
 	"time"
 
+	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/durability/wal"
 	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mind"
@@ -45,6 +46,7 @@ type searchDelegate struct {
 	modelsDir         string
 	modelCatalog      []semantic.ModelSpec
 	modelHTTPClient   *http.Client
+	appSettings       *config.AppSettingsStore
 
 	syncMu        stdsync.Mutex
 	syncRunning   map[string]chan struct{}
@@ -258,6 +260,44 @@ func (d *searchDelegate) openAndIndexMind(ctx context.Context, active *mind.Mind
 	return idx, store, nil
 }
 
+func (d *searchDelegate) pauseIndexing(mindID string) {
+	if mindID == "" {
+		return
+	}
+	d.stopBackgroundEmbeddingSync(mindID)
+	d.mu.Lock()
+	w := d.watchers[mindID]
+	d.mu.Unlock()
+	if w != nil {
+		w.Pause()
+	}
+}
+
+func (d *searchDelegate) resumeIndexing(ctx context.Context, active *mind.Mind, changed bool) {
+	if active == nil {
+		return
+	}
+	mindID := active.Manifest.MindID
+	d.mu.Lock()
+	w := d.watchers[mindID]
+	hasCachedIdx := d.indexers[mindID] != nil
+	d.mu.Unlock()
+	if w != nil {
+		w.Resume()
+	}
+	if !changed {
+		return
+	}
+	if hasCachedIdx {
+		if idx, err := d.ensureIndexer(ctx, active); err == nil {
+			if _, idxErr := idx.IndexAll(ctx); idxErr != nil && !errors.Is(idxErr, context.Canceled) && d.logger != nil {
+				d.logger.Warn("post-sync batched IndexAll failed", "mindId", mindID, "error", idxErr)
+			}
+		}
+	}
+	d.triggerBackgroundEmbeddingSync(active)
+}
+
 func (d *searchDelegate) closeIndexer(mindID string) {
 	d.stopBackgroundEmbeddingSync(mindID)
 	d.mu.Lock()
@@ -287,7 +327,11 @@ func (d *searchDelegate) closeIndexer(mindID string) {
 }
 
 func (d *searchDelegate) closeAll() error {
-	d.stopAllBackgroundEmbeddingSyncs()
+	return d.closeAllContext(context.Background())
+}
+
+func (d *searchDelegate) closeAllContext(ctx context.Context) error {
+	d.stopAllBackgroundEmbeddingSyncsContext(ctx)
 	var errs []error
 	d.mu.Lock()
 	d.epoch++
@@ -304,7 +348,7 @@ func (d *searchDelegate) closeAll() error {
 	}
 	clear(d.watchers)
 	d.mu.Unlock()
-	d.warmupWg.Wait()
+	waitGroupContext(ctx, &d.warmupWg)
 	for _, w := range watchersToClose {
 		if err := w.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("close watcher: %w", err))
@@ -516,6 +560,10 @@ func (d *searchDelegate) stopBackgroundEmbeddingSync(mindID string) {
 }
 
 func (d *searchDelegate) stopAllBackgroundEmbeddingSyncs() {
+	d.stopAllBackgroundEmbeddingSyncsContext(context.Background())
+}
+
+func (d *searchDelegate) stopAllBackgroundEmbeddingSyncsContext(ctx context.Context) {
 	d.syncMu.Lock()
 	cancels := make([]context.CancelFunc, 0, len(d.syncCancel))
 	for _, cancel := range d.syncCancel {
@@ -529,7 +577,23 @@ func (d *searchDelegate) stopAllBackgroundEmbeddingSyncs() {
 	for _, cancel := range cancels {
 		cancel()
 	}
-	d.syncWg.Wait()
+	if !waitGroupContext(ctx, &d.syncWg) && d.logger != nil {
+		d.logger.Warn("timed out waiting for background embedding sync to stop on shutdown")
+	}
+}
+
+func waitGroupContext(ctx context.Context, wg *stdsync.WaitGroup) bool {
+	done := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	select {
+	case <-done:
+		return true
+	case <-ctx.Done():
+		return false
+	}
 }
 
 func (d *searchDelegate) configureSemanticModels(modelsDir string, client *http.Client, catalog []semantic.ModelSpec) {
@@ -588,6 +652,7 @@ func (d *searchDelegate) installSemanticModel(ctx context.Context, modelID strin
 	d.mu.Lock()
 	modelsDir := d.modelsDir
 	client := d.modelHTTPClient
+	store := d.appSettings
 	catalog := append([]semantic.ModelSpec(nil), d.currentModelCatalogLocked()...)
 	d.mu.Unlock()
 
@@ -616,17 +681,43 @@ func (d *searchDelegate) installSemanticModel(ctx context.Context, modelID strin
 	if err != nil {
 		return SemanticSearchStatus{}, err
 	}
-	if writeErr := os.WriteFile(filepath.Join(modelsDir, "active.txt"), []byte(found.ID+"\n"), 0o644); writeErr != nil {
-		d.logger.Warn("failed persisting active semantic model", "modelId", found.ID, "error", writeErr)
-		return SemanticSearchStatus{}, fmt.Errorf("persist active semantic model: %w", writeErr)
+	if err := d.persistSemanticModelID(store, modelsDir, found.ID); err != nil {
+		d.logger.Warn("failed persisting active semantic model", "modelId", found.ID, "error", err)
+		return SemanticSearchStatus{}, fmt.Errorf("persist active semantic model: %w", err)
 	}
 	d.setEmbeddingProvider(model, active)
 	return d.getSemanticSearchStatus(), nil
 }
 
+func (d *searchDelegate) setAppSettingsStore(store *config.AppSettingsStore) {
+	d.mu.Lock()
+	d.appSettings = store
+	d.mu.Unlock()
+}
+
+func (d *searchDelegate) persistSemanticModelID(store *config.AppSettingsStore, modelsDir, modelID string) error {
+	if store == nil && strings.TrimSpace(modelsDir) != "" {
+		store = config.NewAppSettingsStore(filepath.Dir(modelsDir))
+	}
+	if store == nil {
+		return nil
+	}
+	_, err := store.Update(func(cfg *config.AppSettings) {
+		cfg.SemanticModelID = modelID
+	})
+	if err != nil {
+		return err
+	}
+	if strings.TrimSpace(modelsDir) != "" {
+		_ = os.Remove(filepath.Join(modelsDir, "active.txt"))
+	}
+	return nil
+}
+
 func (d *searchDelegate) removeSemanticModel(ctx context.Context, modelID string, active *mind.Mind) (SemanticSearchStatus, error) {
 	d.mu.Lock()
 	modelsDir := d.modelsDir
+	store := d.appSettings
 	var activeID string
 	if d.embeddingProvider != nil {
 		activeID = d.embeddingProvider.ModelID()
@@ -658,7 +749,7 @@ func (d *searchDelegate) removeSemanticModel(ctx context.Context, modelID string
 		d.stopBackgroundEmbeddingSync(active.Manifest.MindID)
 	}
 	if activeID == trimmedID {
-		if writeErr := os.WriteFile(filepath.Join(modelsDir, "active.txt"), []byte(""), 0o644); writeErr != nil && !os.IsNotExist(writeErr) {
+		if writeErr := d.persistSemanticModelID(store, modelsDir, ""); writeErr != nil {
 			return SemanticSearchStatus{}, fmt.Errorf("clear active semantic model: %w", writeErr)
 		}
 		d.setEmbeddingProvider(nil, active)
@@ -700,19 +791,14 @@ func (d *searchDelegate) rebuildSemanticIndex(ctx context.Context, active *mind.
 func (d *searchDelegate) selectSemanticModel(modelID string, active *mind.Mind) (SemanticSearchStatus, error) {
 	d.mu.Lock()
 	modelsDir := d.modelsDir
+	store := d.appSettings
 	d.mu.Unlock()
 
 	trimmedID := strings.TrimSpace(modelID)
 	if trimmedID == "" {
-		if modelsDir != "" {
-			if mkErr := os.MkdirAll(modelsDir, 0o750); mkErr != nil {
-				d.logger.Warn("failed creating models directory", "modelsDir", modelsDir, "error", mkErr)
-				return SemanticSearchStatus{}, fmt.Errorf("create models directory: %w", mkErr)
-			}
-			if writeErr := os.WriteFile(filepath.Join(modelsDir, "active.txt"), []byte(""), 0o644); writeErr != nil {
-				d.logger.Warn("failed clearing active semantic model", "modelsDir", modelsDir, "error", writeErr)
-				return SemanticSearchStatus{}, fmt.Errorf("clear active semantic model: %w", writeErr)
-			}
+		if err := d.persistSemanticModelID(store, modelsDir, ""); err != nil {
+			d.logger.Warn("failed clearing active semantic model", "modelsDir", modelsDir, "error", err)
+			return SemanticSearchStatus{}, fmt.Errorf("clear active semantic model: %w", err)
 		}
 		d.setEmbeddingProvider(nil, active)
 		return d.getSemanticSearchStatus(), nil
@@ -730,7 +816,7 @@ func (d *searchDelegate) selectSemanticModel(modelID string, active *mind.Mind) 
 	if err != nil {
 		return SemanticSearchStatus{}, err
 	}
-	if writeErr := os.WriteFile(filepath.Join(modelsDir, "active.txt"), []byte(trimmedID+"\n"), 0o644); writeErr != nil {
+	if writeErr := d.persistSemanticModelID(store, modelsDir, trimmedID); writeErr != nil {
 		d.logger.Warn("failed persisting active semantic model", "modelId", trimmedID, "error", writeErr)
 		return SemanticSearchStatus{}, fmt.Errorf("persist active semantic model: %w", writeErr)
 	}

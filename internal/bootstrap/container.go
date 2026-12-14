@@ -460,6 +460,7 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 	if deps.WatcherFactory != nil {
 		workspaceSvc.search.watcherFactory = deps.WatcherFactory
 	}
+	workspaceSvc.SetAppSettingsStore(config.NewAppSettingsStore(cfg.AppDataDir))
 	workspaceSvc.ConfigureSemanticModels(filepath.Join(cfg.AppDataDir, "models"), newTrustedHTTPClient(5*time.Minute), nil)
 
 	var updaterSvc *updater.Service

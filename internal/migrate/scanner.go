@@ -28,6 +28,7 @@ var (
 	historicalHeadingRe = regexp.MustCompile(`^(?:\[\[)?(\d{4}-\d{2}-\d{2})(?:\]\])?(?:\s+(\d{1,2}:\d{2}(?::\d{2})?))?\s*[-—–:]\s*(.+?)\s*$`)
 	eventHeadingRe      = regexp.MustCompile(`(?i)(?:\b(?:meeting|sync|standup|stand-up|1on1|1-1|call|interview|retro|retrospective|planning|demo|review|catchup|catch-up|checkin|check-in|huddle|workshop|session|appointment|coffee|lunch|chat|discussion)\b|\b1:1\b)`)
 	eventBodyMarkerRe   = regexp.MustCompile(`(?im)^(?:\*\*|[-*]\s+)?(?:attendees|participants|agenda|meeting notes)\s*:`)
+	duplicateSuffixRe   = regexp.MustCompile(`^(.+?)\s+\d+$`)
 )
 
 type assetMeta struct {
@@ -168,12 +169,6 @@ func scanVault(ctx context.Context, sourceDir, targetMindName string, loc *time.
 	usedEventPaths := make(map[string]bool)
 	referencedAssets := make(map[string]struct{})
 
-	type loadedMD struct {
-		rel     string
-		content string
-		dateStr string
-		isDaily bool
-	}
 	var dailyMDs []loadedMD
 	var noteMDs []loadedMD
 	noteContents := make(map[string]string)
@@ -282,12 +277,81 @@ func scanVault(ctx context.Context, sourceDir, targetMindName string, loc *time.
 		})
 	}
 
+	report.Warnings = append(report.Warnings, findDuplicateSuffixLinkWarnings(dailyMDs, resolver)...)
+	report.Warnings = append(report.Warnings, findDuplicateSuffixLinkWarnings(noteMDs, resolver)...)
+
 	return scannedVault{
 		report:         report,
 		assetMetaByRel: assetMetaMap,
 		assetsByBase:   assetsByBase,
 		usedEventPaths: usedEventPaths,
 	}, nil
+}
+
+type loadedMD struct {
+	rel     string
+	content string
+	dateStr string
+	isDaily bool
+}
+
+func findDuplicateSuffixLinkWarnings(files []loadedMD, resolver *noteSectionResolver) []string {
+	if resolver == nil {
+		return nil
+	}
+	var warnings []string
+	for _, f := range files {
+		lines := strings.Split(strings.ReplaceAll(f.content, "\r\n", "\n"), "\n")
+		var fs fenceState
+		for i, line := range lines {
+			if fs.step(line) || fs.inFence {
+				continue
+			}
+			locs := wikiLinkRe.FindAllStringSubmatchIndex(line, -1)
+			if len(locs) == 0 {
+				continue
+			}
+			seenOnLine := make(map[string]struct{}, len(locs))
+			for _, m := range locs {
+				if m[0] > 0 && line[m[0]-1] == '!' {
+					continue
+				}
+				inner := line[m[2]:m[3]]
+				if pipe := strings.IndexByte(inner, '|'); pipe >= 0 {
+					inner = inner[:pipe]
+				}
+				if hash := strings.IndexByte(inner, '#'); hash >= 0 {
+					inner = inner[:hash]
+				}
+				target := strings.TrimSpace(inner)
+				if target == "" {
+					continue
+				}
+				if ext := path.Ext(target); ext != "" && !strings.EqualFold(ext, ".md") {
+					continue
+				}
+				if len(resolver.candidateNoteRels(target)) > 0 {
+					continue
+				}
+				sub := duplicateSuffixRe.FindStringSubmatch(strings.TrimSuffix(target, ".md"))
+				if sub == nil {
+					continue
+				}
+				matches := resolver.candidateNoteRels(strings.TrimSpace(sub[1]))
+				if len(matches) == 0 {
+					continue
+				}
+				key := strings.ToLower(target)
+				if _, dup := seenOnLine[key]; dup {
+					continue
+				}
+				seenOnLine[key] = struct{}{}
+				suggested := strings.TrimSuffix(matches[0], ".md")
+				warnings = append(warnings, fmt.Sprintf("%s:%d: unresolved link [[%s]] — possible duplicate of [[%s]]", f.rel, i+1, target, suggested))
+			}
+		}
+	}
+	return warnings
 }
 
 type noteSectionResolver struct {

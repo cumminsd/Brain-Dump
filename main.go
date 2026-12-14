@@ -821,19 +821,22 @@ func startTrackedUpdateCheck(
 
 func loadLocalEmbeddingModel(appDataDir string, logger *slog.Logger) semantic.EmbeddingProvider {
 	modelsDir := filepath.Join(appDataDir, "models")
-	if activeRaw, err := os.ReadFile(filepath.Join(modelsDir, "active.txt")); err == nil {
-		chosen := strings.TrimSpace(string(activeRaw))
-		if chosen == "" {
-			return nil
-		}
-		candidate := filepath.Join(modelsDir, chosen)
-		if semantic.IsModelInstalled(modelsDir, chosen) {
-			model, loadErr := semantic.LoadSafetensorsModel(candidate, chosen)
-			if loadErr == nil {
-				logger.Info("loaded local pure-Go embedding model", "modelId", model.ModelID(), "dimensions", model.Dimensions())
-				return model
+	store := config.NewAppSettingsStore(appDataDir)
+	if settings, err := store.MigrateLegacyActiveModels(modelsDir); err == nil {
+		chosen := strings.TrimSpace(settings.SemanticModelID)
+		if chosen != "" {
+			candidate := filepath.Join(modelsDir, chosen)
+			if semantic.IsModelInstalled(modelsDir, chosen) {
+				model, loadErr := semantic.LoadSafetensorsModel(candidate, chosen)
+				if loadErr == nil {
+					logger.Info("loaded local pure-Go embedding model", "modelId", model.ModelID(), "dimensions", model.Dimensions())
+					return model
+				}
+				logger.Warn("failed loading active local embedding model", "modelDir", candidate, "error", loadErr)
 			}
-			logger.Warn("failed loading active local embedding model", "modelDir", candidate, "error", loadErr)
+		} else if _, statErr := os.Stat(filepath.Join(appDataDir, config.SettingsFileName)); statErr == nil {
+			// settings.json exists and SemanticModelID is explicitly empty (disabled).
+			return nil
 		}
 	}
 	entries, err := os.ReadDir(modelsDir)

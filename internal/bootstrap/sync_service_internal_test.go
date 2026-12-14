@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/crypto"
+	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/session"
@@ -21,6 +23,7 @@ import (
 	"github.com/darin/braindump/internal/sync/remote"
 	"github.com/darin/braindump/internal/testkit"
 	"github.com/darin/braindump/internal/weblinks"
+	"gocloud.dev/blob/memblob"
 )
 
 type stubPageFetcher struct{}
@@ -385,5 +388,178 @@ func TestSyncMind_PendingDeletesWiredAcrossDelete(t *testing.T) {
 	pending := ws.loadPendingDeletes(ctx, active)
 	if len(pending) != 1 || pending[0] != "notes/ToDelete.md" {
 		t.Fatalf("expected pending delete notes/ToDelete.md, got %+v", pending)
+	}
+}
+
+type stubSyncEmbedder struct {
+	embeddedCh chan string
+}
+
+func (e *stubSyncEmbedder) ModelID() string { return "test-embed-v1" }
+func (e *stubSyncEmbedder) Dimensions() int { return 3 }
+func (e *stubSyncEmbedder) Embed(_ context.Context, text string) ([]float32, error) {
+	if strings.Contains(text, "SyncedFromRemote") {
+		select {
+		case e.embeddedCh <- text:
+		default:
+		}
+	}
+	return []float32{0.1, 0.2, 0.3}, nil
+}
+
+type pauseCheckingRemoteStore struct {
+	remote.RemoteStore
+	onGetObject func()
+}
+
+func (p *pauseCheckingRemoteStore) GetObject(ctx context.Context, key string) ([]byte, error) {
+	if p.onGetObject != nil {
+		p.onGetObject()
+	}
+	return p.RemoteStore.GetObject(ctx, key)
+}
+
+func TestSyncMind_PausesWatcherAndTriggersBatchedIndexAndEmbeddings(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	// Seed a remote note using a separate in-memory MindFS.
+	seedFS := testkit.NewInMemoryMindFS()
+	_ = seedFS.WriteFileAtomic(ctx, "notes/SyncedFromRemote.md", []byte("# SyncedFromRemote\nUnique remote body.\n"), ports.WriteScopeUser)
+	kmSeed, _ := crypto.NewKeyManager(&stubSecretStore{})
+	seedStore, err := remote.NewBlobSyncAdapter(bucket, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	seedEng, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     seedFS,
+		KeyManager: kmSeed,
+		Clock:      testkit.NewFixedClock(time.Date(2026, 12, 14, 9, 45, 0, 0, time.UTC)),
+		EventBus:   testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	ws, _ := newSyncLoggingTestWorkspace(t, &stubSecretStore{}, nil)
+	active := ws.mindSvc.ActiveMind()
+	if active == nil {
+		t.Fatal("expected active mind")
+	}
+	if _, err := seedEng.SyncOnce(ctx, active.Manifest.MindID, false, seedStore, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	ws.search.closeIndexer(active.Manifest.MindID)
+	ws.search.watcherFactory = func() (index.FSWatcher, error) {
+		return index.NewChannelWatcher(8), nil
+	}
+	if _, err := ws.search.ensureIndexer(ctx, active); err != nil {
+		t.Fatal(err)
+	}
+	defer ws.search.closeAll()
+
+	embCh := make(chan string, 4)
+	ws.search.setEmbeddingProvider(&stubSyncEmbedder{embeddedCh: embCh}, nil)
+
+	var pausedDuringDownload bool
+	ws.SetRemoteStoreFactory(func(_ context.Context, _ string, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		blobStore, err := remote.NewBlobSyncAdapter(bucket, "")
+		if err != nil {
+			return nil, nil, err
+		}
+		return &pauseCheckingRemoteStore{
+			RemoteStore: blobStore,
+			onGetObject: func() {
+				if w := ws.search.watchers[active.Manifest.MindID]; w != nil && w.IsPaused() {
+					pausedDuringDownload = true
+				}
+			},
+		}, nil, nil
+	})
+	if _, err := ws.SaveSyncSettings(ctx, SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "test-bucket",
+		RegionOrBranch: "us-east-1",
+	}, SyncCredentialsDTO{}); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := ws.TriggerSync(ctx)
+	if err != nil {
+		t.Fatalf("TriggerSync failed: %v", err)
+	}
+	if res.Downloaded != 1 {
+		t.Fatalf("expected 1 downloaded file, got %+v", res)
+	}
+	if !pausedDuringDownload {
+		t.Fatal("expected WatcherService to be paused during remote object download")
+	}
+	if w := ws.search.watchers[active.Manifest.MindID]; w == nil || w.IsPaused() {
+		t.Fatal("expected WatcherService to be resumed after sync")
+	}
+
+	hits, err := ws.SearchNotes(ctx, "SyncedFromRemote")
+	if err != nil {
+		t.Fatalf("SearchNotes failed: %v", err)
+	}
+	if len(hits) == 0 || hits[0].Path != "notes/SyncedFromRemote.md" {
+		t.Fatalf("expected SyncedFromRemote.md indexed immediately after sync, got %+v", hits)
+	}
+
+	select {
+	case <-embCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for background embedding sync after TriggerSync")
+	}
+}
+
+func TestSyncMind_VerifySyncIntegrityReportsExactStatus(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	ws, _ := newSyncLoggingTestWorkspace(t, &stubSecretStore{}, nil)
+	ws.SetRemoteStoreFactory(func(_ context.Context, _ string, _ string, _ mind.SyncConfig, _ ports.SecretStore) (remote.RemoteStore, func() error, error) {
+		s, err := remote.NewBlobSyncAdapter(bucket, "")
+		return s, nil, err
+	})
+	if _, err := ws.SaveSyncSettings(ctx, SyncSettingsDTO{
+		Provider:       "s3",
+		BucketOrRepo:   "verify-bucket",
+		RegionOrBranch: "us-east-1",
+	}, SyncCredentialsDTO{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/CheckMe.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.TriggerSync(ctx); err != nil {
+		t.Fatal(err)
+	}
+
+	okRes, err := ws.VerifySyncIntegrity(ctx)
+	if err != nil {
+		t.Fatalf("VerifySyncIntegrity failed: %v", err)
+	}
+	if !okRes.Passed || okRes.Matched != 1 {
+		t.Fatalf("expected clean integrity pass for 1 note, got %+v", okRes)
+	}
+
+	// Create an unsynced local note -> VerifySyncIntegrity must flag it in ExtraLocally.
+	if _, err := ws.CreateNote(ctx, "notes/UnsyncedLocal.md"); err != nil {
+		t.Fatal(err)
+	}
+	badRes, err := ws.VerifySyncIntegrity(ctx)
+	if err != nil {
+		t.Fatalf("VerifySyncIntegrity after local edit failed: %v", err)
+	}
+	if badRes.Passed || len(badRes.ExtraLocally) != 1 || badRes.ExtraLocally[0] != "notes/UnsyncedLocal.md" {
+		t.Fatalf("expected ExtraLocally=[notes/UnsyncedLocal.md], got %+v", badRes)
 	}
 }

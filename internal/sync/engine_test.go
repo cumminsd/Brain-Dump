@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	stdsync "sync"
 	"sync/atomic"
 	"testing"
@@ -894,5 +895,186 @@ func TestSyncOnce_DoesNotEmitSyncingWhenNoChanges(t *testing.T) {
 	}
 	if syncingEmitted.Load() {
 		t.Fatal("expected no StateSyncing event when there are 0 changes to sync")
+	}
+}
+
+type trackingCacheFS struct {
+	ports.MindFS
+	cacheWrites []string
+}
+
+func (f *trackingCacheFS) WriteCacheFile(ctx context.Context, relPath string, data []byte, scope ports.WriteScope) error {
+	f.cacheWrites = append(f.cacheWrites, relPath)
+	return f.MindFS.WriteFileAtomic(ctx, relPath, data, scope)
+}
+
+func TestEngine_ThrottlesProgressEventsForLargeBatches(t *testing.T) {
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 14, 9, 45, 0, 0, time.UTC))
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	storeA, err := remote.NewBlobSyncAdapter(bucket, "mind-throttle")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fsA := testkit.NewInMemoryMindFSWithClock(clk)
+	const fileCount = 50
+	for i := 0; i < fileCount; i++ {
+		rel := fmt.Sprintf("notes/bulk-%02d.md", i)
+		_ = fsA.WriteFileAtomic(ctx, rel, []byte(fmt.Sprintf("# Bulk %02d\n", i)), ports.WriteScopeUser)
+	}
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engA, err := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clk, EventBus: testkit.NewInMemoryEventBus()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-throttle", false, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	fsB := testkit.NewInMemoryMindFSWithClock(clk)
+	kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	busB := testkit.NewInMemoryEventBus()
+	engB, _ := sync.NewEngine(sync.EngineDeps{MindFS: fsB, KeyManager: kmB, Clock: clk, EventBus: busB})
+
+	var mu stdsync.Mutex
+	var events []sync.StatusEvent
+	unsub := busB.Subscribe("sync:status", func(payload any) {
+		if st, ok := payload.(sync.StatusEvent); ok && st.State == sync.StateSyncing {
+			mu.Lock()
+			events = append(events, st)
+			mu.Unlock()
+		}
+	})
+	defer unsub()
+
+	res, err := engB.SyncOnce(ctx, "mind-throttle", false, storeA, nil)
+	if err != nil || res.Downloaded != fileCount {
+		t.Fatalf("SyncOnce failed: res=%+v err=%v", res, err)
+	}
+
+	mu.Lock()
+	defer mu.Unlock()
+	if len(events) >= fileCount {
+		t.Fatalf("expected throttled progress events (< %d), got %d", fileCount, len(events))
+	}
+	last := events[len(events)-1]
+	if last.Progress != fileCount || last.Total != fileCount {
+		t.Fatalf("expected final progress %d/%d, got %+v", fileCount, fileCount, last)
+	}
+}
+
+func TestEngine_SaveBaseSnapshotUsesCacheWriterWhenAvailable(t *testing.T) {
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 14, 9, 45, 0, 0, time.UTC))
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	store, err := remote.NewBlobSyncAdapter(bucket, "mind-cache")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fsA := testkit.NewInMemoryMindFSWithClock(clk)
+	_ = fsA.WriteFileAtomic(ctx, "notes/a.md", []byte("# A\n"), ports.WriteScopeUser)
+	kmA, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engA, err := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clk, EventBus: testkit.NewInMemoryEventBus()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-cache", false, store, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	baseFS := testkit.NewInMemoryMindFSWithClock(clk)
+	tfs := &trackingCacheFS{MindFS: baseFS}
+	kmB, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	engB, err := sync.NewEngine(sync.EngineDeps{MindFS: tfs, KeyManager: kmB, Clock: clk, EventBus: testkit.NewInMemoryEventBus()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engB.SyncOnce(ctx, "mind-cache", false, store, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(tfs.cacheWrites) != 1 || !strings.HasPrefix(tfs.cacheWrites[0], ".braindump/sync-base/") {
+		t.Fatalf("expected sync-base write via WriteCacheFile, got %+v", tfs.cacheWrites)
+	}
+}
+
+func TestEngine_VerifyIntegrity_MatchesAndDetectsDiscrepancies(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 14, 10, 10, 0, 0, time.UTC))
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+
+	storeA, err := remote.NewBlobSyncAdapter(bucket, "mind-verify")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storeB, err := remote.NewBlobSyncAdapter(bucket, "mind-verify")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fsA := testkit.NewInMemoryMindFSWithClock(clk)
+	_ = fsA.WriteFileAtomic(ctx, "notes/a.md", []byte("# Alpha\n"), ports.WriteScopeUser)
+	_ = fsA.WriteFileAtomic(ctx, "notes/b.md", []byte("# Beta\n"), ports.WriteScopeUser)
+	secA := testkit.NewFakeSecretStore(nil)
+	kmA, _ := crypto.NewKeyManager(secA)
+	masterKey, _ := crypto.GenerateMasterKey()
+	wrapped, _ := crypto.WrapMasterKey(masterKey, "passphrase123")
+	_ = kmA.StoreMasterKey(ctx, "mind-verify", masterKey)
+	_ = kmA.StoreWrappedKey(ctx, "mind-verify", wrapped)
+
+	engA, err := sync.NewEngine(sync.EngineDeps{MindFS: fsA, KeyManager: kmA, Clock: clk, EventBus: testkit.NewInMemoryEventBus()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engA.SyncOnce(ctx, "mind-verify", true, storeA, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	fsB := testkit.NewInMemoryMindFSWithClock(clk)
+	secB := testkit.NewFakeSecretStore(nil)
+	kmB, _ := crypto.NewKeyManager(secB)
+	_ = kmB.StoreMasterKey(ctx, "mind-verify", masterKey)
+	_ = kmB.StoreWrappedKey(ctx, "mind-verify", wrapped)
+	engB, err := sync.NewEngine(sync.EngineDeps{MindFS: fsB, KeyManager: kmB, Clock: clk, EventBus: testkit.NewInMemoryEventBus()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := engB.SyncOnce(ctx, "mind-verify", true, storeB, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	okRes, err := engB.VerifyIntegrity(ctx, "mind-verify", true, storeB)
+	if err != nil {
+		t.Fatalf("VerifyIntegrity failed: %v", err)
+	}
+	if !okRes.Passed || okRes.Matched != 2 || okRes.RemoteFiles != 2 || okRes.LocalFiles != 2 {
+		t.Fatalf("expected clean integrity pass for 2 files, got %+v", okRes)
+	}
+
+	// Mutate local disk: corrupt a.md, delete b.md, add extra.md.
+	_ = fsB.WriteFileAtomic(ctx, "notes/a.md", []byte("# Alpha TAMPERED\n"), ports.WriteScopeUser)
+	_ = fsB.Remove(ctx, "notes/b.md", ports.WriteScopeUser)
+	_ = fsB.WriteFileAtomic(ctx, "notes/extra.md", []byte("# Extra\n"), ports.WriteScopeUser)
+
+	badRes, err := engB.VerifyIntegrity(ctx, "mind-verify", true, storeB)
+	if err != nil {
+		t.Fatalf("VerifyIntegrity after mutation failed: %v", err)
+	}
+	if badRes.Passed || badRes.Matched != 0 {
+		t.Fatalf("expected integrity failure with 0 matched, got %+v", badRes)
+	}
+	if len(badRes.SHAMismatches) != 1 || badRes.SHAMismatches[0] != "notes/a.md" {
+		t.Fatalf("expected SHAMismatches=[notes/a.md], got %+v", badRes.SHAMismatches)
+	}
+	if len(badRes.MissingLocally) != 1 || badRes.MissingLocally[0] != "notes/b.md" {
+		t.Fatalf("expected MissingLocally=[notes/b.md], got %+v", badRes.MissingLocally)
+	}
+	if len(badRes.ExtraLocally) != 1 || badRes.ExtraLocally[0] != "notes/extra.md" {
+		t.Fatalf("expected ExtraLocally=[notes/extra.md], got %+v", badRes.ExtraLocally)
 	}
 }

@@ -70,6 +70,17 @@ type SyncResult struct {
 	Conflicts    []ConflictItem `json:"conflicts,omitempty"`
 }
 
+// VerifyIntegrityResult summarizes a full disk-to-remote-manifest SHA-256 verification pass.
+type VerifyIntegrityResult struct {
+	RemoteFiles    int      `json:"remoteFiles"`
+	LocalFiles     int      `json:"localFiles"`
+	Matched        int      `json:"matched"`
+	MissingLocally []string `json:"missingLocally"`
+	ExtraLocally   []string `json:"extraLocally"`
+	SHAMismatches  []string `json:"shaMismatches"`
+	Passed         bool     `json:"passed"`
+}
+
 // EngineDeps configures SyncEngine via pure dependency injection.
 type EngineDeps struct {
 	MindFS     ports.MindFS

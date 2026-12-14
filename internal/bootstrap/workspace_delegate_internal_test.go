@@ -430,4 +430,102 @@ func TestSearchDelegate_GetSemanticSearchStatus_OnlyIndexingWhenEmbeddingStaleFi
 	}
 }
 
+type blockingEmbeddingProvider struct {
+	entered chan struct{}
+	release chan struct{}
+	once    sync.Once
+}
+
+func (b *blockingEmbeddingProvider) ModelID() string { return "blocking-embed-v1" }
+func (b *blockingEmbeddingProvider) Dimensions() int { return 3 }
+func (b *blockingEmbeddingProvider) Embed(_ context.Context, _ string) ([]float32, error) {
+	b.once.Do(func() { close(b.entered) })
+	<-b.release
+	return []float32{0.1, 0.2, 0.3}, nil
+}
+
+func TestSearchDelegate_CloseBoundsBlockedEmbeddingSyncAndPreservesIndexResume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	fs, err := localfs.NewSandboxedMindFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "notes/alpha.md", []byte("# Alpha\nFirst note.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "notes/beta.md", []byte("# Beta\nSecond note.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  root,
+		Manifest: mind.Manifest{MindID: "mind_bounded_close"},
+		FS:       fs,
+	}
+
+	d := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	blocker := &blockingEmbeddingProvider{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	d.mu.Lock()
+	d.embeddingProvider = blocker
+	d.mu.Unlock()
+
+	if _, err := d.ensureIndexer(ctx, m); err != nil {
+		t.Fatal(err)
+	}
+	d.triggerBackgroundEmbeddingSync(m)
+
+	select {
+	case <-blocker.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for background embedding sync to start")
+	}
+
+	closeCtx, cancel := context.WithTimeout(ctx, 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if err := d.closeAllContext(closeCtx); err != nil {
+		t.Fatalf("closeAllContext returned error: %v", err)
+	}
+	if elapsed := time.Since(start); elapsed > 600*time.Millisecond {
+		t.Fatalf("expected closeAllContext to return promptly on bounded timeout, took %v", elapsed)
+	}
+
+	close(blocker.release)
+
+	// Simulate next startup: reopen store/indexer and verify resume indexes all notes cleanly.
+	d2 := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer func() { _ = d2.closeAll() }()
+	resumedProvider := &blockingEmbeddingProvider{
+		entered: make(chan struct{}),
+		release: make(chan struct{}),
+	}
+	close(resumedProvider.release)
+	d2.mu.Lock()
+	d2.embeddingProvider = resumedProvider
+	d2.mu.Unlock()
+
+	done := d2.triggerBackgroundEmbeddingSync(m)
+	if done == nil {
+		t.Fatal("expected triggerBackgroundEmbeddingSync to resume on startup")
+	}
+	select {
+	case <-done:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for resumed embedding sync")
+	}
+
+	idx, err := d2.ensureIndexer(ctx, m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hits, err := idx.SearchSemantic(ctx, resumedProvider, "Alpha", 5)
+	if err != nil || len(hits) == 0 {
+		t.Fatalf("expected resumed semantic index to contain Alpha, hits=%+v err=%v", hits, err)
+	}
+}
+
 var _ ports.MindFS = (ports.MindFS)(nil)

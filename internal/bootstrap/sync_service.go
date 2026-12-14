@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	stdsync "sync"
 	"time"
@@ -549,6 +551,53 @@ func (s *WorkspaceService) TriggerSync(ctx context.Context) (SyncRunResultDTO, e
 	return s.runSync(ctx, nil, nil)
 }
 
+// VerifySyncIntegrity hashes all local Mind files from disk and compares them against the remote manifest.
+func (s *WorkspaceService) VerifySyncIntegrity(ctx context.Context) (sync.VerifyIntegrityResult, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return sync.VerifyIntegrityResult{}, err
+	}
+	if s.remoteFactory == nil {
+		return sync.VerifyIntegrityResult{}, errors.New("sync: RemoteStoreFactory is not configured")
+	}
+	unlock := s.lockMindSync(active.Manifest.MindID)
+	defer unlock()
+
+	sc := active.Manifest.Sync
+	if sc == nil || !sc.Enabled {
+		return sync.VerifyIntegrityResult{}, errors.New("sync is not enabled for the active Mind")
+	}
+	syncCtx, cancel := withSyncTimeout(ctx)
+	defer cancel()
+
+	km, err := crypto.NewKeyManager(s.secrets)
+	if err != nil {
+		return sync.VerifyIntegrityResult{}, err
+	}
+	eng, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     active.FS,
+		KeyManager: km,
+		Clock:      s.clock,
+		EventBus:   s.bus,
+		Logger:     s.logger,
+	})
+	if err != nil {
+		return sync.VerifyIntegrityResult{}, err
+	}
+	store, closer, err := s.remoteFactory(syncCtx, active.Manifest.MindID, active.RootDir, *sc, s.secrets)
+	if err != nil {
+		return sync.VerifyIntegrityResult{}, err
+	}
+	if closer != nil {
+		defer func() {
+			if closeErr := closer(); closeErr != nil {
+				s.logger.Warn("sync remote store close failed", "mindId", active.Manifest.MindID, "err", closeErr)
+			}
+		}()
+	}
+	return eng.VerifyIntegrity(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store)
+}
+
 // ResolveSyncConflicts applies per-file conflict resolutions and finishes syncing.
 func (s *WorkspaceService) ResolveSyncConflicts(ctx context.Context, resolutions map[string]string) (SyncRunResultDTO, error) {
 	return s.ResolveSyncConflictsWithMerge(ctx, resolutions, nil)
@@ -612,6 +661,62 @@ func (s *WorkspaceService) deleteMindSyncLock(mindID string) {
 	s.syncLocksMu.Lock()
 	delete(s.syncLocks, mindID)
 	s.syncLocksMu.Unlock()
+}
+
+func (s *WorkspaceService) deleteMindSecrets(ctx context.Context, mindID, rootDir string) {
+	if s.secrets == nil {
+		return
+	}
+	deleteKey := func(key string) {
+		if key == "" {
+			return
+		}
+		if err := s.secrets.DeleteSecret(ctx, key); err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			s.logger.Warn("failed deleting secret for deleted mind", "mindId", mindID, "key", key, "err", err)
+		}
+	}
+
+	deleteKey(syncTokenSecretKey(mindID))
+	deleteKey(syncSecretKey(mindID))
+	if km, err := crypto.NewKeyManager(s.secrets); err == nil {
+		if err := km.DeleteMindKeys(ctx, mindID); err != nil {
+			s.logger.Warn("failed deleting E2EE keys for deleted mind", "mindId", mindID, "err", err)
+		}
+	}
+
+	providers := map[string]struct{}{
+		"openai":        {},
+		"anthropic":     {},
+		"gemini":        {},
+		"ollama":        {},
+		"deepgram":      {},
+		"assemblyai":    {},
+		"whisper":       {},
+		"local_whisper": {},
+		"custom":        {},
+	}
+	if rootDir != "" {
+		if raw, err := os.ReadFile(filepath.Join(rootDir, mind.ManifestRelPath)); err == nil {
+			var mf mind.Manifest
+			if json.Unmarshal(raw, &mf) == nil && mf.Sync != nil {
+				deleteKey(strings.TrimSpace(mf.Sync.E2EEKeyID))
+			}
+		}
+		if raw, err := os.ReadFile(filepath.Join(rootDir, ".braindump", "ai-settings.json")); err == nil {
+			var cfg AISettingsDTO
+			if json.Unmarshal(raw, &cfg) == nil {
+				if p := strings.ToLower(strings.TrimSpace(cfg.Provider)); p != "" {
+					providers[p] = struct{}{}
+				}
+				if p := strings.ToLower(strings.TrimSpace(cfg.STTProvider)); p != "" {
+					providers[p] = struct{}{}
+				}
+			}
+		}
+	}
+	for p := range providers {
+		deleteKey(aiAPIKeySecretKey(mindID, p))
+	}
 }
 
 func (s *WorkspaceService) clearMindSyncLocks() {
@@ -694,11 +799,20 @@ func (s *WorkspaceService) syncMind(
 	}
 
 	pendingDeletes := s.loadPendingDeletes(syncCtx, active)
+	s.search.pauseIndexing(active.Manifest.MindID)
+	var syncChanged bool
+	defer func() {
+		s.search.resumeIndexing(context.WithoutCancel(ctx), active, syncChanged)
+	}()
+
 	var res sync.SyncResult
 	if resolutions != nil {
 		res, err = eng.ResolveConflictsWithContent(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, resolutions, mergedContents)
 	} else {
 		res, err = eng.SyncOnce(syncCtx, active.Manifest.MindID, sc.E2EEEnabled, store, pendingDeletes)
+	}
+	if res.Downloaded > 0 || res.Deleted > 0 {
+		syncChanged = true
 	}
 	if err != nil {
 		s.logger.Error("sync pass failed", "mindId", active.Manifest.MindID, "state", res.State, "err", err)

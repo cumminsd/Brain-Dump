@@ -24,6 +24,16 @@ export interface SyncTestResult {
   message: string;
 }
 
+export interface SyncVerifyResult {
+  remoteFiles: number;
+  localFiles: number;
+  matched: number;
+  missingLocally: string[];
+  extraLocally: string[];
+  shaMismatches: string[];
+  passed: boolean;
+}
+
 export interface SyncSettingsPanelProps {
   initialConfig: SyncSettingsConfig;
   defaultMindName?: string;
@@ -33,6 +43,7 @@ export interface SyncSettingsPanelProps {
     config: SyncSettingsConfig,
     credentials: SyncCredentialsInput,
   ) => Promise<SyncTestResult>;
+  onVerifySync?: () => Promise<SyncVerifyResult>;
   onDetectS3Region?: (bucketName: string) => Promise<string>;
   onSaved?: () => void;
   onBusyChange?: (busy: boolean) => void;
@@ -192,6 +203,7 @@ export function SyncSettingsPanel({
   hasSavedPassphrase = false,
   onSave,
   onTestConnection,
+  onVerifySync,
   onDetectS3Region,
   onSaved,
   onBusyChange,
@@ -335,6 +347,36 @@ export function SyncSettingsPanel({
         setError(result.message);
       }
     }, "Connection test failed");
+  };
+
+  const handleVerifySync = async () => {
+    if (!onVerifySync) {
+      return;
+    }
+    setError(null);
+    setTestSuccessMessage(null);
+    setIsBusy(true);
+    try {
+      const res = await onVerifySync();
+      if (res.passed) {
+        setTestSuccessMessage(
+          `Integrity verified: ${res.matched}/${res.remoteFiles} files verified (SHA-256 match).`,
+        );
+      } else {
+        const samples = [
+          ...res.missingLocally.slice(0, 3).map((p) => `missing: ${p}`),
+          ...res.extraLocally.slice(0, 3).map((p) => `extra: ${p}`),
+          ...res.shaMismatches.slice(0, 3).map((p) => `mismatch: ${p}`),
+        ].join(", ");
+        setError(
+          `Sync mismatch (${res.matched} matched, ${res.missingLocally.length} missing locally, ${res.extraLocally.length} extra locally, ${res.shaMismatches.length} SHA-256 mismatch${res.shaMismatches.length === 1 ? "" : "es"})${samples ? `: ${samples}` : ""}`,
+        );
+      }
+    } catch (err: unknown) {
+      setError(err instanceof Error ? err.message : "Sync verification failed");
+    } finally {
+      setIsBusy(false);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -730,7 +772,7 @@ export function SyncSettingsPanel({
           ) : null}
 
           <div className="bd-daily-card-header">
-            <div>
+            <div style={{ display: "flex", gap: "8px", flexWrap: "wrap" }}>
               {onTestConnection && provider !== "" ? (
                 <button
                   type="button"
@@ -739,6 +781,16 @@ export function SyncSettingsPanel({
                   onClick={() => void handleTestConnection()}
                 >
                   Test Connection
+                </button>
+              ) : null}
+              {onVerifySync && provider !== "" ? (
+                <button
+                  type="button"
+                  className="bd-btn"
+                  disabled={isBusy}
+                  onClick={() => void handleVerifySync()}
+                >
+                  Verify Sync
                 </button>
               ) : null}
             </div>

@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorView } from "@codemirror/view";
 import { App, type SystemGateway, type WorkspaceGateway } from "./App";
+import { DEFAULT_PREFERENCES } from "./features";
 import { PluginRegistry } from "./plugins";
 
 describe("Brain Dump Workspace Shell", () => {
@@ -3098,5 +3099,163 @@ describe("Brain Dump Workspace Shell", () => {
 
     expect(await screen.findByTestId("status-mind-name")).toHaveTextContent("Personal");
     expect(screen.queryByText(/Loading Mind/i)).not.toBeInTheDocument();
+  });
+
+  it("loads UI preferences from backend AppSettings on mount and persists changes via saveUIPreferences", async () => {
+    const getAppSettings = vi.fn().mockResolvedValue({
+      preferences: {
+        ...DEFAULT_PREFERENCES,
+        themeMode: "light",
+        showLineNumbers: true,
+      },
+      lastPdfExportDir: "/home/user/Docs",
+    });
+    const saveUIPreferences = vi.fn().mockResolvedValue({});
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-14T07:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true },
+        minds: [{ mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      getAppSettings,
+      saveUIPreferences,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    await waitFor(() => expect(getAppSettings).toHaveBeenCalled());
+    await waitFor(() =>
+      expect(document.documentElement.getAttribute("data-theme")).toBe("light"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole("tab", { name: /^Appearance$/i }));
+    const lineNumCheckbox = screen.getByLabelText("Show editor line numbers") as HTMLInputElement;
+    expect(lineNumCheckbox.checked).toBe(true);
+
+    fireEvent.click(lineNumCheckbox);
+    expect(saveUIPreferences).toHaveBeenCalledWith(
+      expect.objectContaining({ showLineNumbers: false, themeMode: "light" }),
+    );
+  });
+
+  it("closes all open tabs and avoids no-active-mind errors when deleting the active Mind", async () => {
+    globalThis.localStorage?.setItem("braindump.workspaceLayout.main./tmp/mind-a", '{"panes":[]}');
+    globalThis.localStorage?.setItem("braindump.toolPanel.main./tmp/mind-a", '{"expanded":true}');
+
+    const mindA = { mindId: "mind-a", name: "Mind A", rootDir: "/tmp/mind-a", active: true };
+    let activeMind: typeof mindA | null = mindA;
+    const deleteMind = vi.fn().mockImplementation(async () => {
+      activeMind = null;
+      return {
+        activeMind: null,
+        minds: [],
+        files: [],
+      };
+    });
+    const listTodos = vi.fn().mockImplementation(async () => {
+      if (!activeMind) {
+        throw new Error("no active mind");
+      }
+      return [];
+    });
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-14T09:40:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: mindA,
+        minds: [mindA],
+        files: [{ path: "a-note.md", name: "a-note.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      deleteMind,
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn().mockImplementation(async (relPath: string) => {
+        if (!activeMind) {
+          throw new Error(`note not found: ${relPath}`);
+        }
+        return {
+          relPath,
+          title: "a-note",
+          content: "# From Mind A\n",
+          isEvent: false,
+        };
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn().mockResolvedValue(undefined),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-14", date: "2026-12-14", cards: [] }),
+      listTodos,
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+    };
+
+    render(
+      <App
+        gateway={fakeGateway}
+        workspaceGateway={fakeWorkspace}
+        initialPanes={[
+          {
+            paneId: "pane-1",
+            tabs: [
+              {
+                tabId: "tab-a",
+                uri: "a-note.md",
+                title: "a-note",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+      />,
+    );
+
+    expect(await screen.findByText(/From Mind A/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByTestId("status-mind-name"));
+    const dialog = await screen.findByRole("dialog", { name: /^Minds$/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Delete Mind A$/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Confirm Delete$/i }));
+
+    await waitFor(() => {
+      expect(deleteMind).toHaveBeenCalledWith("mind-a");
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText(/From Mind A/i)).not.toBeInTheDocument();
+    });
+    expect(screen.queryByText(/no active mind/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/note not found/i)).not.toBeInTheDocument();
+    expect(globalThis.localStorage?.getItem("braindump.workspaceLayout.main./tmp/mind-a")).toBeNull();
+    expect(globalThis.localStorage?.getItem("braindump.toolPanel.main./tmp/mind-a")).toBeNull();
   });
 });

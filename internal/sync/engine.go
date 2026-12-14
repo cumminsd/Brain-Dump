@@ -153,6 +153,83 @@ func (e *Engine) ResolveConflictsWithContent(
 	return e.syncInternal(ctx, mindID, e2eeEnabled, store, nil, resolutions, mergedContents)
 }
 
+// VerifyIntegrity recomputes SHA-256 hashes of all local Mind files from disk and compares them
+// against the remote manifest without mutating local or remote state.
+func (e *Engine) VerifyIntegrity(
+	ctx context.Context,
+	mindID string,
+	e2eeEnabled bool,
+	store remote.RemoteStore,
+) (VerifyIntegrityResult, error) {
+	if store == nil {
+		return VerifyIntegrityResult{}, errors.New("sync: RemoteStore is required")
+	}
+	e.syncMu.Lock()
+	defer e.syncMu.Unlock()
+
+	var cipher *crypto.Cipher
+	if e2eeEnabled {
+		masterKey, err := e.km.LoadMasterKey(ctx, mindID)
+		if err != nil {
+			return VerifyIntegrityResult{}, err
+		}
+		cipher, err = crypto.NewCipher(masterKey)
+		clear(masterKey)
+		if err != nil {
+			return VerifyIntegrityResult{}, err
+		}
+	}
+
+	manifest, _, err := store.GetManifest(ctx)
+	if err != nil {
+		return VerifyIntegrityResult{}, err
+	}
+	if (len(manifest.Files) > 0 || manifest.MindID != "") && manifest.E2EEEnabled != e2eeEnabled {
+		return VerifyIntegrityResult{}, fmt.Errorf("sync: remote E2EE state (%v) does not match Mind E2EE setting (%v)", manifest.E2EEEnabled, e2eeEnabled)
+	}
+
+	remoteByPlain, err := e.decodeRemoteManifest(manifest, cipher)
+	if err != nil {
+		return VerifyIntegrityResult{}, err
+	}
+	localByPath, _, err := e.scanLocalFiles(ctx, localSyncState{})
+	if err != nil {
+		return VerifyIntegrityResult{}, err
+	}
+
+	res := VerifyIntegrityResult{
+		RemoteFiles:    len(remoteByPlain),
+		LocalFiles:     len(localByPath),
+		MissingLocally: []string{},
+		ExtraLocally:   []string{},
+		SHAMismatches:  []string{},
+	}
+
+	for relPath, loc := range localByPath {
+		rem, ok := remoteByPlain[relPath]
+		if !ok {
+			res.ExtraLocally = append(res.ExtraLocally, relPath)
+			continue
+		}
+		if loc.sha256 != rem.plainSHA {
+			res.SHAMismatches = append(res.SHAMismatches, relPath)
+			continue
+		}
+		res.Matched++
+	}
+	for relPath := range remoteByPlain {
+		if _, ok := localByPath[relPath]; !ok {
+			res.MissingLocally = append(res.MissingLocally, relPath)
+		}
+	}
+
+	sort.Strings(res.MissingLocally)
+	sort.Strings(res.ExtraLocally)
+	sort.Strings(res.SHAMismatches)
+	res.Passed = len(res.MissingLocally) == 0 && len(res.ExtraLocally) == 0 && len(res.SHAMismatches) == 0
+	return res, nil
+}
+
 func (e *Engine) failWithState(mindID string, state State, label string, err error) (SyncResult, error) {
 	e.logger.Error("sync failed", "mindId", mindID, "state", state, "err", err)
 	e.emitStatus(StatusEvent{
@@ -269,11 +346,17 @@ func (e *Engine) syncInternal(
 	nextKnown := make(map[string]string, len(actions))
 	var result SyncResult
 	progress := 0
+	var lastProgressEmit time.Time
 	var progMu stdsync.Mutex
 	emitProgressSafe := func() {
 		progMu.Lock()
 		defer progMu.Unlock()
 		progress++
+		nowReal := time.Now()
+		if progress != 1 && progress != totalTransfers && nowReal.Sub(lastProgressEmit) < 150*time.Millisecond {
+			return
+		}
+		lastProgressEmit = nowReal
 		e.emitStatus(StatusEvent{
 			MindID:   mindID,
 			State:    StateSyncing,
@@ -1075,6 +1158,10 @@ func (e *Engine) loadBaseSnapshot(ctx context.Context, sha string) ([]byte, bool
 	return raw, true
 }
 
+type cacheWriter interface {
+	WriteCacheFile(ctx context.Context, relPath string, data []byte, scope ports.WriteScope) error
+}
+
 func (e *Engine) saveBaseSnapshot(ctx context.Context, relPath, sha string, data []byte) {
 	if sha == "" || !isMergeableText(relPath, data) {
 		return
@@ -1083,8 +1170,14 @@ func (e *Engine) saveBaseSnapshot(ctx context.Context, relPath, sha string, data
 		return
 	}
 	basePath := path.Join(syncBaseDir, sha)
-	if err := e.fs.WriteFileAtomic(ctx, basePath, data, ports.WriteScopeSystem); err != nil {
-		e.logger.Warn("failed caching sync base snapshot", "path", relPath, "err", err)
+	var writeErr error
+	if cw, ok := e.fs.(cacheWriter); ok {
+		writeErr = cw.WriteCacheFile(ctx, basePath, data, ports.WriteScopeSystem)
+	} else {
+		writeErr = e.fs.WriteFileAtomic(ctx, basePath, data, ports.WriteScopeSystem)
+	}
+	if writeErr != nil {
+		e.logger.Warn("failed caching sync base snapshot", "path", relPath, "err", writeErr)
 	}
 }
 

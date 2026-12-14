@@ -112,6 +112,15 @@ func (m *SandboxedMindFS) Stat(_ context.Context, relPath string) (ports.FileEnt
 }
 
 func (m *SandboxedMindFS) WriteFileAtomic(_ context.Context, relPath string, data []byte, scope ports.WriteScope) error {
+	return m.writeFileAtomic(relPath, data, scope, true)
+}
+
+// WriteCacheFile writes a recoverable cache file atomically via temp+rename without fsync.
+func (m *SandboxedMindFS) WriteCacheFile(_ context.Context, relPath string, data []byte, scope ports.WriteScope) error {
+	return m.writeFileAtomic(relPath, data, scope, false)
+}
+
+func (m *SandboxedMindFS) writeFileAtomic(relPath string, data []byte, scope ports.WriteScope, syncFile bool) error {
 	_, absTarget, err := m.resolveTarget(relPath, scope, true)
 	if err != nil {
 		return err
@@ -143,10 +152,12 @@ func (m *SandboxedMindFS) WriteFileAtomic(_ context.Context, relPath string, dat
 		cleanup()
 		return fmt.Errorf("write staging file: %w", err)
 	}
-	if err := f.Sync(); err != nil {
-		_ = f.Close()
-		cleanup()
-		return fmt.Errorf("fsync staging file: %w", err)
+	if syncFile {
+		if err := f.Sync(); err != nil {
+			_ = f.Close()
+			cleanup()
+			return fmt.Errorf("fsync staging file: %w", err)
+		}
 	}
 	if err := f.Close(); err != nil {
 		cleanup()
