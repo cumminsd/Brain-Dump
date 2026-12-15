@@ -231,7 +231,13 @@ export function DocumentViewport({
           />
         )}
         {document?.kind === "pptx" && (
-          <SlideView slides={document.slides} current={slide} zoom={zoom} onSelect={goToSlide} />
+          <SlideView
+            slides={document.slides}
+            current={slide}
+            zoom={zoom}
+            onSelect={goToSlide}
+            showFilmstrip={mode !== "embed"}
+          />
         )}
       </div>
     </div>

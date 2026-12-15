@@ -181,6 +181,7 @@ export interface WorkspaceGateway {
   saveNote(relPath: string, content: string): Promise<void>;
   importAsset?: (filename: string, base64Data: string) => Promise<ImportedAssetResult>;
   readAssetBase64?: (relPath: string) => Promise<string>;
+  openAssetInExternalApp?: (relPath: string) => Promise<void>;
   renameNote?: (oldPath: string, newPath: string) => Promise<void>;
   moveFile?: (oldPath: string, newPath: string) => Promise<void>;
   createFolder?: (relDir: string) => Promise<void>;
@@ -1741,6 +1742,25 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     [gateway],
   );
 
+  const handleOpenAssetInExternalApp = useCallback(
+    (relPath: string) => {
+      if (!workspaceGateway?.openAssetInExternalApp) {
+        setError("Open in external app is not available in this environment.");
+        return;
+      }
+      void workspaceGateway.openAssetInExternalApp(relPath).catch((err: unknown) => {
+        const msg =
+          err instanceof Error
+            ? err.message
+            : typeof err === "string" && err.trim()
+              ? err
+              : "Failed to open file in external app";
+        setError(msg);
+      });
+    },
+    [workspaceGateway],
+  );
+
   const effectiveCodeBlockRegistry = useMemo(() => {
     if (!workspaceGateway) return codeBlockRegistry;
     const base = codeBlockRegistry ?? createDefaultCodeBlockRegistry();
@@ -2217,7 +2237,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               width={embed.width ?? asset.width}
               page={asset.page}
               onOpenInNewTab={(p) => queueOpenUri(p, formatTabTitle(p))}
-              onOpenInExternalApp={() => undefined}
+              onOpenInExternalApp={handleOpenAssetInExternalApp}
               onViewerStateChange={() => undefined}
             />,
           );
@@ -2267,7 +2287,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       }
       return box;
     },
-    [handleOpenWikiLink, queueOpenUri, viewerDeps, workspace?.files, workspaceGateway],
+    [handleOpenAssetInExternalApp, handleOpenWikiLink, queueOpenUri, viewerDeps, workspace?.files, workspaceGateway],
   );
 
   const handleStartRecording = useCallback(
@@ -2472,7 +2492,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             mode="tab"
             deps={viewerDeps}
             onOpenInNewTab={() => undefined}
-            onOpenInExternalApp={() => undefined}
+            onOpenInExternalApp={handleOpenAssetInExternalApp}
             onViewerStateChange={() => undefined}
           />
         );

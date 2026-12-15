@@ -64,4 +64,100 @@ describe("parsePptx", () => {
     const deck = await buildPptx([{ paragraphs: ["a"], image: big }, { paragraphs: ["b"], image: big }]);
     await expect(parsePptx(deck, { maxUncompressedBytes: 1024 * 1024 })).rejects.toThrow(/too large/i);
   });
+
+  it("parses positioned shapes, text formatting, theme colors, tables, and only referenced pictures", async () => {
+    const JSZip = (await import("jszip")).default;
+    const zip = new JSZip();
+    zip.file(
+      "ppt/presentation.xml",
+      `<?xml version="1.0"?>
+      <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+        <p:sldSz cx="9144000" cy="5143500"/>
+      </p:presentation>`,
+    );
+    zip.file(
+      "ppt/_rels/presentation.xml.rels",
+      `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      "ppt/theme/theme1.xml",
+      `<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <a:themeElements><a:clrScheme name="Office">
+          <a:dk1><a:srgbClr val="112233"/></a:dk1>
+          <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+          <a:accent1><a:srgbClr val="0EA5E9"/></a:accent1>
+        </a:clrScheme></a:themeElements>
+      </a:theme>`,
+    );
+    zip.file(
+      "ppt/slides/slide1.xml",
+      `<?xml version="1.0"?>
+      <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:cSld>
+          <p:bg><p:bgPr><a:solidFill><a:srgbClr val="0F172A"/></a:solidFill></p:bgPr></p:bg>
+          <p:spTree>
+            <p:sp>
+              <p:spPr>
+                <a:xfrm><a:off x="914400" y="457200"/><a:ext cx="4572000" cy="914400"/></a:xfrm>
+                <a:solidFill><a:schemeClr val="accent1"/></a:solidFill>
+              </p:spPr>
+              <p:txBody>
+                <a:p><a:pPr algn="ctr"/><a:r><a:rPr sz="3200" b="1"><a:solidFill><a:srgbClr val="F8FAFC"/></a:solidFill></a:rPr><a:t>Hello Deck</a:t></a:r></a:p>
+              </p:txBody>
+            </p:sp>
+            <p:pic>
+              <p:blipFill><a:blip r:embed="rIdImg"/></p:blipFill>
+              <p:spPr><a:xfrm><a:off x="914400" y="1828800"/><a:ext cx="1828800" cy="1828800"/></a:xfrm></p:spPr>
+            </p:pic>
+            <p:graphicFrame>
+              <p:xfrm><a:off x="914400" y="3657600"/><a:ext cx="4572000" cy="914400"/></p:xfrm>
+              <a:graphic><a:graphicData><a:tbl><a:tr><a:tc><a:txBody><a:p><a:r><a:t>Cell 1</a:t></a:r></a:p></a:txBody></a:tc></a:tr></a:tbl></a:graphicData></a:graphic>
+            </p:graphicFrame>
+          </p:spTree>
+        </p:cSld>
+      </p:sld>`,
+    );
+    zip.file("ppt/media/image1.png", PNG_1X1);
+    zip.file("ppt/media/unused_palette.png", PNG_1X1);
+    zip.file(
+      "ppt/slides/_rels/slide1.xml.rels",
+      `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rIdImg" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/image1.png"/>
+        <Relationship Id="rIdUnused" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/image" Target="../media/unused_palette.png"/>
+      </Relationships>`,
+    );
+
+    const slides = await parsePptx(toArrayBuffer(await zip.generateAsync({ type: "uint8array" })));
+    expect(slides).toHaveLength(1);
+    const s = slides[0];
+    expect(s.width).toBe(960);
+    expect(s.height).toBe(540);
+    expect(s.backgroundColor).toBe("#0F172A");
+    expect(s.elements).toHaveLength(3);
+    expect(s.elements?.[0]).toMatchObject({
+      kind: "shape",
+      x: 10,
+      fillColor: "#0EA5E9",
+      paragraphs: [
+        {
+          align: "center",
+          runs: [{ text: "Hello Deck", bold: true, fontSizePt: 32, color: "#F8FAFC" }],
+        },
+      ],
+    });
+    expect(s.elements?.[1]).toMatchObject({
+      kind: "image",
+      x: 10,
+      w: 20,
+    });
+    // Unused palette image in .rels must NOT be included as a rendered image element
+    expect(s.elements?.filter((el) => el.kind === "image")).toHaveLength(1);
+    expect(s.elements?.[2]).toMatchObject({
+      kind: "table",
+      rows: [{ cells: [{ paragraphs: [{ runs: [{ text: "Cell 1" }] }] }] }],
+    });
+  });
 });

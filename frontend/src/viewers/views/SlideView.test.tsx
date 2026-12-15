@@ -1,4 +1,4 @@
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, it, vi } from "vitest";
 import type { Slide } from "../types";
 import { SlideView } from "./SlideView";
@@ -51,5 +51,45 @@ describe("SlideView", () => {
     );
 
     expect(screen.queryByRole("heading")).toBeNull();
+  });
+
+  it("renders positioned canvas elements with background, shape fill, and formatted runs", () => {
+    render(
+      <SlideView
+        slides={[
+          {
+            paragraphs: ["Canvas Title"],
+            images: [],
+            width: 960,
+            height: 540,
+            backgroundColor: "#0F172A",
+            elements: [
+              {
+                kind: "shape",
+                x: 10,
+                y: 10,
+                w: 80,
+                h: 20,
+                fillColor: "#1E293B",
+                paragraphs: [
+                  {
+                    align: "center",
+                    runs: [{ text: "Canvas Title", bold: true, fontSizePt: 24, color: "#F8FAFC" }],
+                  },
+                ],
+              },
+            ],
+          },
+        ]}
+        current={1}
+        zoom={1}
+        onSelect={() => undefined}
+      />,
+    );
+
+    const stage = screen.getByTestId("slide-stage");
+    expect(stage).toHaveClass("bd-slide-canvas");
+    expect(stage.style.backgroundColor).toBe("rgb(15, 23, 42)");
+    expect(within(stage).getByText("Canvas Title")).toHaveStyle({ fontWeight: "700" });
   });
 });

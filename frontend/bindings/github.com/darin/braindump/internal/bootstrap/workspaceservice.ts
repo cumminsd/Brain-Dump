@@ -326,6 +326,13 @@ export function MoveFile(oldPath: string, newPath: string): $CancellablePromise<
 }
 
 /**
+ * OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application.
+ */
+export function OpenAssetInExternalApp(relPath: string): $CancellablePromise<void> {
+    return $Call.ByID(3268148319, relPath);
+}
+
+/**
  * PreviewObsidianMigration scans a source Obsidian vault read-only without mutating anything.
  */
 export function PreviewObsidianMigration(sourceDir: string, mindName: string): $CancellablePromise<$models.MigrationPreviewReport> {

@@ -352,6 +352,17 @@ func (s *Service) stageAvailableLocked(ctx context.Context) (string, error) {
 	}
 
 	canonicalVer := rel.semVer.String()
+	if s.staged != nil && s.staged.semVer.Compare(rel.semVer) == 0 {
+		if _, statErr := os.Stat(s.staged.stagedPath); statErr == nil {
+			s.setStatusLocked(StatusEvent{
+				State:          StateReadyToApply,
+				CurrentVersion: s.currentSemVer.String(),
+				LatestVersion:  canonicalVer,
+				BadgeText:      fmt.Sprintf("Restart to Update %s", canonicalVer),
+			})
+			return s.staged.stagedPath, nil
+		}
+	}
 	s.setStatusLocked(StatusEvent{
 		State:          StateDownloading,
 		CurrentVersion: s.currentSemVer.String(),

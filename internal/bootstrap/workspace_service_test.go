@@ -17,6 +17,7 @@ import (
 
 	"github.com/darin/braindump/internal/adapters/localfs"
 	"github.com/darin/braindump/internal/ai"
+	"github.com/darin/braindump/internal/assets"
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/migrate"
@@ -2940,5 +2941,42 @@ func TestWorkspaceService_AppSettingsUnifiedStorageAndNoAbsoluteWhisperPaths(t *
 	}
 	if aiCfg.WhisperModel != "" {
 		t.Fatalf("expected per-Mind ai-settings.json WhisperModel to stay empty (portable), got %q", aiCfg.WhisperModel)
+	}
+}
+
+type fakeExternalFileOpener struct {
+	opened []string
+}
+
+func (f *fakeExternalFileOpener) OpenFile(_ context.Context, relPath string) error {
+	f.opened = append(f.opened, relPath)
+	return nil
+}
+
+func TestWorkspaceService_OpenAssetInExternalApp(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	opener := &fakeExternalFileOpener{}
+	ws.SetExternalFileOpenerFactory(func(string) (assets.ExternalFileOpener, error) {
+		return opener, nil
+	})
+
+	if _, err := ws.CreateMind(ctx, "ExtAppMind"); err != nil {
+		t.Fatal(err)
+	}
+	imported, err := ws.ImportAsset(ctx, "deck.pptx", "UEsDBBQ=")
+	if err != nil {
+		t.Fatalf("ImportAsset failed: %v", err)
+	}
+	if err := ws.OpenAssetInExternalApp(ctx, imported.RelPath); err != nil {
+		t.Fatalf("OpenAssetInExternalApp failed: %v", err)
+	}
+	if len(opener.opened) != 1 || opener.opened[0] != imported.RelPath {
+		t.Fatalf("expected [%s] opened, got %+v", imported.RelPath, opener.opened)
+	}
+	// Non-allowlisted executable extension must be rejected.
+	if err := ws.OpenAssetInExternalApp(ctx, "assets/other/run.sh"); err == nil {
+		t.Fatal("expected non-allowlisted extension to fail")
 	}
 }

@@ -40,8 +40,9 @@ type CommandRunner interface {
 // ExecCommandRunner launches commands with os/exec and reaps them in the background.
 type ExecCommandRunner struct{}
 
-func (ExecCommandRunner) Run(ctx context.Context, name string, args ...string) error {
-	cmd := exec.CommandContext(ctx, name, args...)
+func (ExecCommandRunner) Run(_ context.Context, name string, args ...string) error {
+	// Detach from the RPC request context so Wails cancelling ctx on return does not kill the launched app.
+	cmd := exec.Command(name, args...)
 	if err := cmd.Start(); err != nil {
 		return err
 	}

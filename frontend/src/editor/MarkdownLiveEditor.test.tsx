@@ -1349,4 +1349,19 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(latest).toContain("id: evt_abc123");
     expect(latest).toContain("# Renamed Event");
   });
+
+  it("renders non-editable 50vh overscroll spacer below editor content", () => {
+    const { container } = render(
+      <MarkdownLiveEditor
+        value={"# Title\nLast line"}
+        onChange={vi.fn()}
+      />,
+    );
+    const scroller = container.querySelector(".bd-editor-scroller");
+    const overscroll = container.querySelector('[data-testid="editor-scroll-overscroll"]') as HTMLElement | null;
+    expect(scroller).toContainElement(overscroll);
+    expect(overscroll).toHaveAttribute("aria-hidden", "true");
+    expect(overscroll?.style.height).toBe("50vh");
+    expect(container.querySelector(".cm-content")).not.toContainElement(overscroll);
+  });
 });

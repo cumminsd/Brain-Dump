@@ -1710,6 +1710,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                 </MarkdownPreviewProvider>
               </div>
             )}
+            <div aria-hidden="true" data-testid="editor-scroll-overscroll" style={{ height: "50vh", flexShrink: 0 }} />
           </div>
           {tableMenu && (
             <div

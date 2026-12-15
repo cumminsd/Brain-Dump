@@ -42,8 +42,67 @@ export interface Sheet {
   rows: string[][];
 }
 
+export interface SlideTextRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  fontSizePt?: number;
+  color?: string;
+}
+
+export interface SlideParagraph {
+  align?: "left" | "center" | "right" | "justify";
+  bullet?: boolean;
+  runs: SlideTextRun[];
+}
+
+export type SlideElement =
+  | {
+      kind: "shape";
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      fillColor?: string;
+      borderColor?: string;
+      borderWidth?: number;
+      borderRadius?: string;
+      verticalAlign?: "top" | "middle" | "bottom";
+      paragraphs: SlideParagraph[];
+    }
+  | {
+      kind: "image";
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      src: string;
+      alt?: string;
+    }
+  | {
+      kind: "table";
+      x: number;
+      y: number;
+      w: number;
+      h: number;
+      rows: {
+        cells: {
+          paragraphs: SlideParagraph[];
+          fillColor?: string;
+        }[];
+      }[];
+    };
+
 export interface Slide {
   paragraphs: string[];
   /** data: URLs of images embedded in the slide. */
   images: string[];
+  /** Logical slide width in px (derived from ppt/presentation.xml sldSz). */
+  width?: number;
+  /** Logical slide height in px (derived from ppt/presentation.xml sldSz). */
+  height?: number;
+  backgroundColor?: string;
+  backgroundImage?: string;
+  elements?: SlideElement[];
 }

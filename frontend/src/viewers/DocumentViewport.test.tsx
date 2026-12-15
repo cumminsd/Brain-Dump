@@ -348,6 +348,22 @@ describe("pptx", () => {
     fireEvent.click(screen.getByRole("button", { name: /next slide/i }));
     expect(onState).toHaveBeenLastCalledWith(expect.objectContaining({ slide: 2 }));
   });
+  it("hides the slide thumbnails filmstrip in embedded preview mode", async () => {
+    render(
+      <DocumentViewport
+        relPath="assets/powerpoint/Deck.pptx"
+        mode="embed"
+        deps={makeDeps({
+          "assets/powerpoint/Deck.pptx": await buildPptx([{ paragraphs: ["Intro"] }, { paragraphs: ["Second"] }]),
+        })}
+        onOpenInNewTab={noop}
+        onOpenInExternalApp={noop}
+        onViewerStateChange={noop}
+      />,
+    );
+    await screen.findByText("Slide 1 / 2");
+    expect(screen.queryByRole("list", { name: "Slides" })).toBeNull();
+  });
 });
 
 describe("docx-preview integration (real buffer)", () => {

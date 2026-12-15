@@ -98,7 +98,42 @@ func TestStartTrackedUpdateCheck_TracksAndCancels(t *testing.T) {
 	select {
 	case <-waitDone:
 	case <-time.After(time.Second):
-		t.Fatal("expected WaitGroup to finish after update check cancellation")
+		t.Fatal("expected WaitGroup to finish")
+	}
+}
+
+func TestStartPeriodicUpdateChecks_RunsImmediatelyAndPeriodically(t *testing.T) {
+	t.Parallel()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	var wg sync.WaitGroup
+	var calls atomic.Int32
+	threeCalls := make(chan struct{})
+
+	startPeriodicUpdateChecks(ctx, &wg, 10*time.Millisecond, slog.New(slog.NewTextHandler(io.Discard, nil)), func(context.Context) error {
+		if calls.Add(1) == 3 {
+			close(threeCalls)
+		}
+		return nil
+	})
+
+	select {
+	case <-threeCalls:
+	case <-time.After(time.Second):
+		t.Fatalf("expected at least 3 periodic update checks, got %d", calls.Load())
+	}
+
+	cancel()
+	waitDone := make(chan struct{})
+	go func() {
+		wg.Wait()
+		close(waitDone)
+	}()
+	select {
+	case <-waitDone:
+	case <-time.After(time.Second):
+		t.Fatal("expected periodic update checker to stop on cancel")
 	}
 }
 

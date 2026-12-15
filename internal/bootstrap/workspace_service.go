@@ -16,6 +16,7 @@ import (
 	stdsync "sync"
 	"time"
 
+	"github.com/darin/braindump/internal/adapters/system"
 	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/assets"
 	"github.com/darin/braindump/internal/config"
@@ -132,6 +133,7 @@ type WorkspaceService struct {
 	migration           *migrationDelegate
 	transcriberFactory  TranscriberFactory
 	aiProviderFactory   AIProviderFactory
+	fileOpenerFactory   func(mindRootDir string) (assets.ExternalFileOpener, error)
 	s3RegionEndpoint    string
 	s3RegionClient      *http.Client
 	syncLocksMu         stdsync.Mutex
@@ -926,6 +928,40 @@ func (s *WorkspaceService) ReadAssetBase64(ctx context.Context, relPath string) 
 		return "", err
 	}
 	return s.assets.readAssetBase64(ctx, active, relPath)
+}
+
+// SetExternalFileOpenerFactory overrides the OS file opener factory (intended for DI tests).
+//
+//wails:ignore
+func (s *WorkspaceService) SetExternalFileOpenerFactory(f func(mindRootDir string) (assets.ExternalFileOpener, error)) {
+	s.fileOpenerFactory = f
+}
+
+// OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application.
+func (s *WorkspaceService) OpenAssetInExternalApp(ctx context.Context, relPath string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	factory := s.fileOpenerFactory
+	if factory == nil {
+		factory = func(root string) (assets.ExternalFileOpener, error) {
+			return system.NewOSExternalFileOpener(root)
+		}
+	}
+	opener, err := factory(active.RootDir)
+	if err != nil {
+		return err
+	}
+	svc, err := assets.NewExternalOpenService(active.FS, opener)
+	if err != nil {
+		return err
+	}
+	if err := svc.Open(ctx, relPath); err != nil {
+		s.logger.Error("open asset in external app failed", "mindId", active.Manifest.MindID, "path", relPath, "error", err)
+		return err
+	}
+	return nil
 }
 
 // CreateNote creates a new Markdown note (if it does not already exist) and returns its document.

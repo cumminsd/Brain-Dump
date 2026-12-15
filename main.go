@@ -748,7 +748,7 @@ func main() {
 				container.WorkspaceService.SetEmbeddingProvider(embModel)
 			}
 			if container.UpdaterService != nil {
-				startTrackedUpdateCheck(ctx, &updateWG, logger, func(checkCtx context.Context) error {
+				startPeriodicUpdateChecks(ctx, &updateWG, defaultUpdateCheckInterval, logger, func(checkCtx context.Context) error {
 					_, err := container.UpdaterService.CheckAndStage(checkCtx)
 					return err
 				})
@@ -799,6 +799,46 @@ func watchShutdownSignal(ctx context.Context, done <-chan struct{}, logger *slog
 	}
 }
 
+const defaultUpdateCheckInterval = 4 * time.Hour
+
+func runSingleUpdateCheck(ctx context.Context, logger *slog.Logger, checkFn func(context.Context) error) {
+	checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := checkFn(checkCtx); err != nil && !errors.Is(err, context.Canceled) && logger != nil {
+		logger.Warn("background update check failed", "error", err)
+	}
+}
+
+func startPeriodicUpdateChecks(
+	ctx context.Context,
+	wg *sync.WaitGroup,
+	interval time.Duration,
+	logger *slog.Logger,
+	checkFn func(context.Context) error,
+) {
+	if checkFn == nil {
+		return
+	}
+	if interval <= 0 {
+		interval = defaultUpdateCheckInterval
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runSingleUpdateCheck(ctx, logger, checkFn)
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				runSingleUpdateCheck(ctx, logger, checkFn)
+			}
+		}
+	}()
+}
+
 func startTrackedUpdateCheck(
 	ctx context.Context,
 	wg *sync.WaitGroup,
@@ -811,11 +851,7 @@ func startTrackedUpdateCheck(
 	wg.Add(1)
 	go func() {
 		defer wg.Done()
-		checkCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
-		defer cancel()
-		if err := checkFn(checkCtx); err != nil && !errors.Is(err, context.Canceled) && logger != nil {
-			logger.Warn("background update check failed", "error", err)
-		}
+		runSingleUpdateCheck(ctx, logger, checkFn)
 	}()
 }
 
