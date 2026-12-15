@@ -132,7 +132,7 @@ func renderEventMarkdown(rec EventRecord) string {
 			b.WriteString(`audio: "[[` + escapeYAMLQuoted(cleanAudio) + `]]"` + "\n")
 		}
 	}
-	b.WriteString("---\n\n")
+	b.WriteString("---\n")
 
 	body := strings.TrimLeft(strings.ReplaceAll(rec.Body, "\r\n", "\n"), "\n")
 	if rec.Title != "" && !strings.HasPrefix(body, "# ") {

@@ -71,6 +71,9 @@ func TestCreateEvent_GuardedNamingAndCollision(t *testing.T) {
 	if !strings.HasPrefix(rec1.ID, "evt_") {
 		t.Fatalf("expected evt_ prefix on ID, got %q", rec1.ID)
 	}
+	if !strings.Contains(rec1.RawMarkdown, "---\n# Q4 Architecture Sync\n") {
+		t.Fatalf("expected header immediately after frontmatter without extra blank line, got:\n%s", rec1.RawMarkdown)
+	}
 
 	// Same-minute collision must advance by 1 minute instead of appending -<short-id>.
 	rec2, err := svc.CreateEvent(ctx, fs, events.CreateEventRequest{
