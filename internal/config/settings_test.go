@@ -40,6 +40,9 @@ func TestAppSettingsStore_LoadSaveAndUpdate(t *testing.T) {
 				System:    13,
 				StatusBar: 11,
 			},
+			ExternalAppOverrides: map[string]string{
+				"powerpoint": `C:\Program Files\LibreOffice\program\simpress.exe`,
+			},
 		}
 	})
 	if err != nil {
@@ -58,7 +61,8 @@ func TestAppSettingsStore_LoadSaveAndUpdate(t *testing.T) {
 		reloaded.LastPDFExportDir != "/home/user/Documents" ||
 		reloaded.Preferences == nil ||
 		reloaded.Preferences.EventTimeRounding != 15 ||
-		!reloaded.Preferences.ShowLineNumbers {
+		!reloaded.Preferences.ShowLineNumbers ||
+		reloaded.Preferences.ExternalAppOverrides["powerpoint"] != `C:\Program Files\LibreOffice\program\simpress.exe` {
 		t.Fatalf("unexpected reloaded settings: %+v", reloaded)
 	}
 }

@@ -1222,11 +1222,14 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     if (!workspaceGateway?.subscribeIndexDelta) {
       return;
     }
-    return workspaceGateway.subscribeIndexDelta(() => {
+    return workspaceGateway.subscribeIndexDelta((ev) => {
       setDailyNotesByDate({});
       void refreshWorkspaceFilesAndTodos();
       for (const uri of openTabUrisRef.current) {
         void refreshBacklinksRef.current?.(uri);
+      }
+      if (ev?.path && typeof window !== "undefined") {
+        window.dispatchEvent(new CustomEvent("braindump:asset-updated", { detail: { path: ev.path } }));
       }
     });
   }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
@@ -3366,6 +3369,11 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         initialGroup={preferencesInitialGroup}
         preferences={preferences}
         onChangePreferences={handleChangePreferences}
+        onBrowseExternalApp={
+          gateway.selectFile
+            ? (label) => gateway.selectFile!(`Select application for ${label}`)
+            : undefined
+        }
         renderSyncPanel={
           workspaceGateway?.getSyncSettings && workspaceGateway?.saveSyncSettings
             ? () => (

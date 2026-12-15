@@ -31,8 +31,9 @@ type UIPreferences struct {
 	EventCardMaxLines   int         `json:"eventCardMaxLines"`
 	ShowLineNumbers     bool        `json:"showLineNumbers"`
 	ThemeMode           string      `json:"themeMode"`
-	LinkColor           string      `json:"linkColor"`
-	FontSizes           UIFontSizes `json:"fontSizes"`
+	LinkColor            string            `json:"linkColor"`
+	FontSizes            UIFontSizes       `json:"fontSizes"`
+	ExternalAppOverrides map[string]string `json:"externalAppOverrides,omitempty"`
 }
 
 // AppSettings stores all device-local application configuration in <AppDataDir>/settings.json,

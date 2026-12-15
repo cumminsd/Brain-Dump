@@ -232,6 +232,9 @@ func (m *SandboxedMindFS) ListFiles(_ context.Context) ([]ports.FileEntry, error
 		if d.IsDir() || d.Type()&fs.ModeSymlink != 0 {
 			return nil // symlinks are never Mind content
 		}
+		if ports.IsTransientLockFile(slashRel) {
+			return nil
+		}
 		info, err := d.Info()
 		if err != nil {
 			return err

@@ -445,4 +445,32 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       "gm-ai-key",
     );
   });
+
+  it("configures and resets per-machine external application overrides via browse and reset", async () => {
+    const onChangePreferences = vi.fn();
+    const onBrowseExternalApp = vi.fn().mockResolvedValue("C:\\Program Files\\LibreOffice\\program\\simpress.exe");
+
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="general"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={onChangePreferences}
+        onBrowseExternalApp={onBrowseExternalApp}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Browse external app for PowerPoint/i }));
+    await vi.waitFor(() => {
+      expect(onBrowseExternalApp).toHaveBeenCalledWith("PowerPoint (.pptx, .ppt)");
+      expect(onChangePreferences).toHaveBeenCalledWith(
+        expect.objectContaining({
+          externalAppOverrides: {
+            powerpoint: "C:\\Program Files\\LibreOffice\\program\\simpress.exe",
+          },
+        }),
+      );
+    });
+  });
 });

@@ -364,6 +364,32 @@ describe("pptx", () => {
     await screen.findByText("Slide 1 / 2");
     expect(screen.queryByRole("list", { name: "Slides" })).toBeNull();
   });
+  it("reloads when braindump:asset-updated fires for the displayed relPath", async () => {
+    let version = 1;
+    const loadFile = vi.fn(async () =>
+      buildPptx([{ paragraphs: [version === 1 ? "Initial Slide" : "Updated Slide"] }]),
+    );
+    render(
+      <DocumentViewport
+        relPath="assets/powerpoint/Deck.pptx"
+        mode="embed"
+        deps={{
+          loadFile,
+          pdf: { open: vi.fn() },
+          renderDocx: vi.fn(),
+        }}
+        onOpenInNewTab={noop}
+        onOpenInExternalApp={noop}
+        onViewerStateChange={noop}
+      />,
+    );
+    await screen.findByText("Initial Slide");
+
+    version = 2;
+    window.dispatchEvent(new CustomEvent("braindump:asset-updated", { detail: { path: "assets/powerpoint/Deck.pptx" } }));
+    await screen.findByText("Updated Slide");
+    expect(loadFile).toHaveBeenCalledTimes(2);
+  });
 });
 
 describe("docx-preview integration (real buffer)", () => {

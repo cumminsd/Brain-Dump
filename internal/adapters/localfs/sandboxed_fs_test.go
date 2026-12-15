@@ -497,3 +497,30 @@ func TestSandboxedMindFS_ListCacheFiles(t *testing.T) {
 		t.Fatal("expected error for non-.braindump path")
 	}
 }
+
+func TestSandboxedMindFS_ListFilesSkipsOfficeLockFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	root := t.TempDir()
+	fs, err := localfs.NewSandboxedMindFS(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "assets/powerpoint/Deck.pptx", []byte("pptx"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "assets/powerpoint/~$Deck.pptx", []byte("lock"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "assets/word/.~lock.Doc.docx#", []byte("lock"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	entries, err := fs.ListFiles(ctx)
+	if err != nil {
+		t.Fatalf("ListFiles: %v", err)
+	}
+	if len(entries) != 1 || entries[0].RelPath != "assets/powerpoint/Deck.pptx" {
+		t.Fatalf("expected only Deck.pptx, got %+v", entries)
+	}
+}

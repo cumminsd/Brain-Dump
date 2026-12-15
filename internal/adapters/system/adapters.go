@@ -13,6 +13,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"sync"
 	"time"
 
@@ -121,6 +122,12 @@ func NewOSExternalFileOpenerWithRunner(mindRootDir string, runner CommandRunner,
 // OpenFile opens mindRelPath in the OS default application after verifying that the
 // physical path (symlinks resolved) stays inside the Mind root and the file exists.
 func (o *OSExternalFileOpener) OpenFile(ctx context.Context, mindRelPath string) error {
+	return o.OpenFileWithApp(ctx, mindRelPath, "")
+}
+
+// OpenFileWithApp opens mindRelPath with a custom application binary/bundle when appPath is
+// non-empty, or falls back to the OS default handler when appPath is empty.
+func (o *OSExternalFileOpener) OpenFileWithApp(ctx context.Context, mindRelPath, appPath string) error {
 	cleanRel, err := ports.NormalizeMindPath(mindRelPath, ports.WriteScopeUser, false)
 	if err != nil {
 		return err
@@ -135,8 +142,18 @@ func (o *OSExternalFileOpener) OpenFile(ctx context.Context, mindRelPath string)
 		}
 		return err
 	}
-	name, args := launcherCommand(o.goos, absTarget)
-	return o.runner.Run(ctx, name, args...)
+	trimmedApp := strings.TrimSpace(appPath)
+	if trimmedApp == "" {
+		name, args := launcherCommand(o.goos, absTarget)
+		return o.runner.Run(ctx, name, args...)
+	}
+	if _, err := os.Stat(trimmedApp); err != nil {
+		return fmt.Errorf("configured external application not found (%s): %w", trimmedApp, err)
+	}
+	if o.goos == "darwin" && strings.HasSuffix(strings.ToLower(trimmedApp), ".app") {
+		return o.runner.Run(ctx, "open", "-a", trimmedApp, absTarget)
+	}
+	return o.runner.Run(ctx, trimmedApp, absTarget)
 }
 
 // SecretCipher encrypts and decrypts the secret store payload at rest.

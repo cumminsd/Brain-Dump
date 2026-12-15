@@ -34,6 +34,7 @@ export interface UserPreferences {
   themeMode: ThemeMode;
   linkColor: string;
   fontSizes: FontSizePreferences;
+  externalAppOverrides?: Record<string, string>;
 }
 
 export const DEFAULT_PREFERENCES: UserPreferences = {
@@ -53,6 +54,15 @@ export const DEFAULT_PREFERENCES: UserPreferences = {
     statusBar: 11,
   },
 };
+
+const EXTERNAL_APP_CATEGORIES: Array<{ key: string; label: string }> = [
+  { key: "powerpoint", label: "PowerPoint (.pptx, .ppt)" },
+  { key: "word", label: "Word (.docx, .doc)" },
+  { key: "excel", label: "Excel (.xlsx, .xls, .csv)" },
+  { key: "pdf", label: "PDF (.pdf)" },
+  { key: "images", label: "Images (.png, .jpg, .gif, .webp)" },
+  { key: "audio", label: "Audio (.wav, .mp3, .m4a, .opus)" },
+];
 
 export const LINK_COLOR_PRESETS: Array<{ label: string; value: string }> = [
   { label: "Blue", value: "#61afef" },
@@ -124,6 +134,15 @@ export function loadPreferences(): UserPreferences {
             DEFAULT_PREFERENCES.fontSizes.statusBar,
           ),
         },
+        externalAppOverrides:
+          parsed.externalAppOverrides && typeof parsed.externalAppOverrides === "object"
+            ? Object.fromEntries(
+                Object.entries(parsed.externalAppOverrides).filter(
+                  (entry): entry is [string, string] =>
+                    typeof entry[0] === "string" && typeof entry[1] === "string" && entry[1].trim() !== "",
+                ),
+              )
+            : undefined,
       };
     }
     // Migrate legacy individual keys if present
@@ -323,6 +342,7 @@ export interface PreferencesModalProps {
   hasExistingMinds?: boolean;
   onBrowseMindsDir?: () => Promise<string | null>;
   onChangeMindsDir?: (newDir: string, moveExisting: boolean) => Promise<void>;
+  onBrowseExternalApp?: (categoryLabel: string) => Promise<string | null>;
   onClose: () => void;
 }
 
@@ -365,6 +385,7 @@ export function PreferencesModal({
   hasExistingMinds = false,
   onBrowseMindsDir,
   onChangeMindsDir,
+  onBrowseExternalApp,
   onClose,
 }: PreferencesModalProps) {
   const [activeGroup, setActiveGroup] = useState<SettingsGroupId>(initialGroup);
@@ -951,6 +972,102 @@ export function PreferencesModal({
                     </label>
                   </div>
                 )}
+
+                <div
+                  style={{
+                    display: "grid",
+                    gap: "8px",
+                    padding: "10px 12px",
+                    borderRadius: "6px",
+                    border: "1px solid var(--bd-border-subtle, #2c313c)",
+                    background: "var(--bd-bg-app, #181a1f)",
+                  }}
+                >
+                  <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                    <span style={{ fontWeight: 600 }}>External Applications (This Machine)</span>
+                    <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                      Optional per-device overrides for &quot;Open in External App&quot;. Leave blank to use the OS default.
+                    </span>
+                  </div>
+                  {EXTERNAL_APP_CATEGORIES.map((cat) => {
+                    const currentVal = preferences.externalAppOverrides?.[cat.key] ?? "";
+                    const setOverride = (val: string) => {
+                      const nextOverrides = { ...(preferences.externalAppOverrides ?? {}) };
+                      const trimmed = val.trim();
+                      if (trimmed) {
+                        nextOverrides[cat.key] = trimmed;
+                      } else {
+                        delete nextOverrides[cat.key];
+                      }
+                      onChangePreferences({
+                        ...preferences,
+                        externalAppOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+                      });
+                    };
+                    return (
+                      <div key={cat.key} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                        <label htmlFor={`pref-ext-app-${cat.key}`} style={{ fontSize: "12px" }}>
+                          {cat.label}
+                        </label>
+                        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                          <input
+                            id={`pref-ext-app-${cat.key}`}
+                            aria-label={`External app for ${cat.label}`}
+                            type="text"
+                            placeholder="System Default"
+                            value={currentVal}
+                            onChange={(e) => setOverride(e.target.value)}
+                            style={{ ...FIELD_STYLE, flex: 1, minWidth: 0, fontSize: "12px" }}
+                          />
+                          {onBrowseExternalApp && (
+                            <button
+                              type="button"
+                              aria-label={`Browse external app for ${cat.label}`}
+                              onClick={() => {
+                                void onBrowseExternalApp(cat.label).then((picked) => {
+                                  if (picked && picked.trim() !== "") {
+                                    setOverride(picked);
+                                  }
+                                });
+                              }}
+                              style={{
+                                background: "var(--bd-bg-control, #2c313c)",
+                                color: "var(--bd-text, #dcdfe4)",
+                                border: "1px solid var(--bd-border-strong, #3e4451)",
+                                borderRadius: "4px",
+                                padding: "5px 10px",
+                                cursor: "pointer",
+                                fontSize: "12px",
+                                flexShrink: 0,
+                              }}
+                            >
+                              Browse…
+                            </button>
+                          )}
+                          {currentVal !== "" && (
+                            <button
+                              type="button"
+                              aria-label={`Reset external app for ${cat.label}`}
+                              onClick={() => setOverride("")}
+                              style={{
+                                background: "transparent",
+                                color: "var(--bd-text-muted, #9da5b4)",
+                                border: "1px solid var(--bd-border-strong, #3e4451)",
+                                borderRadius: "4px",
+                                padding: "5px 8px",
+                                cursor: "pointer",
+                                fontSize: "12px",
+                                flexShrink: 0,
+                              }}
+                            >
+                              Reset
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
               </>
             )}
 

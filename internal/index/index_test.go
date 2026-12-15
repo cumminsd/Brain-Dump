@@ -701,3 +701,33 @@ func TestIndexer_IndexFileSkipsUnchangedMtimeAndSize(t *testing.T) {
 		t.Fatalf("expected 0 extra ReadFile calls on unchanged IndexFile, got %d", sfs.reads-readsAfterFirst)
 	}
 }
+
+func TestIndexer_SkipsOfficeLockFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 15, 13, 45, 0, 0, time.UTC))
+	sfs := &statReadCountingFS{InMemoryMindFS: testkit.NewInMemoryMindFSWithClock(clk)}
+	_ = sfs.WriteFileAtomic(ctx, "assets/powerpoint/~$Deck.pptx", []byte("locked"), ports.WriteScopeUser)
+
+	store, err := index.OpenStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{
+		Store:    store,
+		MindFS:   sfs,
+		Clock:    clk,
+		EventBus: testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if delta, err := idx.IndexFile(ctx, "assets/powerpoint/~$Deck.pptx"); err != nil || delta != nil {
+		t.Fatalf("expected nil delta and nil err for Office lock file, got delta=%+v err=%v", delta, err)
+	}
+	if sfs.reads != 0 {
+		t.Fatalf("expected 0 ReadFile calls for Office lock file, got %d", sfs.reads)
+	}
+}

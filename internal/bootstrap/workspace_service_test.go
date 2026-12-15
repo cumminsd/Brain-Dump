@@ -2946,10 +2946,18 @@ func TestWorkspaceService_AppSettingsUnifiedStorageAndNoAbsoluteWhisperPaths(t *
 
 type fakeExternalFileOpener struct {
 	opened []string
+	apps   []string
 }
 
 func (f *fakeExternalFileOpener) OpenFile(_ context.Context, relPath string) error {
 	f.opened = append(f.opened, relPath)
+	f.apps = append(f.apps, "")
+	return nil
+}
+
+func (f *fakeExternalFileOpener) OpenFileWithApp(_ context.Context, relPath, appPath string) error {
+	f.opened = append(f.opened, relPath)
+	f.apps = append(f.apps, appPath)
 	return nil
 }
 
@@ -2957,6 +2965,7 @@ func TestWorkspaceService_OpenAssetInExternalApp(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 	ws := newTestWorkspaceContainer(t).WorkspaceService
+	ws.SetAppSettingsStore(config.NewAppSettingsStore(t.TempDir()))
 	opener := &fakeExternalFileOpener{}
 	ws.SetExternalFileOpenerFactory(func(string) (assets.ExternalFileOpener, error) {
 		return opener, nil
@@ -2972,9 +2981,25 @@ func TestWorkspaceService_OpenAssetInExternalApp(t *testing.T) {
 	if err := ws.OpenAssetInExternalApp(ctx, imported.RelPath); err != nil {
 		t.Fatalf("OpenAssetInExternalApp failed: %v", err)
 	}
-	if len(opener.opened) != 1 || opener.opened[0] != imported.RelPath {
-		t.Fatalf("expected [%s] opened, got %+v", imported.RelPath, opener.opened)
+	if len(opener.opened) != 1 || opener.opened[0] != imported.RelPath || opener.apps[0] != "" {
+		t.Fatalf("expected [%s] with default app, got opened=%+v apps=%+v", imported.RelPath, opener.opened, opener.apps)
 	}
+
+	// Configure machine-local custom app override for powerpoint and verify it is used.
+	if _, err := ws.SaveUIPreferences(ctx, config.UIPreferences{
+		ExternalAppOverrides: map[string]string{
+			"powerpoint": "/usr/bin/libreoffice",
+		},
+	}); err != nil {
+		t.Fatalf("SaveUIPreferences failed: %v", err)
+	}
+	if err := ws.OpenAssetInExternalApp(ctx, imported.RelPath); err != nil {
+		t.Fatalf("OpenAssetInExternalApp with override failed: %v", err)
+	}
+	if len(opener.apps) != 2 || opener.apps[1] != "/usr/bin/libreoffice" {
+		t.Fatalf("expected custom app /usr/bin/libreoffice, got %+v", opener.apps)
+	}
+
 	// Non-allowlisted executable extension must be rejected.
 	if err := ws.OpenAssetInExternalApp(ctx, "assets/other/run.sh"); err == nil {
 		t.Fatal("expected non-allowlisted extension to fail")

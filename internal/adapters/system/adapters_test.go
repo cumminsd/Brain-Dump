@@ -220,6 +220,41 @@ func TestOSExternalFileOpener_PropagatesRunnerError(t *testing.T) {
 	}
 }
 
+func TestOSExternalFileOpener_OpenFileWithApp(t *testing.T) {
+	t.Parallel()
+	root, _ := filepath.EvalSymlinks(t.TempDir())
+	target := filepath.Join(root, "assets", "powerpoint", "Deck.pptx")
+	_ = os.MkdirAll(filepath.Dir(target), 0o750)
+	_ = os.WriteFile(target, []byte("pptx"), 0o600)
+
+	appBin := filepath.Join(t.TempDir(), "simpress.exe")
+	_ = os.WriteFile(appBin, []byte("exe"), 0o700)
+
+	winRunner := &fakeRunner{}
+	oWin, _ := system.NewOSExternalFileOpenerWithRunner(root, winRunner, "windows")
+	if err := oWin.OpenFileWithApp(context.Background(), "assets/powerpoint/Deck.pptx", appBin); err != nil {
+		t.Fatalf("OpenFileWithApp windows failed: %v", err)
+	}
+	if len(winRunner.calls) != 1 || winRunner.calls[0].name != appBin || len(winRunner.calls[0].args) != 1 || winRunner.calls[0].args[0] != target {
+		t.Fatalf("unexpected windows call: %+v", winRunner.calls)
+	}
+
+	macApp := filepath.Join(t.TempDir(), "Keynote.app")
+	_ = os.MkdirAll(macApp, 0o750)
+	macRunner := &fakeRunner{}
+	oMac, _ := system.NewOSExternalFileOpenerWithRunner(root, macRunner, "darwin")
+	if err := oMac.OpenFileWithApp(context.Background(), "assets/powerpoint/Deck.pptx", macApp); err != nil {
+		t.Fatalf("OpenFileWithApp darwin .app failed: %v", err)
+	}
+	if len(macRunner.calls) != 1 || macRunner.calls[0].name != "open" || macRunner.calls[0].args[0] != "-a" || macRunner.calls[0].args[1] != macApp {
+		t.Fatalf("unexpected darwin call: %+v", macRunner.calls)
+	}
+
+	if err := oWin.OpenFileWithApp(context.Background(), "assets/powerpoint/Deck.pptx", filepath.Join(t.TempDir(), "missing.exe")); err == nil {
+		t.Fatal("expected error for missing custom external app path")
+	}
+}
+
 // ---- LocalVaultSecretStore ----
 
 func newKey(t *testing.T) []byte {

@@ -1172,3 +1172,38 @@ func TestEngine_NoopSyncSkipsReadingCachedBaseSnapshotsAndBinaries(t *testing.T)
 		t.Fatalf("expected 0 reads for cached sync-base snapshot %s, got %d", unchangedBasePath, got)
 	}
 }
+
+func TestEngine_SkipsOfficeLockFiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 15, 13, 45, 0, 0, time.UTC))
+	bucket := memblob.OpenBucket(nil)
+	defer bucket.Close()
+	store, err := remote.NewBlobSyncAdapter(bucket, "mind-lock-skip")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	fs := testkit.NewInMemoryMindFSWithClock(clk)
+	_ = fs.WriteFileAtomic(ctx, "assets/powerpoint/Deck.pptx", []byte("pptx"), ports.WriteScopeUser)
+	_ = fs.WriteFileAtomic(ctx, "assets/powerpoint/~$Deck.pptx", []byte("lock"), ports.WriteScopeUser)
+
+	km, _ := crypto.NewKeyManager(testkit.NewFakeSecretStore(nil))
+	eng, err := sync.NewEngine(sync.EngineDeps{
+		MindFS:     fs,
+		KeyManager: km,
+		Clock:      clk,
+		EventBus:   testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := eng.SyncOnce(ctx, "mind-lock-skip", false, store, nil)
+	if err != nil {
+		t.Fatalf("SyncOnce failed: %v", err)
+	}
+	if res.Uploaded != 1 {
+		t.Fatalf("expected only Deck.pptx uploaded (1), got %+v", res)
+	}
+}

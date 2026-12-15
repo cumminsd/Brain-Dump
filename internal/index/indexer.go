@@ -65,6 +65,9 @@ func shouldSkipIndexPath(relPath string) bool {
 	if clean == "templates" || strings.HasPrefix(clean, "templates/") {
 		return true
 	}
+	if ports.IsTransientLockFile(clean) {
+		return true
+	}
 	base := path.Base(clean)
 	return strings.HasPrefix(base, ".")
 }

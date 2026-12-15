@@ -177,3 +177,11 @@ type WindowEventBus interface {
 type BrowserOpener interface {
 	OpenURL(ctx context.Context, rawURL string) error
 }
+
+// IsTransientLockFile reports whether relPath is an Office/OS temporary lock file
+// (such as Microsoft Office "~$..." or LibreOffice ".~lock....#") that must be
+// ignored during listing, indexing, watching, and syncing.
+func IsTransientLockFile(relPath string) bool {
+	base := path.Base(strings.ReplaceAll(strings.TrimSpace(relPath), "\\", "/"))
+	return strings.HasPrefix(base, "~$") || strings.HasPrefix(base, ".~lock.")
+}

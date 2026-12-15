@@ -88,6 +88,19 @@ export function DocumentViewport({
   const [search, setSearch] = useState("");
   const [pageText, setPageText] = useState<string | null>(null);
   const [expanded, setExpanded] = useState(false);
+  const [reloadCount, setReloadCount] = useState(0);
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const onAssetUpdated = (ev: Event) => {
+      const detail = (ev as CustomEvent<{ path?: string }>).detail;
+      if (detail?.path === relPath) {
+        setReloadCount((c) => c + 1);
+      }
+    };
+    window.addEventListener("braindump:asset-updated", onAssetUpdated);
+    return () => window.removeEventListener("braindump:asset-updated", onAssetUpdated);
+  }, [relPath]);
 
   useEffect(() => {
     let cancelled = false;
@@ -107,7 +120,7 @@ export function DocumentViewport({
       cancelled = true;
       if (loaded) releaseDocument(loaded);
     };
-  }, [relPath, deps]);
+  }, [relPath, deps, reloadCount]);
 
   const update = (patch: Partial<ViewerState>) => {
     const next = { ...state, ...patch };

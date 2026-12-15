@@ -22,6 +22,13 @@ type ExternalFileOpener interface {
 	OpenFile(ctx context.Context, mindRelPath string) error
 }
 
+// CustomAppFileOpener is an optional extension of ExternalFileOpener that launches
+// a Mind file with a user-configured application binary or bundle instead of the OS default.
+type CustomAppFileOpener interface {
+	ExternalFileOpener
+	OpenFileWithApp(ctx context.Context, mindRelPath, appPath string) error
+}
+
 // safeOpenExts is the allowlist of document, image and audio types that may be handed to the
 // OS default handler. Anything else (scripts, shortcuts, HTML/SVG, archives, extensionless
 // files, the "other" category) must be opened by the user outside the app.
@@ -49,6 +56,11 @@ func NewExternalOpenService(fs ports.MindFS, opener ExternalFileOpener) (*Extern
 
 // Open verifies relPath stays inside the Mind, exists, and has an allowlisted extension.
 func (s *ExternalOpenService) Open(ctx context.Context, relPath string) error {
+	return s.OpenWithApp(ctx, relPath, "")
+}
+
+// OpenWithApp verifies relPath and launches it with appPath when non-empty (or the OS default otherwise).
+func (s *ExternalOpenService) OpenWithApp(ctx context.Context, relPath, appPath string) error {
 	clean, err := ports.NormalizeMindPath(relPath, ports.WriteScopeUser, false)
 	if err != nil {
 		return err
@@ -60,6 +72,12 @@ func (s *ExternalOpenService) Open(ctx context.Context, relPath string) error {
 	}
 	if _, err := s.fs.ReadFile(ctx, clean); err != nil {
 		return err
+	}
+	trimmedApp := strings.TrimSpace(appPath)
+	if trimmedApp != "" {
+		if custom, ok := s.opener.(CustomAppFileOpener); ok {
+			return custom.OpenFileWithApp(ctx, clean, trimmedApp)
+		}
 	}
 	return s.opener.OpenFile(ctx, clean)
 }

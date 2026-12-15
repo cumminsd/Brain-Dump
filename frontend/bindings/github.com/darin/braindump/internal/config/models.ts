@@ -37,4 +37,5 @@ export interface UIPreferences {
     "themeMode": string;
     "linkColor": string;
     "fontSizes": UIFontSizes;
+    "externalAppOverrides"?: { [_ in string]?: string } | null;
 }

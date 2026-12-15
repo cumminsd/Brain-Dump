@@ -937,7 +937,8 @@ func (s *WorkspaceService) SetExternalFileOpenerFactory(f func(mindRootDir strin
 	s.fileOpenerFactory = f
 }
 
-// OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application.
+// OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application
+// (or a machine-local custom application configured in Preferences).
 func (s *WorkspaceService) OpenAssetInExternalApp(ctx context.Context, relPath string) error {
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
@@ -957,11 +958,53 @@ func (s *WorkspaceService) OpenAssetInExternalApp(ctx context.Context, relPath s
 	if err != nil {
 		return err
 	}
-	if err := svc.Open(ctx, relPath); err != nil {
+	appOverride := s.externalAppOverrideForPath(relPath)
+	if err := svc.OpenWithApp(ctx, relPath, appOverride); err != nil {
 		s.logger.Error("open asset in external app failed", "mindId", active.Manifest.MindID, "path", relPath, "error", err)
 		return err
 	}
 	return nil
+}
+
+func externalAppCategoryForExt(ext string) string {
+	switch strings.ToLower(strings.TrimSpace(ext)) {
+	case ".pdf":
+		return "pdf"
+	case ".docx", ".doc":
+		return "word"
+	case ".xlsx", ".xls", ".csv":
+		return "excel"
+	case ".pptx", ".ppt":
+		return "powerpoint"
+	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
+		return "images"
+	case ".opus", ".wav", ".mp3", ".m4a":
+		return "audio"
+	default:
+		return ""
+	}
+}
+
+func (s *WorkspaceService) externalAppOverrideForPath(relPath string) string {
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return ""
+	}
+	cfg, err := store.Load()
+	if err != nil || cfg.Preferences == nil || len(cfg.Preferences.ExternalAppOverrides) == 0 {
+		return ""
+	}
+	overrides := cfg.Preferences.ExternalAppOverrides
+	ext := strings.ToLower(path.Ext(strings.TrimRight(strings.TrimSpace(relPath), ". ")))
+	if appPath := strings.TrimSpace(overrides[ext]); appPath != "" {
+		return appPath
+	}
+	if cat := externalAppCategoryForExt(ext); cat != "" {
+		if appPath := strings.TrimSpace(overrides[cat]); appPath != "" {
+			return appPath
+		}
+	}
+	return ""
 }
 
 // CreateNote creates a new Markdown note (if it does not already exist) and returns its document.

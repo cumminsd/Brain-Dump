@@ -550,6 +550,9 @@ func (e *Engine) scanLocalFiles(ctx context.Context, state localSyncState) (map[
 		if entry.RelPath == ".braindump" || strings.HasPrefix(entry.RelPath, ".braindump/") {
 			continue
 		}
+		if ports.IsTransientLockFile(entry.RelPath) {
+			continue
+		}
 		if prev, ok := state.FileStats[entry.RelPath]; ok &&
 			prev.SHA256 != "" &&
 			prev.SizeBytes == entry.SizeBytes &&

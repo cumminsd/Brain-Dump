@@ -326,7 +326,8 @@ export function MoveFile(oldPath: string, newPath: string): $CancellablePromise<
 }
 
 /**
- * OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application.
+ * OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application
+ * (or a machine-local custom application configured in Preferences).
  */
 export function OpenAssetInExternalApp(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(3268148319, relPath);
