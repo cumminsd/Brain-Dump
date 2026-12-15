@@ -6,8 +6,9 @@ import (
 )
 
 const (
-	defaultMaxAttempts = 8
+	defaultMaxAttempts = 12
 	defaultBaseDelay   = 10 * time.Millisecond
+	defaultMaxDelay    = 500 * time.Millisecond
 )
 
 // RenameWithRetry renames oldpath to newpath, retrying briefly on transient Windows AV/indexer file locks.
@@ -37,6 +38,9 @@ func retryOp(maxAttempts int, baseDelay time.Duration, shouldRetry func(error) b
 		}
 		time.Sleep(delay)
 		delay *= 2
+		if delay > defaultMaxDelay {
+			delay = defaultMaxDelay
+		}
 	}
 	return err
 }

@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/darin/braindump/internal/adapters/pathguard"
+	"github.com/darin/braindump/internal/fsutil"
 	"github.com/darin/braindump/internal/ports"
 )
 
@@ -275,7 +276,7 @@ func (s *LocalVaultSecretStore) writeAllLocked(data map[string]string) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("close staging file: %w", err)
 	}
-	if err := os.Rename(tmp, s.filePath); err != nil {
+	if err := fsutil.RenameWithRetry(tmp, s.filePath); err != nil {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("atomic rename: %w", err)
 	}

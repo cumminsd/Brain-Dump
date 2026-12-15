@@ -41,7 +41,8 @@ type SessionManager struct {
 
 	// flushMu serializes Flush end-to-end (take snapshot + write) so a slower, older flush can
 	// never overwrite the result of a newer one.
-	flushMu sync.Mutex
+	flushMu  sync.Mutex
+	wsFileMu sync.Mutex
 
 	mu           sync.Mutex
 	timer        *time.Timer
@@ -117,6 +118,9 @@ func (m *SessionManager) SaveMindWorkspace(ctx context.Context, mindPath string,
 	if strings.TrimSpace(mindPath) == "" {
 		return fmt.Errorf("%w: mindPath must not be empty", ErrInvalidConfig)
 	}
+	m.wsFileMu.Lock()
+	defer m.wsFileMu.Unlock()
+
 	mindFS, err := m.mindFSFactory(mindPath)
 	if err != nil {
 		return fmt.Errorf("open MindFS for workspace save: %w", err)
@@ -138,6 +142,9 @@ func (m *SessionManager) LoadMindWorkspace(ctx context.Context, mindPath string)
 	if strings.TrimSpace(mindPath) == "" {
 		return MindWorkspace{}, fmt.Errorf("%w: mindPath must not be empty", ErrInvalidConfig)
 	}
+	m.wsFileMu.Lock()
+	defer m.wsFileMu.Unlock()
+
 	mindFS, err := m.mindFSFactory(mindPath)
 	if err != nil {
 		return MindWorkspace{}, fmt.Errorf("open MindFS for workspace load: %w", err)
