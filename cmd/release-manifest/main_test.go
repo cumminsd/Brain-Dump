@@ -146,4 +146,24 @@ func TestGenerateAndSignManifest_ErrorBranchesAndHappyPath(t *testing.T) {
 	if parsed.Version != "1.5.0" || len(parsed.Artifacts) != len(releaseArtifacts) {
 		t.Fatalf("unexpected manifest: %+v", parsed)
 	}
+
+	// Optional macOS artifact omitted (while macOS CI builds are disabled): still succeeds for Linux + Windows.
+	noMacDir := t.TempDir()
+	for _, spec := range releaseArtifacts {
+		if spec.optional {
+			continue
+		}
+		if err := os.WriteFile(filepath.Join(noMacDir, spec.filename), []byte("binary-"+spec.goos), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := generateAndSignManifest(manifestOptions{
+		Version: "1.5.0",
+		BaseURL: "https://releases.example.com/v1.5.0/",
+		OutDir:  noMacDir,
+		PrivKey: priv,
+		Now:     now,
+	}); err != nil {
+		t.Fatalf("generateAndSignManifest without optional darwin artifact failed: %v", err)
+	}
 }

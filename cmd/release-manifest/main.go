@@ -22,12 +22,14 @@ type artifactSpec struct {
 	filename string
 	goos     string
 	goarch   string
+	optional bool
 }
 
 var releaseArtifacts = []artifactSpec{
 	{filename: "braindump-linux-amd64", goos: "linux", goarch: "amd64"},
 	{filename: "braindump-windows-amd64.exe", goos: "windows", goarch: "amd64"},
-	{filename: "braindump-darwin-arm64.app.tar.gz", goos: "darwin", goarch: "arm64"},
+	// Temporarily optional while macOS release builds are disabled in .github/workflows/release.yml.
+	{filename: "braindump-darwin-arm64.app.tar.gz", goos: "darwin", goarch: "arm64", optional: true},
 }
 
 type manifestOptions struct {
@@ -77,6 +79,9 @@ func generateAndSignManifest(opts manifestOptions) error {
 		path := filepath.Join(opts.OutDir, spec.filename)
 		data, err := os.ReadFile(path)
 		if err != nil {
+			if spec.optional && errors.Is(err, os.ErrNotExist) {
+				continue
+			}
 			return fmt.Errorf("read artifact %s: %w", spec.filename, err)
 		}
 		sum := sha256.Sum256(data)
