@@ -1350,6 +1350,34 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(latest).toContain("# Renamed Event");
   });
 
+  it("prevents cursor from entering hidden frontmatter unless in sourceMode", () => {
+    const eventMd = [
+      "---",
+      "type: event",
+      "id: evt_abc123",
+      "---",
+      "# New Event",
+      "Body line",
+    ].join("\n");
+    const bodyStart = eventMd.indexOf("# New Event");
+
+    const ref = createRef<MarkdownLiveEditorHandle>();
+    const { rerender } = render(<MarkdownLiveEditor ref={ref} value={eventMd} isEvent={true} sourceMode={false} />);
+    const view = ref.current!.getView()!;
+
+    expect(view.state.selection.main.head).toBeGreaterThanOrEqual(bodyStart);
+
+    view.dispatch({ selection: { anchor: 0 } });
+    expect(view.state.selection.main.head).toBeGreaterThanOrEqual(bodyStart);
+
+    view.dispatch({ selection: { anchor: 5, head: 15 } });
+    expect(view.state.selection.main.from).toBeGreaterThanOrEqual(bodyStart);
+
+    rerender(<MarkdownLiveEditor ref={ref} value={eventMd} isEvent={true} sourceMode={true} />);
+    view.dispatch({ selection: { anchor: 0 } });
+    expect(view.state.selection.main.head).toBe(0);
+  });
+
   it("renders non-editable 50vh overscroll spacer below editor content", () => {
     const { container } = render(
       <MarkdownLiveEditor

@@ -92,4 +92,53 @@ describe("SlideView", () => {
     expect(stage.style.backgroundColor).toBe("rgb(15, 23, 42)");
     expect(within(stage).getByText("Canvas Title")).toHaveStyle({ fontWeight: "700" });
   });
+
+  it("renders connector arrows with SVG markers and preset arrow shapes", () => {
+    render(
+      <SlideView
+        slides={[
+          {
+            paragraphs: ["Next"],
+            images: [],
+            width: 960,
+            height: 540,
+            elements: [
+              {
+                kind: "connector",
+                x1: 96,
+                y1: 270,
+                x2: 384,
+                y2: 270,
+                strokeColor: "#EF4444",
+                strokeWidth: 3,
+                tailEnd: "triangle",
+              },
+              {
+                kind: "shape",
+                x: 50,
+                y: 40,
+                w: 20,
+                h: 15,
+                shapeType: "rightArrow",
+                fillColor: "#2563EB",
+                borderColor: "#111111",
+                borderWidth: 1,
+                paragraphs: [{ align: "center", runs: [{ text: "Next", color: "#FFFFFF" }] }],
+              },
+            ],
+          },
+        ]}
+        current={1}
+        zoom={1}
+        onSelect={() => undefined}
+      />,
+    );
+
+    const stage = screen.getByTestId("slide-stage");
+    const lines = stage.querySelectorAll("line");
+    expect(lines.length).toBeGreaterThanOrEqual(1);
+    expect(stage.querySelector("marker")).not.toBeNull();
+    expect(stage.querySelector("polygon")).not.toBeNull();
+    expect(within(stage).getByText("Next")).toHaveStyle({ color: "rgb(255, 255, 255)" });
+  });
 });

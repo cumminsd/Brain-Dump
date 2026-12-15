@@ -12,6 +12,9 @@ import { Call as $Call, CancellablePromise as $CancellablePromise } from "@wails
 
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as system$0 from "../adapters/system/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as ai$0 from "../ai/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -288,6 +291,13 @@ export function ListFileHistory(relPath: string): $CancellablePromise<$models.Hi
  */
 export function ListFiles(): $CancellablePromise<$models.ExplorerFile[] | null> {
     return $Call.ByID(2424094999);
+}
+
+/**
+ * ListInstalledExternalApps discovers installed desktop applications on the local machine.
+ */
+export function ListInstalledExternalApps(): $CancellablePromise<system$0.InstalledApp[] | null> {
+    return $Call.ByID(2761980633);
 }
 
 /**

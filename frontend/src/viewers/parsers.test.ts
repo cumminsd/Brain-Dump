@@ -160,4 +160,140 @@ describe("parsePptx", () => {
       rows: [{ cells: [{ paragraphs: [{ runs: [{ text: "Cell 1" }] }] }] }],
     });
   });
+
+  it("parses cxnSp arrow connectors, zero-height horizontal lines, preset arrow shapes, and layout/master text styles", async () => {
+    const JSZip = (await import("jszip")).default;
+    const zip = new JSZip();
+    zip.file(
+      "ppt/presentation.xml",
+      `<?xml version="1.0"?>
+      <p:presentation xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+        <p:sldIdLst><p:sldId id="256" r:id="rId1"/></p:sldIdLst>
+        <p:sldSz cx="9144000" cy="5143500"/>
+      </p:presentation>`,
+    );
+    zip.file(
+      "ppt/_rels/presentation.xml.rels",
+      `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slide" Target="slides/slide1.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      "ppt/theme/theme1.xml",
+      `<?xml version="1.0"?><a:theme xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <a:themeElements>
+          <a:clrScheme name="Office">
+            <a:dk1><a:srgbClr val="111111"/></a:dk1>
+            <a:lt1><a:srgbClr val="FFFFFF"/></a:lt1>
+            <a:accent1><a:srgbClr val="2563EB"/></a:accent1>
+          </a:clrScheme>
+          <a:fontScheme name="Office">
+            <a:majorFont><a:latin typeface="Calibri Light"/></a:majorFont>
+            <a:minorFont><a:latin typeface="Calibri"/></a:minorFont>
+          </a:fontScheme>
+        </a:themeElements>
+      </a:theme>`,
+    );
+    zip.file(
+      "ppt/slideMasters/slideMaster1.xml",
+      `<?xml version="1.0"?>
+      <p:sldMaster xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <p:cSld><p:spTree/></p:cSld>
+        <p:txStyles>
+          <p:titleStyle><a:lvl1pPr algn="ctr"><a:defRPr sz="4000" b="1"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill><a:latin typeface="+mj-lt"/></a:defRPr></a:lvl1pPr></p:titleStyle>
+        </p:txStyles>
+      </p:sldMaster>`,
+    );
+    zip.file(
+      "ppt/slideLayouts/slideLayout1.xml",
+      `<?xml version="1.0"?>
+      <p:sldLayout xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <p:cSld><p:spTree>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+            <p:spPr><a:xfrm><a:off x="914400" y="457200"/><a:ext cx="7315200" cy="914400"/></a:xfrm></p:spPr>
+          </p:sp>
+        </p:spTree></p:cSld>
+      </p:sldLayout>`,
+    );
+    zip.file(
+      "ppt/slideLayouts/_rels/slideLayout1.xml.rels",
+      `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideMaster" Target="../slideMasters/slideMaster1.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      "ppt/slides/_rels/slide1.xml.rels",
+      `<?xml version="1.0"?><Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+        <Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/slideLayout" Target="../slideLayouts/slideLayout1.xml"/>
+      </Relationships>`,
+    );
+    zip.file(
+      "ppt/slides/slide1.xml",
+      `<?xml version="1.0"?>
+      <p:sld xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main">
+        <p:cSld><p:spTree>
+          <p:sp>
+            <p:nvSpPr><p:cNvPr id="2" name="Title 1"/><p:nvPr><p:ph type="title"/></p:nvPr></p:nvSpPr>
+            <p:spPr/>
+            <p:txBody><a:p><a:r><a:t>Inherited Title</a:t></a:r></a:p></p:txBody>
+          </p:sp>
+          <p:cxnSp>
+            <p:spPr>
+              <a:xfrm><a:off x="914400" y="2571750"/><a:ext cx="2743200" cy="0"/></a:xfrm>
+              <a:prstGeom prst="straightConnector1"/>
+              <a:ln w="25400"><a:solidFill><a:srgbClr val="EF4444"/></a:solidFill><a:tailEnd type="triangle"/></a:ln>
+            </p:spPr>
+          </p:cxnSp>
+          <p:sp>
+            <p:spPr>
+              <a:xfrm><a:off x="4572000" y="2000000"/><a:ext cx="1828800" cy="914400"/></a:xfrm>
+              <a:prstGeom prst="rightArrow"/>
+            </p:spPr>
+            <p:style>
+              <a:lnRef idx="1"><a:schemeClr val="dk1"/></a:lnRef>
+              <a:fillRef idx="1"><a:schemeClr val="accent1"/></a:fillRef>
+              <a:fontRef idx="minor"><a:schemeClr val="lt1"/></a:fontRef>
+            </p:style>
+            <p:txBody><a:p><a:r><a:t>Next</a:t></a:r></a:p></p:txBody>
+          </p:sp>
+        </p:spTree></p:cSld>
+      </p:sld>`,
+    );
+
+    const slides = await parsePptx(toArrayBuffer(await zip.generateAsync({ type: "uint8array" })));
+    expect(slides).toHaveLength(1);
+    const els = slides[0].elements ?? [];
+    expect(els).toHaveLength(3);
+    expect(els[0]).toMatchObject({
+      kind: "shape",
+      x: 10,
+      w: 80,
+      paragraphs: [
+        {
+          align: "center",
+          runs: [
+            {
+              text: "Inherited Title",
+              bold: true,
+              fontSizePt: 40,
+              color: "#2563EB",
+              fontFamily: "Calibri Light",
+            },
+          ],
+        },
+      ],
+    });
+    expect(els[1]).toMatchObject({
+      kind: "connector",
+      strokeColor: "#EF4444",
+      tailEnd: "triangle",
+    });
+    expect(els[2]).toMatchObject({
+      kind: "shape",
+      shapeType: "rightArrow",
+      fillColor: "#2563EB",
+      paragraphs: [{ runs: [{ text: "Next", color: "#FFFFFF" }] }],
+    });
+  });
 });

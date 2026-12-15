@@ -937,6 +937,11 @@ func (s *WorkspaceService) SetExternalFileOpenerFactory(f func(mindRootDir strin
 	s.fileOpenerFactory = f
 }
 
+// ListInstalledExternalApps discovers installed desktop applications on the local machine.
+func (s *WorkspaceService) ListInstalledExternalApps(_ context.Context) ([]system.InstalledApp, error) {
+	return system.ListInstalledApps()
+}
+
 // OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application
 // (or a machine-local custom application configured in Preferences).
 func (s *WorkspaceService) OpenAssetInExternalApp(ctx context.Context, relPath string) error {

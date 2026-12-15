@@ -317,6 +317,11 @@ export interface AudioProcessingSettings {
 
 export type SettingsGroupId = "general" | "appearance" | "sync" | "ai";
 
+export interface InstalledApp {
+  name: string;
+  path: string;
+}
+
 export interface PreferencesModalProps {
   isOpen: boolean;
   initialGroup?: SettingsGroupId;
@@ -343,6 +348,7 @@ export interface PreferencesModalProps {
   onBrowseMindsDir?: () => Promise<string | null>;
   onChangeMindsDir?: (newDir: string, moveExisting: boolean) => Promise<void>;
   onBrowseExternalApp?: (categoryLabel: string) => Promise<string | null>;
+  onListInstalledApps?: () => Promise<InstalledApp[]>;
   onClose: () => void;
 }
 
@@ -386,6 +392,7 @@ export function PreferencesModal({
   onBrowseMindsDir,
   onChangeMindsDir,
   onBrowseExternalApp,
+  onListInstalledApps,
   onClose,
 }: PreferencesModalProps) {
   const [activeGroup, setActiveGroup] = useState<SettingsGroupId>(initialGroup);
@@ -402,6 +409,24 @@ export function PreferencesModal({
   const [aiApiKey, setAiApiKey] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+  const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
+
+  useEffect(() => {
+    if (!isOpen || !onListInstalledApps) return;
+    let cancelled = false;
+    onListInstalledApps()
+      .then((apps) => {
+        if (!cancelled && Array.isArray(apps)) {
+          setInstalledApps(apps);
+        }
+      })
+      .catch(() => {
+        // Keep manual/browse fallback if discovery fails
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [isOpen, onListInstalledApps]);
 
   useEffect(() => {
     setSttModelDraft(sttStatus?.sttModel ?? "");
@@ -1010,15 +1035,38 @@ export function PreferencesModal({
                           {cat.label}
                         </label>
                         <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                          <input
-                            id={`pref-ext-app-${cat.key}`}
-                            aria-label={`External app for ${cat.label}`}
-                            type="text"
-                            placeholder="System Default"
-                            value={currentVal}
-                            onChange={(e) => setOverride(e.target.value)}
-                            style={{ ...FIELD_STYLE, flex: 1, minWidth: 0, fontSize: "12px" }}
-                          />
+                          {installedApps.length > 0 ? (
+                            <select
+                              id={`pref-ext-app-${cat.key}`}
+                              aria-label={`External app for ${cat.label}`}
+                              value={currentVal}
+                              onChange={(e) => setOverride(e.target.value)}
+                              style={{ ...FIELD_STYLE, flex: 1, minWidth: 0, fontSize: "12px" }}
+                            >
+                              <option value="">System Default</option>
+                              {currentVal !== "" &&
+                                !installedApps.some((app) => app.path === currentVal) && (
+                                  <option value={currentVal}>
+                                    Custom: {currentVal.split(/[/\\]/).pop() || currentVal}
+                                  </option>
+                                )}
+                              {installedApps.map((app) => (
+                                <option key={app.path} value={app.path}>
+                                  {app.name}
+                                </option>
+                              ))}
+                            </select>
+                          ) : (
+                            <input
+                              id={`pref-ext-app-${cat.key}`}
+                              aria-label={`External app for ${cat.label}`}
+                              type="text"
+                              placeholder="System Default"
+                              value={currentVal}
+                              onChange={(e) => setOverride(e.target.value)}
+                              style={{ ...FIELD_STYLE, flex: 1, minWidth: 0, fontSize: "12px" }}
+                            />
+                          )}
                           {onBrowseExternalApp && (
                             <button
                               type="button"

@@ -18,7 +18,7 @@
         PublisherName="CN=My Company"
         PublisherDisplayName="My Company"
         Version="0.1.0.0"
-        PackageDescription="A braindump application">
+        PackageDescription="Brain Dump">
         <Capabilities>
             <Capability Name="runFullTrust" />
             
@@ -26,7 +26,7 @@
         <Applications>
             <Application
                 Id="io.braindump.app"
-                Description="A braindump application"
+                Description="Brain Dump"
                 DisplayName="Brain Dump"
                 ExecutableName="braindump"
                 EntryPoint="Windows.FullTrustApplication">
@@ -43,7 +43,7 @@
             <Framework>false</Framework>
             <DisplayName>Brain Dump</DisplayName>
             <PublisherDisplayName>My Company</PublisherDisplayName>
-            <Description>A braindump application</Description>
+            <Description>Brain Dump</Description>
             <Logo>Assets\AppIcon.png</Logo>
         </Properties>
     </PackageInformation>

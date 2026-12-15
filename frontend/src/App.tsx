@@ -182,6 +182,7 @@ export interface WorkspaceGateway {
   importAsset?: (filename: string, base64Data: string) => Promise<ImportedAssetResult>;
   readAssetBase64?: (relPath: string) => Promise<string>;
   openAssetInExternalApp?: (relPath: string) => Promise<void>;
+  listInstalledExternalApps?: () => Promise<Array<{ name: string; path: string }>>;
   renameNote?: (oldPath: string, newPath: string) => Promise<void>;
   moveFile?: (oldPath: string, newPath: string) => Promise<void>;
   createFolder?: (relDir: string) => Promise<void>;
@@ -1415,10 +1416,11 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         hit?.closest('[data-file-drop-target="true"]') ??
         paneHit?.querySelector('[data-file-drop-target="true"]') ??
         document.querySelector('[data-file-drop-target="true"]');
+      const formattedLinks = ev.links.map(formatDroppedAssetLink);
       target?.dispatchEvent(
         new CustomEvent("braindump:files-dropped", {
           bubbles: true,
-          detail: { x: ev.x, y: ev.y, links: ev.links },
+          detail: { x: ev.x, y: ev.y, links: formattedLinks },
         }),
       );
     });
@@ -2058,6 +2060,18 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     [refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
 
+/** Prepends `!` to dropped `[[asset]]` links when a renderer exists for the file type. */
+function formatDroppedAssetLink(rawLink: string): string {
+  if (rawLink.startsWith("![[")) return rawLink;
+  if (rawLink.startsWith("[[") && rawLink.endsWith("]]")) {
+    const target = rawLink.slice(2, -2);
+    if (detectDocumentKind(target) !== "unsupported") {
+      return `!${rawLink}`;
+    }
+  }
+  return rawLink;
+}
+
 function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
   const parsed = parseDocumentTarget(rawTarget);
   const kind = detectDocumentKind(parsed.relPath);
@@ -2192,7 +2206,10 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       const base64 = arrayBufferToBase64(buffer);
       const imported = await workspaceGateway.importAsset(file.name || "attachment", base64);
       void refreshWorkspaceFilesAndTodos();
-      return { assetPath: imported.relPath, mode: "link" as const };
+      return {
+        assetPath: imported.relPath,
+        mode: detectDocumentKind(imported.relPath) !== "unsupported" ? ("embed" as const) : ("link" as const),
+      };
     },
     [refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
@@ -2230,9 +2247,10 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       if (embed.kind === "internal-asset") {
         const asset = resolveAssetTargetPath(embed.target, workspace?.files ?? []);
         if (asset.kind !== "unsupported") {
-          const mount = document.createElement("div");
+          const mount = document.createElement("div") as HTMLDivElement & { __bdCleanup?: () => void };
           mount.style.margin = "4px 0";
-          createRoot(mount).render(
+          const root = createRoot(mount);
+          root.render(
             <DocumentViewport
               relPath={asset.relPath}
               mode="embed"
@@ -2244,6 +2262,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               onViewerStateChange={() => undefined}
             />,
           );
+          mount.__bdCleanup = () => queueMicrotask(() => root.unmount());
           return mount;
         }
       }
@@ -3374,6 +3393,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             ? (label) => gateway.selectFile!(`Select application for ${label}`)
             : undefined
         }
+        onListInstalledApps={workspaceGateway?.listInstalledExternalApps}
         renderSyncPanel={
           workspaceGateway?.getSyncSettings && workspaceGateway?.saveSyncSettings
             ? () => (

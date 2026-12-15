@@ -390,6 +390,39 @@ describe("pptx", () => {
     await screen.findByText("Updated Slide");
     expect(loadFile).toHaveBeenCalledTimes(2);
   });
+
+  it("reuses cached image URL immediately on remount without a loading flash", async () => {
+    const deps = makeDeps({ "assets/images/cached.png": PNG_1X1.slice().buffer });
+    const loadSpy = vi.spyOn(deps, "loadFile");
+
+    const first = render(
+      <DocumentViewport
+        relPath="assets/images/cached.png"
+        mode="embed"
+        deps={deps}
+        onOpenInNewTab={noop}
+        onOpenInExternalApp={noop}
+        onViewerStateChange={noop}
+      />,
+    );
+    await screen.findByRole("img", { name: "cached.png" });
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+    first.unmount();
+
+    render(
+      <DocumentViewport
+        relPath="assets/images/cached.png"
+        mode="embed"
+        deps={deps}
+        onOpenInNewTab={noop}
+        onOpenInExternalApp={noop}
+        onViewerStateChange={noop}
+      />,
+    );
+    expect(screen.queryByRole("status")).toBeNull();
+    expect(screen.getByRole("img", { name: "cached.png" })).toBeInTheDocument();
+    expect(loadSpy).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe("docx-preview integration (real buffer)", () => {

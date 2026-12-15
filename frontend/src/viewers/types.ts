@@ -47,15 +47,23 @@ export interface SlideTextRun {
   bold?: boolean;
   italic?: boolean;
   underline?: boolean;
+  strike?: boolean;
   fontSizePt?: number;
+  fontFamily?: string;
   color?: string;
 }
 
 export interface SlideParagraph {
   align?: "left" | "center" | "right" | "justify";
   bullet?: boolean;
+  bulletChar?: string;
+  level?: number;
+  spaceBeforePt?: number;
+  spaceAfterPt?: number;
   runs: SlideTextRun[];
 }
+
+export type ArrowEndType = "none" | "triangle" | "stealth" | "arrow" | "diamond" | "oval";
 
 export type SlideElement =
   | {
@@ -64,12 +72,33 @@ export type SlideElement =
       y: number;
       w: number;
       h: number;
+      shapeType?: string;
       fillColor?: string;
+      fillGradient?: string;
       borderColor?: string;
       borderWidth?: number;
       borderRadius?: string;
+      rotationDeg?: number;
+      flipH?: boolean;
+      flipV?: boolean;
+      paddingPx?: { top: number; right: number; bottom: number; left: number };
+      noWrap?: boolean;
       verticalAlign?: "top" | "middle" | "bottom";
       paragraphs: SlideParagraph[];
+    }
+  | {
+      kind: "connector";
+      /** Logical slide-pixel coordinates so markers and stroke widths never distort. */
+      x1: number;
+      y1: number;
+      x2: number;
+      y2: number;
+      points?: Array<{ x: number; y: number }>;
+      strokeColor: string;
+      strokeWidth: number;
+      dashStyle?: "solid" | "dash" | "dot" | "dashDot";
+      headEnd?: ArrowEndType;
+      tailEnd?: ArrowEndType;
     }
   | {
       kind: "image";

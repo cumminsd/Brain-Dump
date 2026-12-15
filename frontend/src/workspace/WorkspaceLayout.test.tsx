@@ -1706,4 +1706,221 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(screen.getByTestId("workspace-tab-a.md")).toBeInTheDocument();
     expect(screen.queryByTestId("workspace-tab-b.md")).not.toBeInTheDocument();
   });
+
+  it("shows the event Title on mouseover for event tabs instead of repeating the date and time", () => {
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Events"
+        mindPath="/tmp/events"
+        timeFormat="12h"
+        files={[
+          {
+            path: "events/2026-12-01T14-50-00.md",
+            name: "2026-12-01T14-50-00.md",
+            isDir: false,
+            title: "Architecture Review",
+          },
+          {
+            path: "Notes/Design.md",
+            name: "Design.md",
+            isDir: false,
+            title: "Design",
+          },
+        ]}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t-event",
+                uri: "events/2026-12-01T14-50-00.md",
+                title: "2026-12-01 2:50 PM",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "t-note",
+                uri: "Notes/Design.md",
+                title: "Design",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    const eventTab = screen.getByTestId("workspace-tab-events/2026-12-01T14-50-00.md");
+    const eventTabButton = within(eventTab).getByRole("button", { name: "2026-12-01 2:50 PM" });
+    expect(eventTabButton).toHaveAttribute("title", "Architecture Review");
+
+    const noteTab = screen.getByTestId("workspace-tab-Notes/Design.md");
+    const noteTabButton = within(noteTab).getByRole("button", { name: "Design" });
+    expect(noteTabButton).toHaveAttribute("title", "Design");
+  });
+
+  it("focuses the pane content rather than the tab button when a tab is opened or selected", async () => {
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Focus"
+        mindPath="/tmp/focus"
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "a.md",
+                title: "A",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "t2",
+                uri: "b.md",
+                title: "B",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        renderTabContent={(tab, controls) => (
+          <div>
+            <button type="button" onClick={() => controls?.openUri("c.md", "C")}>
+              Open C
+            </button>
+            <div key={tab.uri} className="cm-content" contentEditable suppressContentEditableWarning>
+              {`Content for ${tab.uri}`}
+            </div>
+          </div>
+        )}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    const bTabButton = within(screen.getByTestId("workspace-tab-b.md")).getByRole("button", { name: "B" });
+    await waitFor(() => {
+      expect(document.activeElement).toBe(screen.getByText("Content for a.md"));
+    });
+
+    bTabButton.focus();
+    fireEvent.click(bTabButton);
+
+    await waitFor(() => {
+      const bContent = screen.getByText("Content for b.md");
+      expect(document.activeElement).toBe(bContent);
+      expect(document.activeElement).not.toBe(bTabButton);
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Open C" }));
+
+    await waitFor(() => {
+      const cContent = screen.getByText("Content for c.md");
+      expect(document.activeElement).toBe(cContent);
+    });
+  });
+
+  it("closes all other tabs including other pinned tabs via Close All But This in the tab context menu", () => {
+    const onTabClosed = vi.fn();
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="CloseOthers"
+        mindPath="/tmp/closeothers"
+        onTabClosed={onTabClosed}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "pinned.md",
+                title: "Pinned",
+                pinned: true,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "t2",
+                uri: "keep.md",
+                title: "Keep",
+                pinned: false,
+                isActive: false,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+              {
+                tabId: "t3",
+                uri: "other.md",
+                title: "Other",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-keep.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Close All But This/i }));
+
+    expect(screen.getByTestId("workspace-tab-keep.md")).toBeInTheDocument();
+    expect(screen.queryByTestId("workspace-tab-pinned.md")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("workspace-tab-other.md")).not.toBeInTheDocument();
+    expect(onTabClosed).toHaveBeenCalledWith("pinned.md");
+    expect(onTabClosed).toHaveBeenCalledWith("other.md");
+  });
 });

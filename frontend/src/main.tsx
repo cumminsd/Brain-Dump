@@ -69,6 +69,7 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.ImportAsset`, filename, base64Data),
   readAssetBase64: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadAssetBase64`, relPath),
   openAssetInExternalApp: (relPath) => Call.ByName(`${WORKSPACE_SVC}.OpenAssetInExternalApp`, relPath),
+  listInstalledExternalApps: () => Call.ByName(`${WORKSPACE_SVC}.ListInstalledExternalApps`),
   renameNote: (oldPath, newPath) => Call.ByName(`${WORKSPACE_SVC}.RenameNote`, oldPath, newPath),
   moveFile: (oldPath, newPath) => Call.ByName(`${WORKSPACE_SVC}.MoveFile`, oldPath, newPath),
   createFolder: (relDir) => Call.ByName(`${WORKSPACE_SVC}.CreateFolder`, relDir),

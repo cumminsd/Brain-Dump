@@ -361,4 +361,20 @@ describe("Workspace Tab Model & Strict VS Code Tab Rules", () => {
     state = tabReducer(state, { type: "CLOSE_TAB", paneId, tabId: tabA.tabId });
     expect(state.panes[paneId].tabs.find((t) => t.isActive)?.tabId).toBe(tabB.tabId);
   });
+
+  it("closes all other tabs including pinned tabs on CLOSE_OTHER_TABS", () => {
+    let state = createInitialTabModelState();
+    const paneId = state.activePaneId;
+    state = openOrFocusTab(state, { uri: "notes/a.md", title: "a" });
+    state = openOrFocusTab(state, { uri: "notes/b.md", title: "b" });
+    state = openOrFocusTab(state, { uri: "notes/c.md", title: "c" });
+
+    const tabA = state.panes[paneId].tabs.find((t) => t.uri === "notes/a.md")!;
+    const tabB = state.panes[paneId].tabs.find((t) => t.uri === "notes/b.md")!;
+    state = tabReducer(state, { type: "PIN_TAB", paneId, tabId: tabA.tabId });
+
+    state = tabReducer(state, { type: "CLOSE_OTHER_TABS", paneId, tabId: tabB.tabId });
+    expect(state.panes[paneId].tabs.map((t) => t.uri)).toEqual(["notes/b.md"]);
+    expect(state.panes[paneId].tabs[0].isActive).toBe(true);
+  });
 });

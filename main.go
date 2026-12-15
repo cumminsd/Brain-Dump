@@ -297,8 +297,13 @@ func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWin
 		if opts.Geometry.Width > 0 && opts.Geometry.Height > 0 {
 			existing.SetSize(opts.Geometry.Width, opts.Geometry.Height)
 		}
-		existing.Show()
 		existing.SetPosition(targetX, targetY)
+		existing.Show()
+		if !opts.Geometry.Maximized && !opts.Geometry.FullScreen {
+			if ax, ay := existing.Position(); ax != targetX || ay != targetY {
+				existing.SetPosition(targetX, targetY)
+			}
+		}
 		if opts.Geometry.Maximized {
 			existing.Maximise()
 		}
@@ -367,8 +372,12 @@ func (d *wailsWindowDriver) schedulePostShowGeometryCleanup(winID string, win *a
 			ax, ay := win.Position()
 			dx := geom.X - ax
 			dy := geom.Y - ay
-			if (dx != 0 || dy != 0) && dx >= -16 && dx <= 16 && dy >= -64 && dy <= 64 {
-				win.SetPosition(geom.X+dx, geom.Y+dy)
+			if dx != 0 || dy != 0 {
+				if dx >= -16 && dx <= 16 && dy >= -64 && dy <= 64 {
+					win.SetPosition(geom.X+dx, geom.Y+dy)
+				} else {
+					win.SetPosition(geom.X, geom.Y)
+				}
 			}
 		}
 		d.mu.Lock()

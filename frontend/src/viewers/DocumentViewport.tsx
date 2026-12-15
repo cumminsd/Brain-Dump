@@ -32,6 +32,30 @@ const IMAGE_MIME: Record<string, string> = {
   svg: "image/svg+xml",
 };
 
+const imageUrlCache = new WeakMap<ViewerDeps, Map<string, string>>();
+
+function getCachedImageUrl(deps: ViewerDeps, relPath: string): string | undefined {
+  return imageUrlCache.get(deps)?.get(relPath);
+}
+
+function setCachedImageUrl(deps: ViewerDeps, relPath: string, url: string): void {
+  let map = imageUrlCache.get(deps);
+  if (!map) {
+    map = new Map();
+    imageUrlCache.set(deps, map);
+  }
+  map.set(relPath, url);
+}
+
+function invalidateCachedImageUrl(deps: ViewerDeps, relPath: string): void {
+  const map = imageUrlCache.get(deps);
+  const existing = map?.get(relPath);
+  if (existing) {
+    map!.delete(relPath);
+    URL.revokeObjectURL(existing);
+  }
+}
+
 export interface DocumentViewportProps {
   relPath: string;
   /** `embed` = framed in-place viewport; `tab` = full-height tab body. */
@@ -67,8 +91,8 @@ async function loadDocument(relPath: string, deps: ViewerDeps): Promise<LoadedDo
   }
 }
 
-function releaseDocument(document: LoadedDocument): void {
-  if (document.kind === "image") URL.revokeObjectURL(document.url);
+function releaseDocument(document: LoadedDocument, preserveCachedImage = false): void {
+  if (document.kind === "image" && !preserveCachedImage) URL.revokeObjectURL(document.url);
   if (document.kind === "pdf") document.doc.destroy();
 }
 
@@ -83,7 +107,15 @@ export function DocumentViewport({
   onOpenInExternalApp,
   onViewerStateChange,
 }: DocumentViewportProps) {
-  const [load, setLoad] = useState<LoadState>({ status: "loading" });
+  const [load, setLoad] = useState<LoadState>(() => {
+    if (detectDocumentKind(relPath) === "image") {
+      const cachedUrl = getCachedImageUrl(deps, relPath);
+      if (cachedUrl) {
+        return { status: "ready", document: { kind: "image", url: cachedUrl } };
+      }
+    }
+    return { status: "loading" };
+  });
   const [state, setState] = useState<ViewerState>(initialState ?? {});
   const [search, setSearch] = useState("");
   const [pageText, setPageText] = useState<string | null>(null);
@@ -95,20 +127,31 @@ export function DocumentViewport({
     const onAssetUpdated = (ev: Event) => {
       const detail = (ev as CustomEvent<{ path?: string }>).detail;
       if (detail?.path === relPath) {
+        invalidateCachedImageUrl(deps, relPath);
         setReloadCount((c) => c + 1);
       }
     };
     window.addEventListener("braindump:asset-updated", onAssetUpdated);
     return () => window.removeEventListener("braindump:asset-updated", onAssetUpdated);
-  }, [relPath]);
+  }, [deps, relPath]);
 
   useEffect(() => {
+    if (reloadCount === 0 && detectDocumentKind(relPath) === "image") {
+      const cachedUrl = getCachedImageUrl(deps, relPath);
+      if (cachedUrl) {
+        setLoad({ status: "ready", document: { kind: "image", url: cachedUrl } });
+        return undefined;
+      }
+    }
     let cancelled = false;
     let loaded: LoadedDocument | undefined;
     setLoad({ status: "loading" });
     loadDocument(relPath, deps).then(
       (document) => {
         if (cancelled) return releaseDocument(document);
+        if (document.kind === "image") {
+          setCachedImageUrl(deps, relPath, document.url);
+        }
         loaded = document;
         setLoad({ status: "ready", document });
       },
@@ -118,7 +161,7 @@ export function DocumentViewport({
     );
     return () => {
       cancelled = true;
-      if (loaded) releaseDocument(loaded);
+      if (loaded) releaseDocument(loaded, loaded.kind === "image");
     };
   }, [relPath, deps, reloadCount]);
 

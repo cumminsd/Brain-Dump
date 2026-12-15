@@ -9,11 +9,32 @@ export interface ImageViewProps {
   width?: number;
 }
 
+const imageAspectRatioCache = new Map<string, string>();
+
 export function ImageView({ url, alt, zoom, width }: ImageViewProps) {
-  const style = { width: width === undefined ? `${zoom * 100}%` : `${width * zoom}px` };
+  const cachedRatio = imageAspectRatioCache.get(url);
+  const style: React.CSSProperties = {
+    width: width === undefined ? `${zoom * 100}%` : `${width * zoom}px`,
+    ...(cachedRatio ? { aspectRatio: cachedRatio } : {}),
+  };
   return (
     <div className="bd-scroll">
-      <img src={url} alt={alt} style={style} className="bd-image" />
+      <img
+        src={url}
+        alt={alt}
+        style={style}
+        className="bd-image"
+        onLoad={(ev) => {
+          const img = ev.currentTarget;
+          if (img.naturalWidth > 0 && img.naturalHeight > 0) {
+            const ratio = `${img.naturalWidth} / ${img.naturalHeight}`;
+            imageAspectRatioCache.set(url, ratio);
+            if (!img.style.aspectRatio) {
+              img.style.aspectRatio = ratio;
+            }
+          }
+        }}
+      />
     </div>
   );
 }

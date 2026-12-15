@@ -65,6 +65,12 @@ function overlapsAny(start: number, end: number, spans: ReadonlyArray<[number, n
 }
 
 const hidden = Decoration.replace({});
+const measuredEmbedHeights = new Map<string, number>();
+
+type EmbedDomWithCleanup = HTMLElement & {
+  __bdObserver?: ResizeObserver;
+  __bdCleanup?: () => void;
+};
 
 class EmbedWidget extends WidgetType {
   constructor(
@@ -73,16 +79,53 @@ class EmbedWidget extends WidgetType {
   ) {
     super();
   }
+  private cacheKey(): string {
+    return `${this.embed.kind}:${this.embed.target}:${this.embed.width ?? ""}`;
+  }
+  get estimatedHeight(): number {
+    return measuredEmbedHeights.get(this.cacheKey()) ?? 240;
+  }
   eq(other: EmbedWidget): boolean {
     const a = this.embed;
     const b = other.embed;
     return a.kind === b.kind && a.target === b.target && a.title === b.title && a.width === b.width;
   }
   toDOM(): HTMLElement {
-    const wrapper = document.createElement("span");
+    const wrapper = document.createElement("span") as EmbedDomWithCleanup;
     wrapper.className = "cm-bd-embed";
-    wrapper.appendChild(this.render(this.embed));
+    wrapper.style.display = "block";
+    const key = this.cacheKey();
+    const cachedHeight = measuredEmbedHeights.get(key);
+    if (cachedHeight && cachedHeight > 40) {
+      wrapper.style.minHeight = `${cachedHeight}px`;
+    }
+    const content = this.render(this.embed);
+    wrapper.appendChild(content);
+    if (typeof ResizeObserver !== "undefined") {
+      const obs = new ResizeObserver(() => {
+        const h = Math.round(wrapper.getBoundingClientRect().height);
+        if (h > 40) {
+          if (measuredEmbedHeights.size > 500 && !measuredEmbedHeights.has(key)) {
+            const firstKey = measuredEmbedHeights.keys().next().value;
+            if (firstKey !== undefined) measuredEmbedHeights.delete(firstKey);
+          }
+          measuredEmbedHeights.set(key, h);
+          if (wrapper.style.minHeight) {
+            wrapper.style.minHeight = "";
+          }
+        }
+      });
+      obs.observe(wrapper);
+      wrapper.__bdObserver = obs;
+    }
     return wrapper;
+  }
+  destroy(dom: HTMLElement): void {
+    const el = dom as EmbedDomWithCleanup;
+    el.__bdObserver?.disconnect();
+    delete el.__bdObserver;
+    const child = el.firstElementChild as EmbedDomWithCleanup | null;
+    child?.__bdCleanup?.();
   }
   // Embedded viewers handle their own pointer and keyboard events.
   ignoreEvent(): boolean {

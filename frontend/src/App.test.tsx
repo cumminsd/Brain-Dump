@@ -1127,7 +1127,7 @@ describe("Brain Dump Workspace Shell", () => {
     expect(dropEvent.defaultPrevented).toBe(true);
     await waitFor(() => {
       expect(importAsset).toHaveBeenCalledWith("photo.png", "iVBORw==");
-      expect(cmContent.textContent).toContain("[[assets/images/photo.png]]");
+      expect(cmContent.textContent).toContain("![[assets/images/photo.png]]");
     });
   });
 
@@ -1190,12 +1190,19 @@ describe("Brain Dump Workspace Shell", () => {
         windowId: "main",
         x: 0,
         y: 0,
-        links: ["[[assets/images/dropped.png]]"],
+        links: [
+          "[[assets/images/dropped.png]]",
+          "[[assets/pdfs/spec.pdf]]",
+          "[[assets/other/archive.zip]]",
+        ],
       });
     });
 
     await waitFor(() => {
-      expect(cmContent.textContent).toContain("[[assets/images/dropped.png]]");
+      expect(cmContent.textContent).toContain("dropped.png");
+      expect(cmContent.textContent).toContain("spec.pdf");
+      expect(cmContent.textContent).toContain("[[assets/other/archive.zip]]");
+      expect(cmContent.textContent).not.toContain("![[assets/other/archive.zip]]");
     });
   });
 
@@ -1281,7 +1288,7 @@ describe("Brain Dump Workspace Shell", () => {
       });
 
       await waitFor(() => {
-        expect(cmContent.textContent).toContain("Body text[[assets/images/below.png]]");
+        expect(cmContent.textContent).toContain("Body text![[assets/images/below.png]]");
       });
     } finally {
       rectSpy.mockRestore();

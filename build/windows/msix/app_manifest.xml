@@ -16,7 +16,7 @@
   <Properties>
     <DisplayName>Brain Dump</DisplayName>
     <PublisherDisplayName>My Company</PublisherDisplayName>
-    <Description>A braindump application</Description>
+    <Description>Brain Dump</Description>
     <Logo>Assets\StoreLogo.png</Logo>
   </Properties>
   
@@ -32,7 +32,7 @@
     <Application Id="io.braindump.app" Executable="braindump" EntryPoint="Windows.FullTrustApplication">
       <uap:VisualElements
         DisplayName="Brain Dump"
-        Description="A braindump application"
+        Description="Brain Dump"
         BackgroundColor="transparent"
         Square150x150Logo="Assets\Square150x150Logo.png"
         Square44x44Logo="Assets\Square44x44Logo.png">

@@ -71,6 +71,7 @@ export type TabModelAction =
   | { type: "UNPIN_TAB"; paneId: string; tabId: string }
   | { type: "CLOSE_TAB"; paneId: string; tabId: string; force?: boolean }
   | { type: "CLOSE_ALL_UNPINNED"; paneId: string }
+  | { type: "CLOSE_OTHER_TABS"; paneId: string; tabId: string }
   | {
       type: "UPDATE_VIEWPORT";
       paneId: string;
@@ -651,6 +652,28 @@ export function closeAllUnpinnedTabs(
   );
 }
 
+export function closeOtherTabs(
+  state: WorkspaceTabModelState,
+  paneId: string,
+  keepTabId: string,
+): WorkspaceTabModelState {
+  const pane = state.panes[paneId];
+  if (!pane) return state;
+  const kept = pane.tabs.find((t) => t.tabId === keepTabId);
+  if (!kept) return state;
+  return {
+    ...state,
+    activePaneId: paneId,
+    panes: {
+      ...state.panes,
+      [paneId]: {
+        ...pane,
+        tabs: [{ ...kept, isActive: true }],
+      },
+    },
+  };
+}
+
 export function updateTabViewport(
   state: WorkspaceTabModelState,
   paneId: string,
@@ -1047,6 +1070,8 @@ export function tabReducer(
       return closeTab(state, action.paneId, action.tabId, { force: action.force });
     case "CLOSE_ALL_UNPINNED":
       return closeAllUnpinnedTabs(state, action.paneId);
+    case "CLOSE_OTHER_TABS":
+      return closeOtherTabs(state, action.paneId, action.tabId);
     case "UPDATE_VIEWPORT":
       return updateTabViewport(state, action.paneId, action.tabId, action.patch);
     case "APPLY_FILE_MOVE":

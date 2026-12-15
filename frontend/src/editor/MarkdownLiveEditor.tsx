@@ -387,35 +387,74 @@ function findProtectedFrontmatterEnd(state: EditorState): number {
   return fmEnd + (nl ? nl[0].length : 0);
 }
 
-const hiddenFrontmatterProtectionFilter = EditorState.transactionFilter.of((tr) => {
-  if (!tr.docChanged || tr.annotation(externalValue)) {
-    return tr;
-  }
-  const protectedEnd = findProtectedFrontmatterEnd(tr.startState);
-  if (protectedEnd <= 0) {
-    return tr;
-  }
-  const kept: { from: number; to: number; insert: string }[] = [];
-  let modified = false;
-  tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    if (toA <= protectedEnd) {
-      modified = true;
-      return;
-    }
-    if (fromA < protectedEnd) {
-      modified = true;
-      kept.push({ from: protectedEnd, to: toA, insert: inserted.toString() });
-      return;
-    }
-    kept.push({ from: fromA, to: toA, insert: inserted.toString() });
+function clampSelectionToBody(state: EditorState, selection: EditorSelection): EditorSelection | null {
+  const protectedEnd = findProtectedFrontmatterEnd(state);
+  if (protectedEnd <= 0) return null;
+  let changed = false;
+  const clampedRanges = selection.ranges.map((r) => {
+    if (r.anchor >= protectedEnd && r.head >= protectedEnd) return r;
+    changed = true;
+    return EditorSelection.range(
+      Math.max(protectedEnd, r.anchor),
+      Math.max(protectedEnd, r.head),
+    );
   });
-  if (!modified) {
-    return tr;
+  return changed ? EditorSelection.create(clampedRanges, selection.mainIndex) : null;
+}
+
+const hiddenFrontmatterProtectionFilter = EditorState.transactionFilter.of((tr) => {
+  if (tr.docChanged && !tr.annotation(externalValue)) {
+    const protectedEnd = findProtectedFrontmatterEnd(tr.startState);
+    if (protectedEnd > 0) {
+      const kept: { from: number; to: number; insert: string }[] = [];
+      let modified = false;
+      tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+        if (toA <= protectedEnd) {
+          modified = true;
+          return;
+        }
+        if (fromA < protectedEnd) {
+          modified = true;
+          kept.push({ from: protectedEnd, to: toA, insert: inserted.toString() });
+          return;
+        }
+        kept.push({ from: fromA, to: toA, insert: inserted.toString() });
+      });
+      if (modified) {
+        if (kept.length === 0) {
+          const clamped = clampSelectionToBody(tr.startState, tr.selection ?? tr.startState.selection);
+          return clamped ? [{ selection: clamped }] : [];
+        }
+        const nextTr = tr.startState.update({
+          changes: kept,
+          selection: tr.selection,
+          effects: tr.effects,
+          scrollIntoView: tr.scrollIntoView,
+        });
+        const clamped = clampSelectionToBody(nextTr.state, nextTr.state.selection);
+        if (clamped) {
+          return tr.startState.update({
+            changes: kept,
+            selection: clamped,
+            effects: tr.effects,
+            scrollIntoView: tr.scrollIntoView,
+          });
+        }
+        return [nextTr];
+      }
+    }
   }
-  if (kept.length === 0) {
-    return [];
+  const clamped = clampSelectionToBody(tr.state, tr.state.selection);
+  if (clamped) {
+    return tr.startState.update({
+      changes: tr.changes,
+      selection: clamped,
+      effects: tr.effects,
+      scrollIntoView: tr.scrollIntoView,
+      annotations: tr.annotation(externalValue) ? externalValue.of(true) : undefined,
+    });
   }
-  return [tr.startState.update({ changes: kept })];
+  return tr;
 });
 
 const hiddenFrontmatterField = StateField.define<DecorationSet>({
@@ -878,6 +917,16 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
         }),
       });
       viewRef.current = view;
+      if (!initial.sourceMode) {
+        const clamped = clampSelectionToBody(view.state, view.state.selection);
+        if (clamped) {
+          view.dispatch({ selection: clamped });
+        }
+      }
+      const hostPaneBody = parent.closest('[data-testid^="workspace-pane-body-"]');
+      if (hostPaneBody && document.activeElement === hostPaneBody) {
+        view.contentDOM.focus({ preventScroll: true });
+      }
       const onNativeFilesDropped = (ev: Event) => {
         const detail = (ev as CustomEvent<{ x: number; y: number; links: string[] }>).detail;
         if (!detail?.links?.length) return;
@@ -1039,7 +1088,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       if (!view) return;
       const isLight = props.themeMode === "light";
       const isSource = Boolean(isSourceMode);
+      const clamped = !isSource ? clampSelectionToBody(view.state, view.state.selection) : null;
       view.dispatch({
+        ...(clamped ? { selection: clamped } : {}),
         effects: [
           themeCompartmentRef.current.reconfigure(getEditorTheme(isLight, isSource)),
           frontmatterCompartmentRef.current.reconfigure(

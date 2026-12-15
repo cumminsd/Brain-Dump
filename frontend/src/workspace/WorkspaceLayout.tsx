@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useLayoutEffect, useReducer, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef, useState, type FormEvent, type MutableRefObject, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
 import {
   createInitialTabModelState,
@@ -26,7 +26,12 @@ import {
   type NoteBacklinkItem,
 } from "./BacklinksHistoryDrawer";
 import { RichStatusBar, type RichStatusBarProps } from "./RichStatusBar";
-import { formatFileDisplayName, fromDatetimeLocalValue, type TimeFormat } from "../features/dateHelpers";
+import {
+  formatFileDisplayName,
+  fromDatetimeLocalValue,
+  normalizeDisplayPath,
+  type TimeFormat,
+} from "../features/dateHelpers";
 import { QuickSwitcherModal } from "../features/QuickSwitcherModal";
 import { ShortcutsModal } from "../features/ShortcutsModal";
 import { useModalFocusGuard } from "../features/useModalFocusGuard";
@@ -227,6 +232,7 @@ function PaneBody({
   return (
     <div
       ref={scrollRef}
+      tabIndex={-1}
       data-testid={`workspace-pane-body-${paneId}`}
       onScroll={(ev) => {
         if (!activeTabId) return;
@@ -250,6 +256,7 @@ function PaneBody({
         padding: "4px 0 0 0",
         overflowY: "auto",
         minHeight: 0,
+        outline: "none",
         pointerEvents: disablePointerEvents ? "none" : undefined,
       }}
     >
@@ -689,8 +696,45 @@ export function WorkspaceLayout({
   const activePane = tabState.panes[tabState.activePaneId];
   const activeTab = activePane?.tabs.find((t) => t.isActive) ?? null;
   const activeUri = activeTab?.uri ?? null;
+  const activeTabId = activeTab?.tabId ?? null;
+
+  const focusPaneContent = useCallback((paneId: string) => {
+    if (document.querySelector('[role="dialog"]')) return;
+    const paneBody = document.querySelector<HTMLElement>(`[data-testid="workspace-pane-body-${paneId}"]`);
+    if (!paneBody) return;
+    const editorEl = paneBody.querySelector<HTMLElement>('.cm-content[contenteditable="true"], [contenteditable="true"]');
+    if (editorEl) {
+      editorEl.focus({ preventScroll: true });
+      return;
+    }
+    paneBody.focus({ preventScroll: true });
+  }, []);
+
+  useEffect(() => {
+    if (!activeTabId) return;
+    focusPaneContent(tabState.activePaneId);
+  }, [activeTabId, focusPaneContent, tabState.activePaneId]);
+  const fileTitleByPath = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const f of files) {
+      if (!f.isDir && f.title?.trim()) {
+        map.set(normalizeDisplayPath(f.path), f.title.trim());
+      }
+    }
+    return map;
+  }, [files]);
   const getDisplayTabTitle = (tab: WorkspaceTab): string =>
     formatFileDisplayName(tab.uri, { title: tab.title, timeFormat });
+  const getTabTooltip = (tab: WorkspaceTab): string => {
+    const clean = normalizeDisplayPath(tab.uri);
+    if (clean.startsWith("events/")) {
+      const eventTitle = fileTitleByPath.get(clean);
+      if (eventTitle) {
+        return eventTitle;
+      }
+    }
+    return getDisplayTabTitle(tab);
+  };
 
   const handleUndockPane = async (paneId: string, tabIds?: string[]) => {
     const pane = tabState.panes[paneId];
@@ -1007,6 +1051,7 @@ export function WorkspaceLayout({
               onClick={(ev) => {
                 ev.stopPropagation();
                 dispatch({ type: "ACTIVATE_TAB", paneId, tabId: tab.tabId });
+                requestAnimationFrame(() => focusPaneContent(paneId));
               }}
               onContextMenu={(ev) => {
                 ev.preventDefault();
@@ -1087,10 +1132,11 @@ export function WorkspaceLayout({
             >
               <button
                 type="button"
-                title={getDisplayTabTitle(tab)}
+                title={getTabTooltip(tab)}
                 onClick={(ev) => {
                   ev.stopPropagation();
                   dispatch({ type: "ACTIVATE_TAB", paneId, tabId: tab.tabId });
+                  requestAnimationFrame(() => focusPaneContent(paneId));
                 }}
                 style={{
                   background: "transparent",
@@ -1786,6 +1832,38 @@ export function WorkspaceLayout({
             }}
           >
             Close Unpinned Tabs
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onClick={() => {
+              const target = tabContextMenu;
+              setTabContextMenu(null);
+              const otherTabs = tabState.panes[target.paneId]?.tabs.filter(
+                (t) => t.tabId !== target.tab.tabId,
+              ) ?? [];
+              dispatch({
+                type: "CLOSE_OTHER_TABS",
+                paneId: target.paneId,
+                tabId: target.tab.tabId,
+              });
+              for (const closed of otherTabs) {
+                onTabClosed?.(closed.uri);
+              }
+              requestAnimationFrame(() => focusPaneContent(target.paneId));
+            }}
+            style={{
+              background: "transparent",
+              color: "var(--bd-text, #dcdfe4)",
+              border: "none",
+              borderRadius: "4px",
+              padding: "6px 10px",
+              textAlign: "left",
+              cursor: "pointer",
+              fontSize: "inherit",
+            }}
+          >
+            Close All But This
           </button>
           <div
             role="separator"

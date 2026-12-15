@@ -58,10 +58,11 @@ jobs:
             goos: windows
             arch: amd64
             artifact: braindump-windows-amd64.exe
-          - os: macos-latest
-            goos: darwin
-            arch: arm64
-            artifact: braindump-darwin-arm64.app.tar.gz
+          # Temporarily disabled while testing Windows/Linux; uncomment to re-enable macOS release builds.
+          # - os: macos-latest
+          #   goos: darwin
+          #   arch: arm64
+          #   artifact: braindump-darwin-arm64.app.tar.gz
 
     steps:
       - name: Checkout repository

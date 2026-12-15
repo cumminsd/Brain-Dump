@@ -473,4 +473,36 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       );
     });
   });
+
+  it("populates an installed apps dropdown when onListInstalledApps returns entries", async () => {
+    const onChangePreferences = vi.fn();
+    const onListInstalledApps = vi.fn().mockResolvedValue([
+      { name: "LibreOffice Impress", path: "C:\\Program Files\\LibreOffice\\program\\simpress.exe" },
+      { name: "Microsoft PowerPoint", path: "C:\\Program Files\\Microsoft Office\\POWERPNT.EXE" },
+    ]);
+
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="general"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={onChangePreferences}
+        onListInstalledApps={onListInstalledApps}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const select = await screen.findByRole("combobox", { name: /External app for PowerPoint/i });
+    fireEvent.change(select, {
+      target: { value: "C:\\Program Files\\Microsoft Office\\POWERPNT.EXE" },
+    });
+
+    expect(onChangePreferences).toHaveBeenCalledWith(
+      expect.objectContaining({
+        externalAppOverrides: {
+          powerpoint: "C:\\Program Files\\Microsoft Office\\POWERPNT.EXE",
+        },
+      }),
+    );
+  });
 });
