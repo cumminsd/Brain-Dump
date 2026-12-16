@@ -7,6 +7,8 @@ export interface UseNoteBuffersOptions {
   onError: (msg: string | null) => void;
   onEventSaved?: (relPath: string) => void;
   onAfterSave?: (relPath: string) => Promise<void> | void;
+  isVirtualPath?: (relPath: string) => boolean;
+  formatTitle?: (relPath: string) => string;
 }
 
 export function useNoteBuffers({
@@ -15,6 +17,8 @@ export function useNoteBuffers({
   onError,
   onEventSaved,
   onAfterSave,
+  isVirtualPath,
+  formatTitle,
 }: UseNoteBuffersOptions) {
   const [noteBuffers, setNoteBuffers] = useState<Record<string, string>>({});
   const [loadedNotes, setLoadedNotes] = useState<Record<string, boolean>>({});
@@ -64,6 +68,11 @@ export function useNoteBuffers({
     };
   }, [saveNote]);
 
+  const isVirtualPathRef = useRef(isVirtualPath);
+  isVirtualPathRef.current = isVirtualPath;
+  const formatTitleRef = useRef(formatTitle);
+  formatTitleRef.current = formatTitle;
+
   const ensureNoteLoaded = useCallback(
     (relPath: string) => {
       if (
@@ -84,6 +93,15 @@ export function useNoteBuffers({
           setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
         })
         .catch((err: unknown) => {
+          if (isVirtualPathRef.current?.(relPath)) {
+            const stem = relPath.split("/").pop()?.replace(/\.md$/i, "") ?? relPath;
+            const title = formatTitleRef.current?.(relPath) ?? stem;
+            failedNotesRef.current.delete(relPath);
+            loadedNotesRef.current[relPath] = true;
+            setLoadedNotes((prev) => ({ ...prev, [relPath]: true }));
+            setNoteBuffers((prev) => ({ ...prev, [relPath]: `# ${title}\n` }));
+            return;
+          }
           failedNotesRef.current.add(relPath);
           loadedNotesRef.current[relPath] = false;
           setLoadedNotes((prev) => ({ ...prev, [relPath]: false }));

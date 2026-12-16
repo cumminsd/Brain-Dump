@@ -86,6 +86,130 @@ func (s *Service) MoveOrRename(ctx context.Context, mindFS ports.MindFS, oldRelP
 	return ev, nil
 }
 
+// MergeNotes appends sourceRelPath's body into targetRelPath, rewrites all incoming links
+// across the Mind to point to targetRelPath, removes sourceRelPath, and emits TopicRefactorMoved.
+func (s *Service) MergeNotes(ctx context.Context, mindFS ports.MindFS, sourceRelPath, targetRelPath string) (MovedEvent, error) {
+	if s == nil || s.eventBus == nil {
+		return MovedEvent{}, ErrNilEventBus
+	}
+	if mindFS == nil {
+		return MovedEvent{}, ErrNilMindFS
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	srcClean, err := ports.NormalizeMindPath(sourceRelPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	dstClean, err := ports.NormalizeMindPath(targetRelPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	if isHiddenMetadataPath(srcClean) || isHiddenMetadataPath(dstClean) ||
+		strings.HasPrefix(srcClean, "events/") || strings.HasPrefix(dstClean, "events/") ||
+		!strings.HasSuffix(strings.ToLower(srcClean), ".md") ||
+		!strings.HasSuffix(strings.ToLower(dstClean), ".md") ||
+		srcClean == dstClean {
+		return MovedEvent{}, ErrInvalidMoveTarget
+	}
+
+	srcRaw, err := mindFS.ReadFile(ctx, srcClean)
+	if err != nil {
+		return MovedEvent{}, fmt.Errorf("read %s: %w", srcClean, err)
+	}
+	dstRaw, err := mindFS.ReadFile(ctx, dstClean)
+	if err != nil {
+		return MovedEvent{}, fmt.Errorf("read %s: %w", dstClean, err)
+	}
+
+	merged := mergeNoteContents(string(srcRaw), srcClean, string(dstRaw))
+	if err := mindFS.WriteFileAtomic(ctx, dstClean, []byte(merged), ports.WriteScopeUser); err != nil {
+		return MovedEvent{}, fmt.Errorf("write %s: %w", dstClean, err)
+	}
+
+	entries, err := mindFS.ListFiles(ctx)
+	if err != nil {
+		return MovedEvent{}, fmt.Errorf("list Mind files: %w", err)
+	}
+	allPaths := make([]string, 0, len(entries))
+	mdTargets := make([]string, 0, len(entries))
+	for _, e := range entries {
+		allPaths = append(allPaths, e.RelPath)
+		if e.RelPath != srcClean && strings.HasSuffix(strings.ToLower(e.RelPath), ".md") {
+			mdTargets = append(mdTargets, e.RelPath)
+		}
+	}
+
+	moveMap := map[string]string{srcClean: dstClean}
+	plan := movePlan{
+		oldClean:  srcClean,
+		newClean:  dstClean,
+		moveMap:   moveMap,
+		mdTargets: mdTargets,
+		idx:       buildMindLinkIndex(allPaths),
+		needles:   buildFastFilterNeedles(moveMap),
+	}
+
+	mutations, err := computeMutations(ctx, mindFS, plan)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	rewrittenFiles, err := applyMutations(ctx, mindFS, mutations, nil)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	if err := mindFS.Remove(ctx, srcClean, ports.WriteScopeUser); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
+		return MovedEvent{}, fmt.Errorf("remove %s: %w", srcClean, err)
+	}
+
+	ev := MovedEvent{OldPath: srcClean, NewPath: dstClean, RewrittenFiles: rewrittenFiles}
+	s.eventBus.Emit(TopicRefactorMoved, ev)
+	return ev, nil
+}
+
+func mergeNoteContents(srcContent, srcRelPath, dstContent string) string {
+	srcNorm := strings.ReplaceAll(srcContent, "\r\n", "\n")
+	dstNorm := strings.ReplaceAll(dstContent, "\r\n", "\n")
+
+	// Strip managed events footer from source before merging.
+	if markerIdx := strings.Index(srcNorm, "\n<!-- braindump:events:start -->"); markerIdx >= 0 {
+		srcNorm = srcNorm[:markerIdx]
+	} else if footerIdx := strings.Index(srcNorm, "\n---\n\n## Events\n"); footerIdx >= 0 {
+		srcNorm = srcNorm[:footerIdx]
+	}
+
+	srcStem := strings.TrimSuffix(path.Base(srcRelPath), ".md")
+	srcLines := strings.Split(strings.TrimSpace(srcNorm), "\n")
+	if len(srcLines) > 0 && strings.EqualFold(strings.TrimSpace(srcLines[0]), "# "+srcStem) {
+		srcLines = srcLines[1:]
+	}
+	srcBody := strings.TrimSpace(strings.Join(srcLines, "\n"))
+	if srcBody == "" {
+		return dstNorm
+	}
+
+	// Insert source body before destination's events footer if present.
+	splitIdx := strings.Index(dstNorm, "\n<!-- braindump:events:start -->")
+	if splitIdx < 0 {
+		splitIdx = strings.Index(dstNorm, "\n---\n\n## Events\n")
+	}
+	if splitIdx >= 0 {
+		head := strings.TrimRight(dstNorm[:splitIdx], "\n")
+		tail := dstNorm[splitIdx:]
+		if head == "" {
+			return srcBody + "\n" + tail
+		}
+		return head + "\n\n" + srcBody + "\n" + tail
+	}
+
+	trimmedDst := strings.TrimRight(dstNorm, "\n")
+	if trimmedDst == "" {
+		return srcBody + "\n"
+	}
+	return trimmedDst + "\n\n" + srcBody + "\n"
+}
+
 // movePlan is the validated, side-effect-free description of a move.
 type movePlan struct {
 	oldClean, newClean string

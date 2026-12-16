@@ -1280,3 +1280,53 @@ func maxInt(a, b int) int {
 	}
 	return b
 }
+
+// SearchUnresolvedLinkTargets returns distinct Markdown note targets referenced in links
+// that do not yet exist as indexed files, optionally filtered by a case-insensitive substring.
+func (idx *Indexer) SearchUnresolvedLinkTargets(ctx context.Context, query string, limit int) ([]string, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	trimmed := strings.ToLower(strings.TrimSpace(query))
+	const qAll = `
+SELECT DISTINCT l.target_path
+FROM links l
+WHERE l.target_path LIKE '%.md'
+  AND l.target_path NOT LIKE 'events/%'
+  AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.target_path)
+ORDER BY l.target_path ASC
+LIMIT ?`
+	const qFiltered = `
+SELECT DISTINCT l.target_path
+FROM links l
+WHERE l.target_path LIKE '%.md'
+  AND l.target_path NOT LIKE 'events/%'
+  AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.target_path)
+  AND LOWER(l.target_path) LIKE ?
+ORDER BY l.target_path ASC
+LIMIT ?`
+
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if trimmed == "" {
+		rows, err = idx.store.db.QueryContext(ctx, qAll, limit)
+	} else {
+		rows, err = idx.store.db.QueryContext(ctx, qFiltered, "%"+trimmed+"%", limit)
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}

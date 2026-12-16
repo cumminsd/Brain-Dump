@@ -970,7 +970,29 @@ func (d *searchDelegate) searchNotes(ctx context.Context, active *mind.Mind, que
 		}
 	}
 
-	return mergeSearchTiers(exactHits, rankedHits), nil
+	merged := mergeSearchTiers(exactHits, rankedHits)
+	if idx != nil {
+		if virtualTargets, vErr := idx.SearchUnresolvedLinkTargets(ctx, query, 50); vErr == nil && len(virtualTargets) > 0 {
+			seen := make(map[string]bool, len(merged))
+			for _, h := range merged {
+				seen[h.Path] = true
+			}
+			for _, target := range virtualTargets {
+				if seen[target] {
+					continue
+				}
+				seen[target] = true
+				merged = append(merged, SearchHit{
+					Path:       target,
+					Title:      strings.TrimSuffix(path.Base(target), ".md"),
+					LineNumber: 1,
+					Snippet:    "Virtual note (not yet created)",
+					MatchType:  "virtual",
+				})
+			}
+		}
+	}
+	return merged, nil
 }
 
 func mergeSearchTiers(exactHits []SearchHit, rankedHits []SearchHit) []SearchHit {

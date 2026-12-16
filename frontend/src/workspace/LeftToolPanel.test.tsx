@@ -824,4 +824,44 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
       "2026-12-03 2:30 PM",
     );
   });
+
+  it("renders New Event, New Note, and Open Link in highlight color and exposes Merge Into... on Explorer files", () => {
+    const onOpenLink = vi.fn();
+    const onRequestMergeFile = vi.fn();
+    render(
+      <LeftToolPanel
+        mindName="Test Mind"
+        state={{
+          activeTool: "explorer",
+          expanded: true,
+          drawerWidth: 260,
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        files={[{ path: "brad.md", name: "brad.md", isDir: false }]}
+        onNewEvent={vi.fn()}
+        onNewNote={vi.fn()}
+        onOpenLink={onOpenLink}
+        onRequestMergeFile={onRequestMergeFile}
+        onOpenUri={vi.fn()}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const newEventBtn = screen.getByRole("button", { name: "New Event" });
+    const newNoteBtn = screen.getByRole("button", { name: "New Note" });
+    const openLinkBtn = screen.getByRole("button", { name: "Open Link" });
+    expect(newEventBtn).toHaveStyle({ color: "var(--bd-link-color, #61afef)" });
+    expect(newNoteBtn).toHaveStyle({ color: "var(--bd-link-color, #61afef)" });
+    expect(openLinkBtn).toHaveStyle({ color: "var(--bd-link-color, #61afef)" });
+
+    fireEvent.click(openLinkBtn);
+    expect(onOpenLink).toHaveBeenCalledTimes(1);
+
+    fireEvent.contextMenu(screen.getByText("brad.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /Merge Into\.\.\./i }));
+    expect(onRequestMergeFile).toHaveBeenCalledWith("brad.md");
+  });
 });

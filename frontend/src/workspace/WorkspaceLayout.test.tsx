@@ -1923,4 +1923,43 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(onTabClosed).toHaveBeenCalledWith("pinned.md");
     expect(onTabClosed).toHaveBeenCalledWith("other.md");
   });
+
+  it("opens Merge Note Into modal from Explorer right-click and calls onMergeFile with selected target", async () => {
+    const onMergeFile = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WorkspaceLayout
+        windowId="main"
+        mindName="Merge"
+        mindPath="/tmp/merge"
+        files={[
+          { path: "brad.md", name: "brad.md", isDir: false },
+          { path: "people", name: "people", isDir: true },
+          { path: "people/brad.md", name: "brad.md", isDir: false },
+        ]}
+        initialToolPanel={{ activeTool: "explorer", expanded: true, drawerWidth: 260, expandedFolders: ["people"] }}
+        onMergeFile={onMergeFile}
+        initialPanes={[{ paneId: "pane-main", tabs: [] }]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    const rootBrad = screen.getAllByText("brad.md")[1];
+    fireEvent.contextMenu(rootBrad);
+    fireEvent.click(screen.getByRole("menuitem", { name: /Merge Into\.\.\./i }));
+
+    const dialog = screen.getByRole("dialog", { name: /Merge Note/i });
+    fireEvent.click(within(dialog).getByRole("button", { name: /people\/brad\.md/i }));
+    fireEvent.click(within(dialog).getByRole("button", { name: /^Merge$/i }));
+
+    await waitFor(() => {
+      expect(onMergeFile).toHaveBeenCalledWith("brad.md", "people/brad.md");
+    });
+  });
 });

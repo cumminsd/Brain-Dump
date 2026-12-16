@@ -72,10 +72,11 @@ type WorkspaceState struct {
 
 // NoteDocument is the serialized Markdown document payload for editor tabs.
 type NoteDocument struct {
-	RelPath string `json:"relPath"`
-	Title   string `json:"title"`
-	Content string `json:"content"`
-	IsEvent bool   `json:"isEvent"`
+	RelPath   string `json:"relPath"`
+	Title     string `json:"title"`
+	Content   string `json:"content"`
+	IsEvent   bool   `json:"isEvent"`
+	IsVirtual bool   `json:"isVirtual,omitempty"`
 }
 
 // SearchHit represents a note or event match returned by SearchNotes.
@@ -646,11 +647,14 @@ func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDo
 		return NoteDocument{}, err
 	}
 	isEvent := strings.HasPrefix(clean, "events/")
+	var idx *index.Indexer
+	var linkedRefs []events.LinkedEventRef
 	if !isEvent {
-		idx, idxErr := s.search.ensureIndexer(ctx, active)
+		ensured, idxErr := s.search.ensureIndexer(ctx, active)
 		if idxErr != nil {
 			s.logger.Warn("read note indexer unavailable; skipping footer verification", "path", clean, "error", idxErr)
 		} else {
+			idx = ensured
 			evRecs, listErr := idx.ListEventsForNote(ctx, clean)
 			if listErr != nil {
 				s.logger.Warn("read note event lookup failed", "path", clean, "error", listErr)
@@ -658,7 +662,7 @@ func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDo
 				sfs, hasStat := active.FS.(interface {
 					Stat(context.Context, string) (ports.FileEntry, error)
 				})
-				linkedRefs := make([]events.LinkedEventRef, 0, len(evRecs))
+				linkedRefs = make([]events.LinkedEventRef, 0, len(evRecs))
 				for _, rec := range evRecs {
 					if hasStat {
 						if _, statErr := sfs.Stat(ctx, rec.Path); errors.Is(statErr, ports.ErrFileNotFound) {
@@ -691,6 +695,25 @@ func (s *WorkspaceService) ReadNote(ctx context.Context, relPath string) (NoteDo
 	}
 	raw, err := active.FS.ReadFile(ctx, clean)
 	if err != nil {
+		if errors.Is(err, ports.ErrFileNotFound) && !isEvent && idx != nil {
+			hasLinks := len(linkedRefs) > 0
+			if !hasLinks {
+				if backlinks, blErr := idx.GetIncomingLinks(ctx, clean); blErr == nil && len(backlinks) > 0 {
+					hasLinks = true
+				}
+			}
+			if hasLinks {
+				title := strings.TrimSuffix(path.Base(clean), ".md")
+				content := s.eventSvc.ReconcileNoteFooter("# "+title+"\n", linkedRefs)
+				return NoteDocument{
+					RelPath:   clean,
+					Title:     title,
+					Content:   content,
+					IsEvent:   false,
+					IsVirtual: true,
+				}, nil
+			}
+		}
 		return NoteDocument{}, err
 	}
 	return NoteDocument{
@@ -1140,6 +1163,36 @@ func (s *WorkspaceService) RenameNote(ctx context.Context, oldPath string, newPa
 	return nil
 }
 
+// MergeNotes merges sourcePath into targetPath, rewrites incoming WikiLinks, and updates the index.
+func (s *WorkspaceService) MergeNotes(ctx context.Context, sourcePath string, targetPath string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	cleanSrc, err := normalizeMarkdownRelPath(sourcePath)
+	if err != nil {
+		return err
+	}
+	cleanDst, err := normalizeMarkdownRelPath(targetPath)
+	if err != nil {
+		return err
+	}
+	stopActivity := s.BeginDelayedActivity("Merging notes and updating WikiLinks...", slowActivityThreshold)
+	defer stopActivity()
+	moved, err := s.refactorSvc.MergeNotes(ctx, active.FS, cleanSrc, cleanDst)
+	if err != nil {
+		s.logger.Error("merge notes failed", "mindId", active.Manifest.MindID, "sourcePath", cleanSrc, "targetPath", cleanDst, "error", err)
+		return err
+	}
+	s.search.removeFiles(ctx, active, cleanSrc)
+	toIndex := append([]string{cleanDst}, moved.RewrittenFiles...)
+	s.search.indexFiles(ctx, active, toIndex...)
+	if _, err := s.ReadNote(ctx, cleanDst); err != nil {
+		s.logger.Warn("post-merge footer verification failed", "path", cleanDst, "error", err)
+	}
+	return nil
+}
+
 // MoveFile moves or renames any user file or folder while rewriting incoming WikiLinks.
 func (s *WorkspaceService) MoveFile(ctx context.Context, oldPath string, newPath string) error {
 	active, err := s.requireActiveMind(ctx)
@@ -1510,6 +1563,19 @@ func (s *WorkspaceService) ToggleTodo(
 		})
 	}
 	return toggled, nil
+}
+
+// ListVirtualNotes returns unresolved Markdown note targets referenced by existing links.
+func (s *WorkspaceService) ListVirtualNotes(ctx context.Context) ([]string, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	idx, err := s.search.ensureIndexer(ctx, active)
+	if err != nil {
+		return nil, err
+	}
+	return idx.SearchUnresolvedLinkTargets(ctx, "", 500)
 }
 
 // SearchNotes performs a case-insensitive search across Markdown filenames and contents.

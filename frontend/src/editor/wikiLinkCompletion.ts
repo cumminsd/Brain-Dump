@@ -184,7 +184,17 @@ export function createWikiLinkCompletionSource(
     const options: WikiLinkCompletion[] = suggestions.map((s) => ({
       label: s.title,
       type: s.isAlias ? "wiki-alias" : "wiki-file",
-      apply: hasClosing ? s.insertTarget : `${s.insertTarget}]]`,
+      apply: hasClosing
+        ? (view, _completion, from, to) => {
+            const closing = view.state.doc.sliceString(to, to + 2) === "]]" ? 2 : 0;
+            const insert = `${s.insertTarget}]]`;
+            view.dispatch({
+              changes: { from, to: to + closing, insert },
+              selection: { anchor: from + insert.length },
+              userEvent: "input.complete",
+            });
+          }
+        : `${s.insertTarget}]]`,
       wikiSubtitle: s.subtitle,
       wikiIsAlias: s.isAlias,
     }));

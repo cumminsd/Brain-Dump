@@ -138,6 +138,7 @@ export interface NoteDocument {
     "title": string;
     "content": string;
     "isEvent": boolean;
+    "isVirtual"?: boolean;
 }
 
 /**

@@ -90,6 +90,7 @@ export interface WorkspaceLayoutProps {
   onOpenMindManager?: () => void;
   mindPath: string;
   files?: ExplorerItem[];
+  virtualNotes?: string[];
   initialPanes?: PaneTabState[];
   initialLayout?: unknown;
   initialToolPanel?: Partial<LeftToolPanelState>;
@@ -105,6 +106,8 @@ export interface WorkspaceLayoutProps {
   onRenameFile?: (oldPath: string, newPath: string) => void | Promise<void>;
   onRescheduleEvent?: (eventPath: string, newIsoTimestamp: string) => void | Promise<void>;
   onDeleteFile?: (uri: string) => void | Promise<void>;
+  onMergeFile?: (sourcePath: string, targetPath: string) => void | Promise<void>;
+  onOpenLink?: (target: string) => void | Promise<void>;
   onOpenQuickCapture?: () => void;
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
@@ -272,6 +275,7 @@ export function WorkspaceLayout({
   onOpenMindManager,
   mindPath,
   files = [],
+  virtualNotes = [],
   initialPanes,
   initialLayout,
   initialToolPanel,
@@ -287,6 +291,8 @@ export function WorkspaceLayout({
   onRenameFile,
   onRescheduleEvent,
   onDeleteFile,
+  onMergeFile,
+  onOpenLink,
   onOpenQuickCapture,
   onSearch,
   showLineNumbers,
@@ -405,6 +411,11 @@ export function WorkspaceLayout({
   } | null>(null);
   const [reschedulingEvent, setReschedulingEvent] = useState(false);
   const [rescheduleEventError, setRescheduleEventError] = useState<string | null>(null);
+  const [pendingMergeSource, setPendingMergeSource] = useState<string | null>(null);
+  const [mergeTargetFilter, setMergeTargetFilter] = useState("");
+  const [selectedMergeTarget, setSelectedMergeTarget] = useState("");
+  const [mergeError, setMergeError] = useState<string | null>(null);
+  const [mergeBusy, setMergeBusy] = useState(false);
   const renameInputRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -1686,6 +1697,17 @@ export function WorkspaceLayout({
                 : undefined
             }
             onNewEvent={onOpenQuickCapture}
+            onOpenLink={() => setQuickSwitcherOpen(true)}
+            onRequestMergeFile={
+              onMergeFile
+                ? (sourcePath) => {
+                    setPendingMergeSource(sourcePath);
+                    setMergeTargetFilter("");
+                    setSelectedMergeTarget("");
+                    setMergeError(null);
+                  }
+                : undefined
+            }
             renderTodosPanel={renderTodosPanel}
             renderRecorderPanel={renderRecorderPanel}
             renderAIPanel={renderAIPanel}
@@ -1755,10 +1777,12 @@ export function WorkspaceLayout({
       <QuickSwitcherModal
         open={quickSwitcherOpen}
         files={files}
+        virtualNotes={virtualNotes}
         todayDateStr={new Date().toISOString().slice(0, 10)}
         onSelectUri={(uri, title) => {
           dispatch({ type: "OPEN_OR_FOCUS_URI", payload: { uri, title } });
         }}
+        onOpenLink={onOpenLink}
         onClose={() => setQuickSwitcherOpen(false)}
       />
 
@@ -2418,6 +2442,185 @@ export function WorkspaceLayout({
               </button>
             </div>
           </form>
+        </div>
+      )}
+
+      {onMergeFile && pendingMergeSource && (
+        <div
+          className="bd-modal-backdrop"
+          onClick={() => {
+            if (!mergeBusy) {
+              setPendingMergeSource(null);
+              setMergeError(null);
+            }
+          }}
+          onKeyDown={(ev) => {
+            if (ev.key === "Escape" && !mergeBusy) {
+              setPendingMergeSource(null);
+              setMergeError(null);
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Merge Note"
+            className="bd-modal-dialog"
+            style={{ width: "440px", maxWidth: "92vw" }}
+            onClick={(ev) => ev.stopPropagation()}
+          >
+            <div className="bd-daily-card-header">
+              <span style={{ fontWeight: 600, fontSize: "14px", color: "var(--bd-pill-text, #e5c07b)" }}>
+                Merge Note Into...
+              </span>
+              <button
+                type="button"
+                className="bd-btn"
+                aria-label="Close Merge Note"
+                disabled={mergeBusy}
+                onClick={() => {
+                  setPendingMergeSource(null);
+                  setMergeError(null);
+                }}
+              >
+                ×
+              </button>
+            </div>
+            <div style={{ display: "flex", flexDirection: "column", gap: "8px", padding: "12px" }}>
+              <div style={{ fontSize: "12px", color: "var(--bd-text-muted, #abb2bf)" }}>
+                Merge <strong>{pendingMergeSource}</strong> into another note. Its body will be appended to the destination, all incoming links will be rewritten, and the source file will be deleted.
+              </div>
+              <input
+                type="text"
+                autoFocus
+                placeholder="Filter destination notes..."
+                value={mergeTargetFilter}
+                onChange={(ev) => setMergeTargetFilter(ev.target.value)}
+                style={{
+                  background: "var(--bd-bg-input, #1e222a)",
+                  color: "var(--bd-text, #dcdfe4)",
+                  border: "1px solid var(--bd-border-strong, #3e4451)",
+                  borderRadius: "4px",
+                  padding: "6px 8px",
+                  fontSize: "inherit",
+                }}
+              />
+              <div
+                style={{
+                  maxHeight: "220px",
+                  overflowY: "auto",
+                  border: "1px solid var(--bd-border-subtle, #2b303a)",
+                  borderRadius: "4px",
+                  display: "flex",
+                  flexDirection: "column",
+                }}
+              >
+                {(() => {
+                  const needle = mergeTargetFilter.trim().toLowerCase();
+                  const candidates = files
+                    .filter(
+                      (f) =>
+                        !f.isDir &&
+                        f.path.toLowerCase().endsWith(".md") &&
+                        !f.path.startsWith("events/") &&
+                        f.path !== pendingMergeSource &&
+                        (needle === "" || f.path.toLowerCase().includes(needle)),
+                    )
+                    .sort((a, b) => a.path.localeCompare(b.path));
+                  if (candidates.length === 0) {
+                    return (
+                      <div style={{ padding: "10px", fontSize: "12px", color: "var(--bd-text-dim, #6c7380)" }}>
+                        No matching destination notes.
+                      </div>
+                    );
+                  }
+                  return candidates.map((candidate) => {
+                    const selected = selectedMergeTarget === candidate.path;
+                    return (
+                      <button
+                        key={candidate.path}
+                        type="button"
+                        onClick={() => setSelectedMergeTarget(candidate.path)}
+                        style={{
+                          textAlign: "left",
+                          padding: "6px 10px",
+                          background: selected ? "var(--bd-bg-hover, #2c313c)" : "transparent",
+                          color: selected ? "var(--bd-link-color, #61afef)" : "var(--bd-text, #dcdfe4)",
+                          border: "none",
+                          borderBottom: "1px solid var(--bd-border-subtle, #2b303a)",
+                          cursor: "pointer",
+                          fontSize: "12px",
+                          fontWeight: selected ? 600 : 400,
+                        }}
+                      >
+                        {candidate.path}
+                      </button>
+                    );
+                  });
+                })()}
+              </div>
+              {mergeError && (
+                <div role="alert" style={{ color: "var(--bd-danger, #e06c75)", fontSize: "12px" }}>
+                  {mergeError}
+                </div>
+              )}
+              <div style={{ display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "4px" }}>
+                <button
+                  type="button"
+                  disabled={mergeBusy}
+                  onClick={() => {
+                    setPendingMergeSource(null);
+                    setMergeError(null);
+                  }}
+                  style={{
+                    background: "var(--bd-bg-control, #2c313c)",
+                    color: "var(--bd-text, #dcdfe4)",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                    borderRadius: "4px",
+                    padding: "6px 12px",
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={mergeBusy || !selectedMergeTarget}
+                  onClick={() => {
+                    if (!pendingMergeSource || !selectedMergeTarget || mergeBusy) return;
+                    setMergeBusy(true);
+                    setMergeError(null);
+                    void Promise.resolve(onMergeFile(pendingMergeSource, selectedMergeTarget))
+                      .then(() => {
+                        setPendingMergeSource(null);
+                        setSelectedMergeTarget("");
+                        setMergeTargetFilter("");
+                      })
+                      .catch((err) => {
+                        setMergeError(err instanceof Error ? err.message : String(err));
+                      })
+                      .finally(() => {
+                        setMergeBusy(false);
+                      });
+                  }}
+                  style={{
+                    background: "var(--bd-link-color, #61afef)",
+                    color: "var(--bd-btn-primary-text, #111317)",
+                    border: "none",
+                    borderRadius: "4px",
+                    padding: "6px 12px",
+                    cursor: mergeBusy || !selectedMergeTarget ? "not-allowed" : "pointer",
+                    fontWeight: 600,
+                    fontSize: "inherit",
+                    opacity: mergeBusy || !selectedMergeTarget ? 0.6 : 1,
+                  }}
+                >
+                  {mergeBusy ? "Merging..." : "Merge"}
+                </button>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 

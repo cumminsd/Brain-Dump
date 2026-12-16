@@ -57,6 +57,7 @@ export interface LeftToolPanelProps {
   onMoveFile?: (oldPath: string, newPath: string) => void;
   onRequestMoveOrRename?: (path: string, isDir: boolean) => void;
   onRequestRename?: (path: string, isDir: boolean) => void;
+  onRequestMergeFile?: (path: string) => void;
   onSearch?: (query: string) => Promise<LeftPanelSearchHit[]>;
   showLineNumbers?: boolean;
   onToggleLineNumbers?: (show: boolean) => void;
@@ -66,6 +67,7 @@ export interface LeftToolPanelProps {
   onOpenSyncSettings?: () => void;
   onNewNote?: (initialFolder?: string) => void;
   onNewEvent?: () => void;
+  onOpenLink?: () => void;
   renderTodosPanel?: () => ReactNode;
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
@@ -124,6 +126,7 @@ export function LeftToolPanel({
   onMoveFile,
   onRequestMoveOrRename,
   onRequestRename,
+  onRequestMergeFile,
   onSearch,
   showLineNumbers = false,
   onToggleLineNumbers,
@@ -133,6 +136,7 @@ export function LeftToolPanel({
   onOpenSyncSettings,
   onNewNote,
   onNewEvent,
+  onOpenLink,
   renderTodosPanel,
   renderRecorderPanel,
   renderAIPanel,
@@ -243,7 +247,7 @@ export function LeftToolPanel({
           flexShrink: 0,
         }}
       >
-        {(onNewNote || onNewEvent) && (
+        {(onNewNote || onNewEvent || onOpenLink) && (
           <>
             {onNewEvent && (
               <button
@@ -257,7 +261,7 @@ export function LeftToolPanel({
                   background: "transparent",
                   border: "none",
                   borderLeft: "2px solid transparent",
-                  color: "var(--bd-text-muted, #9da5b4)",
+                  color: "var(--bd-link-color, #61afef)",
                   cursor: "pointer",
                   fontSize: "16px",
                 }}
@@ -279,13 +283,35 @@ export function LeftToolPanel({
                   background: "transparent",
                   border: "none",
                   borderLeft: "2px solid transparent",
-                  color: "var(--bd-text-muted, #9da5b4)",
+                  color: "var(--bd-link-color, #61afef)",
                   cursor: "pointer",
                   fontSize: "16px",
                 }}
               >
                 <span>
                   <ThemeIcon name="filePlus" size={17} />
+                </span>
+              </button>
+            )}
+            {onOpenLink && (
+              <button
+                type="button"
+                aria-label="Open Link"
+                title="Open Link"
+                onClick={onOpenLink}
+                style={{
+                  width: "100%",
+                  height: "34px",
+                  background: "transparent",
+                  border: "none",
+                  borderLeft: "2px solid transparent",
+                  color: "var(--bd-link-color, #61afef)",
+                  cursor: "pointer",
+                  fontSize: "16px",
+                }}
+              >
+                <span>
+                  <ThemeIcon name="link" size={17} />
                 </span>
               </button>
             )}
@@ -835,6 +861,31 @@ export function LeftToolPanel({
                   Rename...
                 </button>
               )}
+              {onRequestMergeFile &&
+                !itemContextMenu.path.startsWith("events/") &&
+                itemContextMenu.path.toLowerCase().endsWith(".md") && (
+                  <button
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      const target = itemContextMenu;
+                      setItemContextMenu(null);
+                      onRequestMergeFile(target.path);
+                    }}
+                    style={{
+                      background: "transparent",
+                      color: "var(--bd-text, #dcdfe4)",
+                      border: "none",
+                      borderRadius: "4px",
+                      padding: "6px 10px",
+                      textAlign: "left",
+                      cursor: "pointer",
+                      fontSize: "inherit",
+                    }}
+                  >
+                    Merge Into...
+                  </button>
+                )}
               {onDeleteFile && (
                 <button
                   type="button"

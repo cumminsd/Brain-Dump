@@ -112,4 +112,31 @@ describe("wikiLinkCompletion", () => {
 
     view.destroy();
   });
+
+  it("moves cursor to the right of auto-closed ]] when accepting a WikiLink completion", () => {
+    const source = createWikiLinkCompletionSource(() => targets);
+    const parent = document.createElement("div");
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "Meet [[Jar]]",
+        selection: EditorSelection.cursor(10),
+        extensions: [emojiCompletionExtension([source], { addToOptions: wikiLinkAddToOptions })],
+      }),
+      parent,
+    });
+
+    const ctx = new CompletionContext(view.state, 10, true);
+    const result = source(ctx) as CompletionResult | null;
+    expect(result).not.toBeNull();
+    const fileOpt = result!.options[1];
+    expect(typeof fileOpt.apply).toBe("function");
+    if (typeof fileOpt.apply === "function") {
+      fileOpt.apply(view, fileOpt, result!.from, 10);
+    }
+
+    expect(view.state.doc.toString()).toBe("Meet [[People/Jarad Duersch]]");
+    expect(view.state.selection.main.head).toBe("Meet [[People/Jarad Duersch]]".length);
+
+    view.destroy();
+  });
 });

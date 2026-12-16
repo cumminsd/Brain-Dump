@@ -731,3 +731,58 @@ func TestIndexer_SkipsOfficeLockFiles(t *testing.T) {
 		t.Fatalf("expected 0 ReadFile calls for Office lock file, got %d", sfs.reads)
 	}
 }
+
+func TestSearchUnresolvedLinkTargets(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	memFS := testkit.NewInMemoryMindFSWithClock(clk)
+	_ = memFS.WriteFileAtomic(ctx, "notes/existing.md", []byte("# Existing\n"), ports.WriteScopeUser)
+	_ = memFS.WriteFileAtomic(ctx, "events/2026-12-16T09-00-00.md", []byte("---\ntype: event\nid: e1\ncreated_at: 2026-12-16T09:00:00Z\n---\n# Standup\n\nSee [[notes/existing]], [[Virtual Topic]], and ![[assets/images/pic.png]]\n"), ports.WriteScopeEventEngine)
+
+	store, err := index.OpenStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{
+		Store:    store,
+		MindFS:   memFS,
+		Clock:    clk,
+		EventBus: testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexFile(ctx, "notes/existing.md"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexFile(ctx, "events/2026-12-16T09-00-00.md"); err != nil {
+		t.Fatal(err)
+	}
+
+	all, err := idx.SearchUnresolvedLinkTargets(ctx, "", 50)
+	if err != nil {
+		t.Fatalf("SearchUnresolvedLinkTargets all: %v", err)
+	}
+	if len(all) != 1 || all[0] != "Virtual Topic.md" {
+		t.Fatalf("expected [Virtual Topic.md], got %v", all)
+	}
+
+	filtered, err := idx.SearchUnresolvedLinkTargets(ctx, "topic", 50)
+	if err != nil {
+		t.Fatalf("SearchUnresolvedLinkTargets filtered: %v", err)
+	}
+	if len(filtered) != 1 || filtered[0] != "Virtual Topic.md" {
+		t.Fatalf("expected [Virtual Topic.md] for 'topic', got %v", filtered)
+	}
+
+	none, err := idx.SearchUnresolvedLinkTargets(ctx, "missing", 50)
+	if err != nil {
+		t.Fatalf("SearchUnresolvedLinkTargets none: %v", err)
+	}
+	if len(none) != 0 {
+		t.Fatalf("expected [], got %v", none)
+	}
+}

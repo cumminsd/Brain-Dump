@@ -230,7 +230,9 @@ export function SearchPanel({
                         ? `Keyword + Semantic${typeof hit.similarity === "number" && hit.similarity > 0 ? ` (${Math.round(hit.similarity * 100)}%)` : ""}`
                         : hit.matchType === "semantic"
                           ? `Semantic match${typeof hit.similarity === "number" && hit.similarity > 0 ? ` (${Math.round(hit.similarity * 100)}%)` : ""}`
-                          : "Keyword match"}
+                          : hit.matchType === "virtual"
+                            ? "Virtual"
+                            : "Keyword match"}
                   </div>
                 )}
                 <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)" }}>

@@ -3425,4 +3425,75 @@ describe("Brain Dump Workspace Shell", () => {
     resolveSave?.();
     void syncHandler;
   });
+
+  it("opens unresolved WikiLinks as virtual notes without creating a disk file until edited", async () => {
+    const createNote = vi.fn();
+    const saveNote = vi.fn().mockResolvedValue(undefined);
+    const readNote = vi.fn(async (relPath: string) => {
+      if (relPath === "Source.md") {
+        return {
+          relPath: "Source.md",
+          title: "Source",
+          content: "# Source\n\nLink to [[Virtual Topic]] here.\n",
+          isEvent: false,
+        };
+      }
+      if (relPath === "Virtual Topic.md") {
+        return {
+          relPath: "Virtual Topic.md",
+          title: "Virtual Topic",
+          content: "# Virtual Topic\n",
+          isEvent: false,
+          isVirtual: true,
+        };
+      }
+      throw new Error(`not found: ${relPath}`);
+    });
+
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true },
+        minds: [{ mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true }],
+        files: [{ path: "Source.md", name: "Source.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "Source.md", name: "Source.md", isDir: false }]),
+      listVirtualNotes: vi.fn().mockResolvedValue(["Virtual Topic.md"]),
+      readNote,
+      createNote,
+      saveNote,
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-02", date: "2026-12-02", cards: [] }),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-02T09:50:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /New Event/i });
+    fireEvent.click(screen.getByRole("button", { name: /^Explorer$/i }));
+    fireEvent.click(await screen.findByText("Source.md"));
+    const link = await screen.findByText("Virtual Topic");
+    fireEvent.click(link);
+
+    await waitFor(() => {
+      expect(screen.getByTestId("workspace-tab-Virtual Topic.md")).toBeInTheDocument();
+    });
+    expect(createNote).not.toHaveBeenCalled();
+    expect(saveNote).not.toHaveBeenCalled();
+  });
 });

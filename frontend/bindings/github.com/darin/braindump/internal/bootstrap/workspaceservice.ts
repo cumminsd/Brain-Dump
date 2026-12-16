@@ -322,10 +322,24 @@ export function ListTrash(): $CancellablePromise<$models.TrashItemDTO[] | null> 
 }
 
 /**
+ * ListVirtualNotes returns unresolved Markdown note targets referenced by existing links.
+ */
+export function ListVirtualNotes(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(815497360);
+}
+
+/**
  * LocateMindsDir points Brain Dump to an existing Minds directory that was moved outside the app.
  */
 export function LocateMindsDir(locatedDir: string): $CancellablePromise<$models.WorkspaceState> {
     return $Call.ByID(1909618526, locatedDir);
+}
+
+/**
+ * MergeNotes merges sourcePath into targetPath, rewrites incoming WikiLinks, and updates the index.
+ */
+export function MergeNotes(sourcePath: string, targetPath: string): $CancellablePromise<void> {
+    return $Call.ByID(2539900097, sourcePath, targetPath);
 }
 
 /**

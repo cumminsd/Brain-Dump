@@ -57,4 +57,45 @@ describe("QuickSwitcherModal", () => {
     fireEvent.keyDown(input, { key: "Escape" });
     expect(onClose).toHaveBeenCalled();
   });
+
+  it("includes virtualNotes with a Virtual badge and opens them on click", () => {
+    const onSelectUri = vi.fn();
+    render(
+      <QuickSwitcherModal
+        open={true}
+        files={[{ path: "notes/existing.md", name: "existing.md", isDir: false }]}
+        virtualNotes={["Virtual Topic.md"]}
+        onSelectUri={onSelectUri}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText(/Jump to note, event, or view/i);
+    fireEvent.change(input, { target: { value: "Virtual" } });
+    const option = screen.getByRole("option", { name: /Virtual Topic\.md/i });
+    expect(option).toBeInTheDocument();
+    expect(screen.getByText("Virtual")).toBeInTheDocument();
+
+    fireEvent.click(option);
+    expect(onSelectUri).toHaveBeenCalledWith("Virtual Topic.md", "Virtual Topic.md");
+  });
+
+  it("offers to open a non-existent link target as a virtual note when typed", () => {
+    const onOpenLink = vi.fn();
+    render(
+      <QuickSwitcherModal
+        open={true}
+        files={[{ path: "notes/existing.md", name: "existing.md", isDir: false }]}
+        onSelectUri={vi.fn()}
+        onOpenLink={onOpenLink}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const input = screen.getByPlaceholderText(/Jump to note, event, or view/i);
+    fireEvent.change(input, { target: { value: "people/alice" } });
+    const createOpt = screen.getByRole("option", { name: /Open "people\/alice"/i });
+    fireEvent.click(createOpt);
+    expect(onOpenLink).toHaveBeenCalledWith("people/alice");
+  });
 });

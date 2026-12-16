@@ -3005,3 +3005,111 @@ func TestWorkspaceService_OpenAssetInExternalApp(t *testing.T) {
 		t.Fatal("expected non-allowlisted extension to fail")
 	}
 }
+
+func TestVirtualNotes_ReadSearchAndMaterialize(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	if _, err := ws.CreateMind(ctx, "Virtual Mind"); err != nil {
+		t.Fatal(err)
+	}
+
+	ev, err := ws.QuickCapture(ctx, "Discuss [[Roadmap Topic]]", nil)
+	if err != nil {
+		t.Fatalf("QuickCapture: %v", err)
+	}
+
+	// Reading an uncreated note with no incoming links still fails.
+	if _, err := ws.ReadNote(ctx, "Unlinked Note.md"); err == nil {
+		t.Fatal("expected ReadNote on unlinked missing note to fail")
+	}
+
+	// Reading an uncreated note that IS linked returns a virtual NoteDocument with its linked events.
+	vDoc, err := ws.ReadNote(ctx, "Roadmap Topic.md")
+	if err != nil {
+		t.Fatalf("ReadNote virtual note: %v", err)
+	}
+	if !vDoc.IsVirtual || vDoc.RelPath != "Roadmap Topic.md" || vDoc.Title != "Roadmap Topic" {
+		t.Fatalf("unexpected virtual NoteDocument: %+v", vDoc)
+	}
+	if !strings.Contains(vDoc.Content, "# Roadmap Topic") || !strings.Contains(vDoc.Content, strings.TrimSuffix(ev.RelPath, ".md")) {
+		t.Fatalf("expected virtual note content to include heading and event link %q, got:\n%s", ev.RelPath, vDoc.Content)
+	}
+
+	// SearchNotes and ListVirtualNotes surface the virtual note.
+	vList, err := ws.ListVirtualNotes(ctx)
+	if err != nil {
+		t.Fatalf("ListVirtualNotes: %v", err)
+	}
+	if len(vList) != 1 || vList[0] != "Roadmap Topic.md" {
+		t.Fatalf("expected [Roadmap Topic.md], got %v", vList)
+	}
+
+	hits, err := ws.SearchNotes(ctx, "Roadmap")
+	if err != nil {
+		t.Fatalf("SearchNotes: %v", err)
+	}
+	foundVirtual := false
+	for _, h := range hits {
+		if h.Path == "Roadmap Topic.md" && h.MatchType == "virtual" {
+			foundVirtual = true
+		}
+	}
+	if !foundVirtual {
+		t.Fatalf("expected virtual SearchHit for Roadmap Topic.md, got %+v", hits)
+	}
+
+	// Saving body content materializes the note on disk and removes it from virtual notes.
+	if err := ws.SaveNote(ctx, "Roadmap Topic.md", "# Roadmap Topic\n\nReal notes here.\n"); err != nil {
+		t.Fatalf("SaveNote materialize: %v", err)
+	}
+	vListAfter, err := ws.ListVirtualNotes(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(vListAfter) != 0 {
+		t.Fatalf("expected 0 virtual notes after materialize, got %v", vListAfter)
+	}
+	realDoc, err := ws.ReadNote(ctx, "Roadmap Topic.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if realDoc.IsVirtual {
+		t.Fatalf("expected IsVirtual=false after materializing, got %+v", realDoc)
+	}
+}
+
+func TestWorkspaceService_MergeNotes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	if _, err := ws.CreateMind(ctx, "Merge Mind"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "brad.md", "# brad\n\nNotes from root.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "people/brad.md", "# Brad\n\nNotes in folder.\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ws.QuickCapture(ctx, "Call with [[brad]]", nil); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := ws.MergeNotes(ctx, "brad.md", "people/brad.md"); err != nil {
+		t.Fatalf("MergeNotes: %v", err)
+	}
+	if _, err := ws.ReadNote(ctx, "brad.md"); err == nil {
+		t.Fatal("expected brad.md to be gone after merge")
+	}
+	doc, err := ws.ReadNote(ctx, "people/brad.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(doc.Content, "Notes in folder.") || !strings.Contains(doc.Content, "Notes from root.") {
+		t.Fatalf("expected merged body in people/brad.md, got:\n%s", doc.Content)
+	}
+	if !strings.Contains(doc.Content, "## Events") {
+		t.Fatalf("expected reconciled ## Events footer on people/brad.md, got:\n%s", doc.Content)
+	}
+}

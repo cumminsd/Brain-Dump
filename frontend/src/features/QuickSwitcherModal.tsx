@@ -5,8 +5,10 @@ import type { ExplorerItem } from "../workspace/LeftToolPanel";
 export interface QuickSwitcherModalProps {
   open: boolean;
   files: ExplorerItem[];
+  virtualNotes?: string[];
   todayDateStr?: string;
   onSelectUri: (uri: string, title?: string) => void;
+  onOpenLink?: (target: string) => void;
   onClose: () => void;
 }
 
@@ -14,10 +16,14 @@ interface SwitcherOption {
   uri: string;
   label: string;
   sublabel: string;
-  kind: "note" | "event" | "daily" | "todos";
+  kind: "note" | "event" | "daily" | "todos" | "virtual" | "open-link";
 }
 
-function buildOptions(files: ExplorerItem[], todayDateStr?: string): SwitcherOption[] {
+function buildOptions(
+  files: ExplorerItem[],
+  todayDateStr?: string,
+  virtualNotes: string[] = [],
+): SwitcherOption[] {
   const options: SwitcherOption[] = [];
   if (todayDateStr) {
     options.push({
@@ -33,8 +39,10 @@ function buildOptions(files: ExplorerItem[], todayDateStr?: string): SwitcherOpt
     sublabel: "All open and completed tasks",
     kind: "todos",
   });
+  const seen = new Set<string>();
   for (const item of files) {
     if (item.isDir) continue;
+    seen.add(item.path);
     const isEvent = item.path.startsWith("events/");
     options.push({
       uri: item.path,
@@ -43,34 +51,65 @@ function buildOptions(files: ExplorerItem[], todayDateStr?: string): SwitcherOpt
       kind: isEvent ? "event" : "note",
     });
   }
+  for (const vPath of virtualNotes) {
+    if (seen.has(vPath)) continue;
+    seen.add(vPath);
+    options.push({
+      uri: vPath,
+      label: vPath.split("/").pop() || vPath,
+      sublabel: vPath,
+      kind: "virtual",
+    });
+  }
   return options;
 }
 
 export function QuickSwitcherModal({
   open,
   files,
+  virtualNotes = [],
   todayDateStr,
   onSelectUri,
+  onOpenLink,
   onClose,
 }: QuickSwitcherModalProps) {
   const [query, setQuery] = useState("");
   const [selectedIndex, setSelectedIndex] = useState(0);
   const inputRef = useRef<HTMLInputElement | null>(null);
 
-  const allOptions = useMemo(() => buildOptions(files, todayDateStr), [files, todayDateStr]);
+  const allOptions = useMemo(
+    () => buildOptions(files, todayDateStr, virtualNotes),
+    [files, todayDateStr, virtualNotes],
+  );
 
   const filteredOptions = useMemo(() => {
-    const q = query.trim().toLowerCase();
+    const trimmed = query.trim();
+    const q = trimmed.toLowerCase();
     if (!q) {
       return allOptions.slice(0, 50);
     }
-    return allOptions
+    const matches = allOptions
       .filter(
         (opt) =>
           opt.label.toLowerCase().includes(q) || opt.sublabel.toLowerCase().includes(q),
       )
       .slice(0, 50);
-  }, [allOptions, query]);
+    if (onOpenLink) {
+      const normalized = q.endsWith(".md") ? q : `${q}.md`;
+      const hasExact = matches.some(
+        (m) => m.uri.toLowerCase() === normalized || m.label.toLowerCase() === q,
+      );
+      if (!hasExact) {
+        matches.push({
+          uri: trimmed,
+          label: `Open "${trimmed}"`,
+          sublabel: "Open or create virtual note",
+          kind: "open-link",
+        });
+      }
+    }
+    return matches;
+  }, [allOptions, onOpenLink, query]);
 
   useEffect(() => {
     if (!open) return;
@@ -98,6 +137,11 @@ export function QuickSwitcherModal({
 
   const selectOption = (opt: SwitcherOption | undefined) => {
     if (!opt) return;
+    if (opt.kind === "open-link" && onOpenLink) {
+      onOpenLink(opt.uri);
+      onClose();
+      return;
+    }
     onSelectUri(opt.uri, opt.label);
     onClose();
   };
@@ -223,7 +267,9 @@ export function QuickSwitcherModal({
                   ? "calendar"
                   : opt.kind === "todos"
                     ? "todos"
-                    : "fileNote";
+                    : opt.kind === "open-link"
+                      ? "link"
+                      : "fileNote";
               return (
                 <button
                   key={opt.uri}
@@ -259,6 +305,20 @@ export function QuickSwitcherModal({
                     >
                       {opt.label}
                     </span>
+                    {opt.kind === "virtual" && (
+                      <span
+                        style={{
+                          fontSize: "10px",
+                          padding: "1px 5px",
+                          borderRadius: "4px",
+                          border: "1px solid var(--bd-border-strong, #3e4451)",
+                          color: "var(--bd-text-muted, #9da5b4)",
+                          flexShrink: 0,
+                        }}
+                      >
+                        Virtual
+                      </span>
+                    )}
                   </span>
                   <span
                     style={{

@@ -11,24 +11,54 @@ function isInsideOpenFence(state: EditorState, lineNumber: number): boolean {
   return open;
 }
 
+const WRAP_PAIRS: Record<string, [string, string]> = {
+  "*": ["*", "*"],
+  "_": ["_", "_"],
+  "`": ["`", "`"],
+  "~": ["~", "~"],
+  "=": ["=", "="],
+  "[": ["[", "]"],
+};
+
 const autoCloseInputFilter = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || !tr.isUserEvent("input.type")) return tr;
 
-  let insertPos = -1;
+  let changeFrom = -1;
+  let changeTo = -1;
   let insertedText = "";
   let changeCount = 0;
   tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
     changeCount += 1;
-    if (fromA === toA) {
-      insertPos = fromA;
-      insertedText = inserted.toString();
-    }
+    changeFrom = fromA;
+    changeTo = toA;
+    insertedText = inserted.toString();
   });
-  if (changeCount !== 1 || insertPos < 0) return tr;
+  if (changeCount !== 1 || changeFrom < 0) return tr;
 
   const doc = tr.startState.doc;
+
+  // Selection wrapping: typing a delimiter over non-empty single-line selection wraps it instead of replacing it.
+  if (changeTo > changeFrom && insertedText in WRAP_PAIRS) {
+    const selected = doc.sliceString(changeFrom, changeTo);
+    if (selected && !selected.includes("\n")) {
+      const [open, close] = WRAP_PAIRS[insertedText];
+      const wrapped = `${open}${selected}${close}`;
+      return [
+        {
+          changes: { from: changeFrom, to: changeTo, insert: wrapped },
+          selection: EditorSelection.range(changeFrom, changeFrom + wrapped.length),
+          userEvent: "input.type",
+        },
+      ];
+    }
+    return tr;
+  }
+
+  if (changeTo !== changeFrom) return tr;
+  const insertPos = changeFrom;
   const nextChar = doc.sliceString(insertPos, insertPos + 1);
   const prevChar = insertPos > 0 ? doc.sliceString(insertPos - 1, insertPos) : "";
+  const prev2 = insertPos > 1 ? doc.sliceString(insertPos - 2, insertPos - 1) : "";
 
   if (insertedText === "[") {
     if (/\w/.test(nextChar)) return tr;
@@ -42,6 +72,30 @@ const autoCloseInputFilter = EditorState.transactionFilter.of((tr) => {
   }
 
   if (insertedText === "]" && nextChar === "]") {
+    return [
+      {
+        selection: EditorSelection.cursor(insertPos + 1),
+        userEvent: "input.type",
+      },
+    ];
+  }
+
+  // Markdown link parentheses: `[label](` -> `[label]()` (excluding wikilinks `[[...]]`)
+  if (insertedText === "(" && prevChar === "]") {
+    const line = doc.lineAt(insertPos);
+    const before = line.text.slice(0, insertPos - line.from);
+    if (!before.endsWith("]]") && /\[[^\]\n]+\]$/.test(before) && nextChar !== ")") {
+      return [
+        {
+          changes: { from: insertPos, to: insertPos, insert: "()" },
+          selection: EditorSelection.cursor(insertPos + 1),
+          userEvent: "input.type",
+        },
+      ];
+    }
+  }
+
+  if (insertedText === ")" && nextChar === ")") {
     return [
       {
         selection: EditorSelection.cursor(insertPos + 1),
@@ -85,9 +139,28 @@ const autoCloseInputFilter = EditorState.transactionFilter.of((tr) => {
     ];
   }
 
-  if (insertedText === " " && prevChar === "*" && nextChar === "*") {
-    const prev2 = insertPos > 1 ? doc.sliceString(insertPos - 2, insertPos - 1) : "";
-    if (prev2 !== "*") {
+  if (insertedText === "_") {
+    if (nextChar === "_") {
+      return [
+        {
+          selection: EditorSelection.cursor(insertPos + 1),
+          userEvent: "input.type",
+        },
+      ];
+    }
+    // Avoid auto-closing inside snake_case identifiers
+    if ((/\w/.test(prevChar) && prevChar !== "_") || /\w/.test(nextChar)) return tr;
+    return [
+      {
+        changes: { from: insertPos, to: insertPos, insert: "__" },
+        selection: EditorSelection.cursor(insertPos + 1),
+        userEvent: "input.type",
+      },
+    ];
+  }
+
+  if (insertedText === " " && ((prevChar === "*" && nextChar === "*") || (prevChar === "_" && nextChar === "_"))) {
+    if (prev2 !== prevChar) {
       return [
         {
           changes: { from: insertPos, to: insertPos + 1, insert: " " },
@@ -98,8 +171,25 @@ const autoCloseInputFilter = EditorState.transactionFilter.of((tr) => {
     }
   }
 
+  // Normalize `-[] ` or `[] ` at start of line into `- [ ] `
+  if (insertedText === " ") {
+    const line = doc.lineAt(insertPos);
+    const before = line.text.slice(0, insertPos - line.from);
+    const after = line.text.slice(insertPos - line.from);
+    const todoTypo = /^(\s*)(?:-?\[\])$/.exec(before);
+    if (todoTypo && after === "" && !isInsideOpenFence(tr.startState, line.number)) {
+      const replacement = `${todoTypo[1]}- [ ] `;
+      return [
+        {
+          changes: { from: line.from, to: insertPos, insert: replacement },
+          selection: EditorSelection.cursor(line.from + replacement.length),
+          userEvent: "input.type",
+        },
+      ];
+    }
+  }
+
   if (insertedText === "~") {
-    const prev2 = insertPos > 1 ? doc.sliceString(insertPos - 2, insertPos - 1) : "";
     if (prevChar === "~" && prev2 !== "~" && nextChar !== "~") {
       return [
         {
@@ -120,23 +210,61 @@ const autoCloseInputFilter = EditorState.transactionFilter.of((tr) => {
     return tr;
   }
 
+  if (insertedText === "=") {
+    if (prevChar === "=" && prev2 !== "=" && nextChar !== "=") {
+      return [
+        {
+          changes: { from: insertPos, to: insertPos, insert: "===" },
+          selection: EditorSelection.cursor(insertPos + 1),
+          userEvent: "input.type",
+        },
+      ];
+    }
+    if (nextChar === "=") {
+      return [
+        {
+          selection: EditorSelection.cursor(insertPos + 1),
+          userEvent: "input.type",
+        },
+      ];
+    }
+    return tr;
+  }
+
   if (insertedText === "`") {
     const line = doc.lineAt(insertPos);
     const before = line.text.slice(0, insertPos - line.from);
     const after = line.text.slice(insertPos - line.from);
     const fenceMatch = /^(\s*)``$/.exec(before);
-    if (!fenceMatch || after.trim() !== "") return tr;
-    if (isInsideOpenFence(tr.startState, line.number)) return tr;
-
-    const indent = fenceMatch[1];
-    const insert = `\`\n${indent}\n${indent}\`\`\``;
-    return [
-      {
-        changes: { from: insertPos, to: insertPos, insert },
-        selection: EditorSelection.cursor(insertPos + 1),
-        userEvent: "input.type",
-      },
-    ];
+    if (fenceMatch && after.trim() === "" && !isInsideOpenFence(tr.startState, line.number)) {
+      const indent = fenceMatch[1];
+      const insert = `\`\n${indent}\n${indent}\`\`\``;
+      return [
+        {
+          changes: { from: insertPos, to: insertPos, insert },
+          selection: EditorSelection.cursor(insertPos + 1),
+          userEvent: "input.type",
+        },
+      ];
+    }
+    if (nextChar === "`") {
+      return [
+        {
+          selection: EditorSelection.cursor(insertPos + 1),
+          userEvent: "input.type",
+        },
+      ];
+    }
+    if (!/\w/.test(nextChar) && !isInsideOpenFence(tr.startState, line.number)) {
+      return [
+        {
+          changes: { from: insertPos, to: insertPos, insert: "``" },
+          selection: EditorSelection.cursor(insertPos + 1),
+          userEvent: "input.type",
+        },
+      ];
+    }
+    return tr;
   }
 
   return tr;
@@ -144,13 +272,35 @@ const autoCloseInputFilter = EditorState.transactionFilter.of((tr) => {
 
 const autoCloseBackspaceKeymap = keymap.of([
   {
+    key: "Tab",
+    run: (view) => {
+      const sel = view.state.selection.main;
+      if (!sel.empty) return false;
+      const nextTwo = view.state.doc.sliceString(sel.head, sel.head + 2);
+      if (nextTwo === "]]") {
+        view.dispatch({
+          selection: EditorSelection.cursor(sel.head + 2),
+          scrollIntoView: true,
+        });
+        return true;
+      }
+      return false;
+    },
+  },
+  {
     key: "Backspace",
     run: (view) => {
       const sel = view.state.selection.main;
       if (!sel.empty || sel.from === 0) return false;
       const before = view.state.doc.sliceString(sel.from - 1, sel.from);
       const after = view.state.doc.sliceString(sel.from, sel.from + 1);
-      if ((before === "[" && after === "]") || (before === "*" && after === "*")) {
+      if (
+        (before === "[" && after === "]") ||
+        (before === "(" && after === ")") ||
+        (before === "*" && after === "*") ||
+        (before === "_" && after === "_") ||
+        (before === "`" && after === "`")
+      ) {
         view.dispatch({
           changes: { from: sel.from - 1, to: sel.from + 1, insert: "" },
           selection: EditorSelection.cursor(sel.from - 1),
@@ -158,24 +308,24 @@ const autoCloseBackspaceKeymap = keymap.of([
         });
         return true;
       }
-      if (
-        sel.from >= 2 &&
-        view.state.doc.sliceString(sel.from - 2, sel.from) === "~~" &&
-        view.state.doc.sliceString(sel.from, sel.from + 2) === "~~"
-      ) {
-        view.dispatch({
-          changes: { from: sel.from - 1, to: sel.from + 2, insert: "" },
-          selection: EditorSelection.cursor(sel.from - 1),
-          userEvent: "delete.backward",
-        });
-        return true;
+      if (sel.from >= 2) {
+        const pairBefore = view.state.doc.sliceString(sel.from - 2, sel.from);
+        const pairAfter = view.state.doc.sliceString(sel.from, sel.from + 2);
+        if ((pairBefore === "~~" && pairAfter === "~~") || (pairBefore === "==" && pairAfter === "==")) {
+          view.dispatch({
+            changes: { from: sel.from - 1, to: sel.from + 2, insert: "" },
+            selection: EditorSelection.cursor(sel.from - 1),
+            userEvent: "delete.backward",
+          });
+          return true;
+        }
       }
       return false;
     },
   },
 ]);
 
-/** Auto-closes `[` -> `[]`, `[[` -> `[[]]`, and triple backticks `` ``` `` -> `` ```\n\n``` ``. */
+/** Auto-closes Markdown delimiters (`*`, `_`, `` ` ``, `~~`, `==`, `[`, `()`, ```), wraps selections, and normalizes `-[] ` todos. */
 export function autoCloseMarkdownExtension() {
   return [autoCloseInputFilter, autoCloseBackspaceKeymap];
 }

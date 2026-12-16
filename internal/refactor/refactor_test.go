@@ -375,6 +375,40 @@ func TestService_RemoveIncomingLinksBatch(t *testing.T) {
 	}
 }
 
+func TestMergeNotes_MergesBodyRewritesLinksAndDeletesSource(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+	svc, err := refactor.NewService(bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrite(t, fs, "brad.md", "# brad\n\nMet Brad at conference.\n", ports.WriteScopeUser)
+	mustWrite(t, fs, "people/brad.md", "# Brad\n\nEngineer at Acme.\n", ports.WriteScopeUser)
+	mustWrite(t, fs, "events/2026-12-16T09-00-00.md", "---\ntype: event\nid: e1\ncreated_at: 2026-12-16T09:00:00Z\n---\n# Sync\n\nTalked to [[brad]].\n", ports.WriteScopeEventEngine)
+
+	moved, err := svc.MergeNotes(ctx, fs, "brad.md", "people/brad.md")
+	if err != nil {
+		t.Fatalf("MergeNotes: %v", err)
+	}
+	if moved.OldPath != "brad.md" || moved.NewPath != "people/brad.md" {
+		t.Fatalf("unexpected MovedEvent: %+v", moved)
+	}
+	if _, err := fs.ReadFile(ctx, "brad.md"); err == nil {
+		t.Fatal("expected brad.md to be deleted after merge")
+	}
+	merged := mustRead(t, fs, "people/brad.md")
+	if !strings.Contains(merged, "Engineer at Acme.") || !strings.Contains(merged, "Met Brad at conference.") {
+		t.Fatalf("expected merged content from both files, got:\n%s", merged)
+	}
+	ev := mustRead(t, fs, "events/2026-12-16T09-00-00.md")
+	if !strings.Contains(ev, "[[people/brad]]") || strings.Contains(ev, "[[brad]]") {
+		t.Fatalf("expected incoming link rewritten to [[people/brad]], got:\n%s", ev)
+	}
+}
+
 func mustWrite(t *testing.T, fs ports.MindFS, relPath, content string, scope ports.WriteScope) {
 	t.Helper()
 	if err := fs.WriteFileAtomic(context.Background(), relPath, []byte(content), scope); err != nil {

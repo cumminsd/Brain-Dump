@@ -62,8 +62,10 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.SetMindsDir`, newDir, moveExisting),
   locateMindsDir: (locatedDir) => Call.ByName(`${WORKSPACE_SVC}.LocateMindsDir`, locatedDir),
   listFiles: () => Call.ByName(`${WORKSPACE_SVC}.ListFiles`),
+  listVirtualNotes: () => Call.ByName(`${WORKSPACE_SVC}.ListVirtualNotes`),
   readNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadNote`, relPath),
   createNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.CreateNote`, relPath),
+  mergeNotes: (sourcePath, targetPath) => Call.ByName(`${WORKSPACE_SVC}.MergeNotes`, sourcePath, targetPath),
   saveNote: (relPath, content) => Call.ByName(`${WORKSPACE_SVC}.SaveNote`, relPath, content),
   importAsset: (filename, base64Data) =>
     Call.ByName(`${WORKSPACE_SVC}.ImportAsset`, filename, base64Data),

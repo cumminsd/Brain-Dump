@@ -126,6 +126,7 @@ export interface NoteDocument {
   title: string;
   content: string;
   isEvent: boolean;
+  isVirtual?: boolean;
 }
 
 export interface DailyNoteCard {
@@ -176,6 +177,7 @@ export interface WorkspaceGateway {
   setMindsDir?: (newDir: string, moveExisting: boolean) => Promise<WorkspaceState>;
   locateMindsDir?: (locatedDir: string) => Promise<WorkspaceState>;
   listFiles(): Promise<ExplorerItem[]>;
+  listVirtualNotes?: () => Promise<string[]>;
   readNote(relPath: string): Promise<NoteDocument>;
   createNote(relPath: string): Promise<NoteDocument>;
   saveNote(relPath: string, content: string): Promise<void>;
@@ -188,6 +190,7 @@ export interface WorkspaceGateway {
   createFolder?: (relDir: string) => Promise<void>;
   deleteFolder?: (relDir: string) => Promise<void>;
   deleteFile?: (relPath: string) => Promise<void>;
+  mergeNotes?: (sourcePath: string, targetPath: string) => Promise<void>;
   subscribeRefactorMoved?: (handler: (event: { oldPath: string; newPath: string }) => void) => () => void;
   subscribeNoteSaved?: (
     handler: (event: { mindId?: string; relPath: string; content: string }) => void,
@@ -750,6 +753,11 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const afterSaveRef = useRef<(() => Promise<void> | void) | null>(null);
   const refreshBacklinksRef = useRef<((uri: string) => Promise<void>) | null>(null);
   const newlyCreatedEventsRef = useRef<Record<string, string>>({});
+  const [virtualNotes, setVirtualNotes] = useState<string[]>([]);
+  const openedVirtualRef = useRef<Set<string>>(new Set());
+  const virtualNotesRef = useRef<string[]>([]);
+  virtualNotesRef.current = virtualNotes;
+
   const {
     noteBuffers,
     setNoteBuffers,
@@ -772,6 +780,9 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     onError: setError,
     onEventSaved: () => setDailyNotesByDate({}),
     onAfterSave: () => afterSaveRef.current?.(),
+    isVirtualPath: (relPath) =>
+      openedVirtualRef.current.has(relPath) || virtualNotesRef.current.includes(relPath),
+    formatTitle: (relPath) => formatTabTitle(relPath),
   });
   const loadingDailyRef = useRef<Set<string>>(new Set());
   const tabScrollTopRef = useRef<Record<string, number>>({});
@@ -822,9 +833,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         .filter((uri) => uri.startsWith("daily://"))
         .map((uri) => uri.slice("daily://".length))
         .filter((date) => /^\d{4}-\d{2}-\d{2}$/.test(date));
-      const [files, todoList, ...dailyResults] = await Promise.all([
+      const [files, todoList, vNotes, ...dailyResults] = await Promise.all([
         workspaceGateway.listFiles(),
         workspaceGateway.listTodos("all"),
+        workspaceGateway.listVirtualNotes
+          ? workspaceGateway.listVirtualNotes().catch(() => [] as string[])
+          : Promise.resolve([] as string[]),
         ...openDailyDates.map((date) =>
           workspaceGateway.getDailyNote(date).catch((err: unknown) => {
             console.error(`Failed to refresh daily note ${date}:`, err);
@@ -833,6 +847,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         ),
       ]);
       setWorkspace((prev) => (prev ? { ...prev, files: files ?? [] } : prev));
+      setVirtualNotes(vNotes ?? []);
       setTodos(todoList ?? []);
       if (openDailyDates.length > 0) {
         setDailyNotesByDate((prev) => {
@@ -2060,6 +2075,17 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     [refreshWorkspaceFilesAndTodos, workspaceGateway],
   );
 
+  const handleMergeNotes = useCallback(
+    async (sourcePath: string, targetPath: string) => {
+      if (!workspaceGateway?.mergeNotes) {
+        throw new Error("Merge notes is unavailable");
+      }
+      await workspaceGateway.mergeNotes(sourcePath, targetPath);
+      await refreshWorkspaceFilesAndTodos();
+    },
+    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
+
 /** Prepends `!` to dropped `[[asset]]` links when a renderer exists for the file type. */
 function formatDroppedAssetLink(rawLink: string): string {
   if (rawLink.startsWith("![[")) return rawLink;
@@ -2107,7 +2133,9 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             : `${target}.md`;
         const existing = (workspace?.files ?? []).some((f) => f.path === resolvedPath);
         if (!existing && !resolvedPath.startsWith("events/")) {
-          await handleCreateNote(resolvedPath);
+          openedVirtualRef.current.add(resolvedPath);
+          setVirtualNotes((prev) => (prev.includes(resolvedPath) ? prev : [...prev, resolvedPath]));
+          queueOpenUri(resolvedPath, formatTabTitle(resolvedPath));
           return;
         }
         queueOpenUri(resolvedPath, formatTabTitle(resolvedPath));
@@ -2115,19 +2143,24 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         setError(err instanceof Error ? err.message : "Failed to open link");
       }
     },
-    [handleCreateNote, queueOpenUri, workspace?.files, workspaceGateway],
+    [queueOpenUri, workspace?.files, workspaceGateway],
   );
 
-  const availableWikiTargets = useMemo(
-    () =>
-      (workspace?.files ?? [])
-        .filter((f) => !f.isDir && f.path.endsWith(".md") && !f.path.startsWith("events/"))
-        .map((f) => ({
-          path: f.path.replace(/\.md$/i, ""),
-          aliases: f.aliases,
-        })),
-    [workspace?.files],
-  );
+  const availableWikiTargets = useMemo(() => {
+    const seen = new Set<string>();
+    const targets: Array<{ path: string; aliases?: string[] }> = [];
+    for (const f of workspace?.files ?? []) {
+      if (f.isDir || !f.path.endsWith(".md") || f.path.startsWith("events/")) continue;
+      seen.add(f.path);
+      targets.push({ path: f.path.replace(/\.md$/i, ""), aliases: f.aliases });
+    }
+    for (const vPath of virtualNotes) {
+      if (seen.has(vPath) || !vPath.endsWith(".md") || vPath.startsWith("events/")) continue;
+      seen.add(vPath);
+      targets.push({ path: vPath.replace(/\.md$/i, "") });
+    }
+    return targets;
+  }, [virtualNotes, workspace?.files]);
 
   const availableTodoCategories = useMemo(
     () =>
@@ -3045,6 +3078,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         }
         mindPath={activeMindPath}
         files={workspace?.files ?? []}
+        virtualNotes={virtualNotes}
         initialPanes={activeInitialPanes}
         initialLayout={activeInitialLayout}
         initialToolPanel={activeInitialToolPanel}
@@ -3073,6 +3107,8 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         onRenameFile={workspaceGateway?.moveFile || workspaceGateway?.renameNote ? handleRenameFile : undefined}
         onRescheduleEvent={workspaceGateway?.rescheduleEvent ? handleRescheduleEvent : undefined}
         onDeleteFile={workspaceGateway?.deleteFile ? handleDeleteFile : undefined}
+        onMergeFile={workspaceGateway?.mergeNotes ? handleMergeNotes : undefined}
+        onOpenLink={workspaceGateway ? handleOpenWikiLink : undefined}
         onOpenQuickCapture={workspaceGateway ? handleCreateNewEvent : undefined}
         onSearch={
           workspaceGateway
