@@ -100,6 +100,7 @@ export type AppIconName =
   | "cloudOff"
   | "error"
   | "trash"
+  | "mindHealth"
   | "plus"
   | "filePlus"
   | "calendarPlus"
@@ -166,6 +167,7 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   cloudOff: CloudOff,
   error: XCircle,
   trash: Trash2,
+  mindHealth: Stethoscope,
   plus: Plus,
   filePlus: FilePlus,
   calendarPlus: CalendarPlus,

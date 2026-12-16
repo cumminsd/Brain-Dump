@@ -23,6 +23,7 @@ import (
 	"github.com/darin/braindump/internal/durability/history"
 	"github.com/darin/braindump/internal/durability/trash"
 	"github.com/darin/braindump/internal/events"
+	"github.com/darin/braindump/internal/health"
 	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mdmeta"
 	"github.com/darin/braindump/internal/migrate"
@@ -1191,6 +1192,73 @@ func (s *WorkspaceService) MergeNotes(ctx context.Context, sourcePath string, ta
 		s.logger.Warn("post-merge footer verification failed", "path", cleanDst, "error", err)
 	}
 	return nil
+}
+
+// RewriteLinkTarget rewrites all incoming links targeting oldTargetPath across the active Mind
+// to point to newTargetPath without requiring oldTargetPath to exist on disk.
+func (s *WorkspaceService) RewriteLinkTarget(ctx context.Context, oldTargetPath string, newTargetPath string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	cleanSrc, err := normalizeMarkdownRelPath(oldTargetPath)
+	if err != nil {
+		return err
+	}
+	cleanDst, err := normalizeMarkdownRelPath(newTargetPath)
+	if err != nil {
+		return err
+	}
+	stopActivity := s.BeginDelayedActivity("Rewriting WikiLinks across Mind...", slowActivityThreshold)
+	defer stopActivity()
+	moved, err := s.refactorSvc.RewriteLinkTarget(ctx, active.FS, cleanSrc, cleanDst)
+	if err != nil {
+		s.logger.Error("rewrite link target failed", "mindId", active.Manifest.MindID, "oldTargetPath", cleanSrc, "newTargetPath", cleanDst, "error", err)
+		return err
+	}
+	toIndex := append([]string{cleanDst}, moved.RewrittenFiles...)
+	s.search.indexFiles(ctx, active, toIndex...)
+	if _, err := s.ReadNote(ctx, cleanDst); err != nil {
+		s.logger.Warn("post-rewrite footer verification failed", "path", cleanDst, "error", err)
+	}
+	return nil
+}
+
+// RunMindHealthChecks runs all registered Mind health checks against the active Mind's SQLite index.
+func (s *WorkspaceService) RunMindHealthChecks(ctx context.Context) (health.Report, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return health.Report{}, err
+	}
+	idx, err := s.search.ensureIndexer(ctx, active)
+	if err != nil {
+		return health.Report{}, err
+	}
+	return health.NewDefaultRunner().Run(ctx, healthIndexAdapter{idx: idx})
+}
+
+type healthIndexAdapter struct {
+	idx *index.Indexer
+}
+
+func (a healthIndexAdapter) ListNotePaths(ctx context.Context) ([]string, error) {
+	return a.idx.ListNotePaths(ctx)
+}
+
+func (a healthIndexAdapter) ListUnresolvedLinkRefs(ctx context.Context) ([]health.UnresolvedLinkRef, error) {
+	refs, err := a.idx.ListUnresolvedLinkRefs(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]health.UnresolvedLinkRef, 0, len(refs))
+	for _, r := range refs {
+		out = append(out, health.UnresolvedLinkRef{
+			TargetPath:  r.TargetPath,
+			Count:       r.Count,
+			SamplePaths: r.SamplePaths,
+		})
+	}
+	return out, nil
 }
 
 // MoveFile moves or renames any user file or folder while rewriting incoming WikiLinks.

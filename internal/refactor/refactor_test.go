@@ -409,6 +409,36 @@ func TestMergeNotes_MergesBodyRewritesLinksAndDeletesSource(t *testing.T) {
 	}
 }
 
+func TestRewriteLinkTarget_RewritesUnresolvedShortLinksAcrossMind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	bus := testkit.NewInMemoryEventBus()
+	svc, err := refactor.NewService(bus)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	mustWrite(t, fs, "people/Keith.md", "# Keith\n", ports.WriteScopeUser)
+	mustWrite(t, fs, "events/2026-12-16T09-00-00.md", "---\ntype: event\nid: e1\ncreated_at: 2026-12-16T09:00:00Z\n---\n# Standup\nSpoke with [[Keith]] and [[people/Keith]].\n", ports.WriteScopeEventEngine)
+
+	ev, err := svc.RewriteLinkTarget(ctx, fs, "Keith.md", "people/Keith.md")
+	if err != nil {
+		t.Fatalf("RewriteLinkTarget: %v", err)
+	}
+	if ev.OldPath != "Keith.md" || ev.NewPath != "people/Keith.md" {
+		t.Fatalf("unexpected MovedEvent: %+v", ev)
+	}
+
+	got := mustRead(t, fs, "events/2026-12-16T09-00-00.md")
+	if strings.Contains(got, "[[Keith]]") {
+		t.Fatalf("expected [[Keith]] to be rewritten, got:\n%s", got)
+	}
+	if strings.Count(got, "[[people/Keith]]") != 2 {
+		t.Fatalf("expected two [[people/Keith]] links, got:\n%s", got)
+	}
+}
+
 func mustWrite(t *testing.T, fs ports.MindFS, relPath, content string, scope ports.WriteScope) {
 	t.Helper()
 	if err := fs.WriteFileAtomic(context.Background(), relPath, []byte(content), scope); err != nil {

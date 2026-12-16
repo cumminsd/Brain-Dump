@@ -786,3 +786,57 @@ func TestSearchUnresolvedLinkTargets(t *testing.T) {
 		t.Fatalf("expected [], got %v", none)
 	}
 }
+
+func TestIndexer_ListNotePathsAndUnresolvedLinkRefs(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clk := testkit.NewFixedClock(time.Date(2026, 12, 16, 9, 0, 0, 0, time.UTC))
+	fs := testkit.NewInMemoryMindFSWithClock(clk)
+	if err := fs.WriteFileAtomic(ctx, "people/Keith.md", []byte("# Keith\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "events/2026-12-16T09-00-00.md", []byte("---\ntype: event\nid: e1\ncreated_at: 2026-12-16T09:00:00Z\n---\n# Standup\nMet [[Keith]] and [[people/Keith]]\n"), ports.WriteScopeEventEngine); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "notes/Plan.md", []byte("# Plan\nAsk [[Keith]]\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := index.OpenStore(ctx, ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{
+		Store:    store,
+		MindFS:   fs,
+		Clock:    clk,
+		EventBus: testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(ctx); err != nil {
+		t.Fatalf("IndexAll: %v", err)
+	}
+
+	notePaths, err := idx.ListNotePaths(ctx)
+	if err != nil {
+		t.Fatalf("ListNotePaths: %v", err)
+	}
+	if len(notePaths) != 2 || notePaths[0] != "notes/Plan.md" || notePaths[1] != "people/Keith.md" {
+		t.Fatalf("unexpected notePaths: %v", notePaths)
+	}
+
+	refs, err := idx.ListUnresolvedLinkRefs(ctx)
+	if err != nil {
+		t.Fatalf("ListUnresolvedLinkRefs: %v", err)
+	}
+	if len(refs) != 1 || refs[0].TargetPath != "Keith.md" || refs[0].Count != 2 {
+		t.Fatalf("unexpected unresolved refs: %+v", refs)
+	}
+	if len(refs[0].SamplePaths) != 2 {
+		t.Fatalf("expected 2 sample paths, got %+v", refs[0].SamplePaths)
+	}
+}

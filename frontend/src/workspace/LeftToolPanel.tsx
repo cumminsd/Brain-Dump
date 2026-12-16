@@ -63,6 +63,7 @@ export interface LeftToolPanelProps {
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenPreferences?: () => void;
   onOpenTrash?: () => void;
+  onOpenMindHealth?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
   onNewNote?: (initialFolder?: string) => void;
@@ -132,6 +133,7 @@ export function LeftToolPanel({
   onToggleLineNumbers,
   onOpenPreferences,
   onOpenTrash,
+  onOpenMindHealth,
   onOpenMigrationWizard,
   onOpenSyncSettings,
   onNewNote,
@@ -341,6 +343,28 @@ export function LeftToolPanel({
                 gap: "10px",
               }}
             >
+              {isBottomSettings && onOpenMindHealth && (
+                <button
+                  type="button"
+                  aria-label="Mind Health"
+                  title="Mind Health Checks"
+                  onClick={onOpenMindHealth}
+                  style={{
+                    width: "100%",
+                    height: "34px",
+                    background: "transparent",
+                    border: "none",
+                    borderLeft: "2px solid transparent",
+                    color: "var(--bd-text-muted, #9da5b4)",
+                    cursor: "pointer",
+                    fontSize: "16px",
+                  }}
+                >
+                  <span>
+                    <ThemeIcon name="mindHealth" size={17} />
+                  </span>
+                </button>
+              )}
               {isBottomSettings && onOpenTrash && (
                 <button
                   type="button"

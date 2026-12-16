@@ -115,6 +115,7 @@ export interface WorkspaceLayoutProps {
   onToggleLineNumbers?: (show: boolean) => void;
   onOpenPreferences?: () => void;
   onOpenTrash?: () => void;
+  onOpenMindHealth?: () => void;
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
   onRefreshCalendar?: () => void;
@@ -300,6 +301,7 @@ export function WorkspaceLayout({
   onToggleLineNumbers,
   onOpenPreferences,
   onOpenTrash,
+  onOpenMindHealth,
   onOpenMigrationWizard,
   onOpenSyncSettings,
   onRefreshCalendar,
@@ -1683,6 +1685,7 @@ export function WorkspaceLayout({
             onToggleLineNumbers={onToggleLineNumbers}
             onOpenPreferences={onOpenPreferences}
             onOpenTrash={onOpenTrash}
+            onOpenMindHealth={onOpenMindHealth}
             onOpenMigrationWizard={onOpenMigrationWizard}
             onOpenSyncSettings={onOpenSyncSettings}
             onRefreshCalendar={onRefreshCalendar}

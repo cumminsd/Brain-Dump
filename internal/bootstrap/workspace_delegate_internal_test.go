@@ -580,4 +580,81 @@ func TestSearchDelegate_CloseCancelsWarmupAndBoundsTeardown(t *testing.T) {
 	}
 }
 
+type ctxAwareBlockingEmbeddingProvider struct {
+	entered chan struct{}
+	once    sync.Once
+}
+
+func (c *ctxAwareBlockingEmbeddingProvider) ModelID() string { return "ctx-blocking-embed-v1" }
+func (c *ctxAwareBlockingEmbeddingProvider) Dimensions() int { return 3 }
+func (c *ctxAwareBlockingEmbeddingProvider) Embed(ctx context.Context, _ string) ([]float32, error) {
+	c.once.Do(func() { close(c.entered) })
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(10 * time.Millisecond):
+		return []float32{0.1, 0.2, 0.3}, nil
+	}
+}
+
+func TestSearchDelegate_ResumeIndexingResumesPausedSemanticSyncWithoutRemoteChanges(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	if err := fs.WriteFileAtomic(ctx, "note1.md", []byte("# Note 1\n\nAlpha content.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	if err := fs.WriteFileAtomic(ctx, "note2.md", []byte("# Note 2\n\nBeta content.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  "",
+		Manifest: mind.Manifest{MindID: "mind_resume_paused_embed"},
+		FS:       fs,
+	}
+
+	bus := testkit.NewInMemoryEventBus()
+	d := newSearchDelegate(system.NewRealClock(), bus, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer d.closeAll()
+
+	prov := &ctxAwareBlockingEmbeddingProvider{
+		entered: make(chan struct{}),
+	}
+	d.setEmbeddingProvider(prov, m)
+
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial background embedding to enter Embed")
+	}
+
+	// Simulate an auto-sync tick pausing indexing, completing with no remote changes, and resuming.
+	d.pauseIndexing(m.Manifest.MindID)
+	d.resumeIndexing(ctx, m, false)
+
+	// Wait for the resumed background embedding sync to finish both files.
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		d.syncMu.Lock()
+		running := d.syncRunning[m.Manifest.MindID]
+		d.syncMu.Unlock()
+		if running == nil {
+			break
+		}
+		<-running
+	}
+
+	idx, err := d.ensureIndexer(ctx, m)
+	if err != nil {
+		t.Fatalf("ensureIndexer failed: %v", err)
+	}
+	hits, err := idx.SearchSemantic(ctx, prov, "Alpha", 5)
+	if err != nil {
+		t.Fatalf("SearchSemantic failed: %v", err)
+	}
+	if len(hits) == 0 {
+		t.Fatal("expected resumed background embedding sync to index notes even when sync reported changed=false")
+	}
+}
+
 var _ ports.MindFS = (ports.MindFS)(nil)

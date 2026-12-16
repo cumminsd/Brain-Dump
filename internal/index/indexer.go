@@ -1330,3 +1330,78 @@ LIMIT ?`
 	}
 	return out, rows.Err()
 }
+
+// UnresolvedLinkRef summarizes links targeting a path that does not exist in indexed files.
+type UnresolvedLinkRef struct {
+	TargetPath  string
+	Count       int
+	SamplePaths []string
+}
+
+// ListNotePaths returns all indexed non-event Markdown note paths in sorted order.
+func (idx *Indexer) ListNotePaths(ctx context.Context) ([]string, error) {
+	rows, err := idx.store.db.QueryContext(ctx, `
+SELECT path
+FROM files
+WHERE kind != 'asset'
+  AND path LIKE '%.md'
+  AND path NOT LIKE 'events/%'
+ORDER BY path ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []string
+	for rows.Next() {
+		var p string
+		if err := rows.Scan(&p); err != nil {
+			return nil, err
+		}
+		out = append(out, p)
+	}
+	return out, rows.Err()
+}
+
+// ListUnresolvedLinkRefs returns distinct unresolved Markdown targets with reference counts and sample sources.
+func (idx *Indexer) ListUnresolvedLinkRefs(ctx context.Context) ([]UnresolvedLinkRef, error) {
+	rows, err := idx.store.db.QueryContext(ctx, `
+SELECT l.target_path, COUNT(*) AS ref_count, GROUP_CONCAT(DISTINCT l.source_path) AS sources
+FROM links l
+WHERE l.target_path LIKE '%.md'
+  AND l.target_path NOT LIKE 'events/%'
+  AND NOT EXISTS (SELECT 1 FROM files f WHERE f.path = l.target_path)
+GROUP BY l.target_path
+ORDER BY l.target_path ASC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var out []UnresolvedLinkRef
+	for rows.Next() {
+		var (
+			target  string
+			count   int
+			sources sql.NullString
+		)
+		if err := rows.Scan(&target, &count, &sources); err != nil {
+			return nil, err
+		}
+		var samples []string
+		if sources.Valid && sources.String != "" {
+			parts := strings.Split(sources.String, ",")
+			sort.Strings(parts)
+			if len(parts) > 3 {
+				parts = parts[:3]
+			}
+			samples = parts
+		}
+		out = append(out, UnresolvedLinkRef{
+			TargetPath:  target,
+			Count:       count,
+			SamplePaths: samples,
+		})
+	}
+	return out, rows.Err()
+}

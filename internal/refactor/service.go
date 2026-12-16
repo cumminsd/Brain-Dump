@@ -141,6 +141,81 @@ func (s *Service) MergeNotes(ctx context.Context, mindFS ports.MindFS, sourceRel
 		}
 	}
 
+	rewrittenFiles, err := rewriteIncomingLinks(ctx, mindFS, allPaths, mdTargets, srcClean, dstClean)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	if err := mindFS.Remove(ctx, srcClean, ports.WriteScopeUser); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
+		return MovedEvent{}, fmt.Errorf("remove %s: %w", srcClean, err)
+	}
+
+	ev := MovedEvent{OldPath: srcClean, NewPath: dstClean, RewrittenFiles: rewrittenFiles}
+	s.eventBus.Emit(TopicRefactorMoved, ev)
+	return ev, nil
+}
+
+// RewriteLinkTarget rewrites all incoming links targeting oldTargetPath across the Mind to point to newTargetPath
+// without reading or deleting oldTargetPath (used to clean up unresolved/short links like [[Keith]] -> [[people/Keith]]).
+func (s *Service) RewriteLinkTarget(ctx context.Context, mindFS ports.MindFS, oldTargetPath, newTargetPath string) (MovedEvent, error) {
+	if s == nil || s.eventBus == nil {
+		return MovedEvent{}, ErrNilEventBus
+	}
+	if mindFS == nil {
+		return MovedEvent{}, ErrNilMindFS
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	srcClean, err := ports.NormalizeMindPath(oldTargetPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	dstClean, err := ports.NormalizeMindPath(newTargetPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+	if isHiddenMetadataPath(srcClean) || isHiddenMetadataPath(dstClean) ||
+		strings.HasPrefix(srcClean, "events/") || strings.HasPrefix(dstClean, "events/") ||
+		!strings.HasSuffix(strings.ToLower(srcClean), ".md") ||
+		!strings.HasSuffix(strings.ToLower(dstClean), ".md") ||
+		srcClean == dstClean {
+		return MovedEvent{}, ErrInvalidMoveTarget
+	}
+	if _, err := mindFS.ReadFile(ctx, dstClean); err != nil {
+		return MovedEvent{}, fmt.Errorf("read %s: %w", dstClean, err)
+	}
+
+	entries, err := mindFS.ListFiles(ctx)
+	if err != nil {
+		return MovedEvent{}, fmt.Errorf("list Mind files: %w", err)
+	}
+	allPaths := make([]string, 0, len(entries)+1)
+	mdTargets := make([]string, 0, len(entries))
+	hasSrc := false
+	for _, e := range entries {
+		if e.RelPath == srcClean {
+			hasSrc = true
+		}
+		allPaths = append(allPaths, e.RelPath)
+		if strings.HasSuffix(strings.ToLower(e.RelPath), ".md") {
+			mdTargets = append(mdTargets, e.RelPath)
+		}
+	}
+	if !hasSrc {
+		allPaths = append(allPaths, srcClean)
+	}
+
+	rewrittenFiles, err := rewriteIncomingLinks(ctx, mindFS, allPaths, mdTargets, srcClean, dstClean)
+	if err != nil {
+		return MovedEvent{}, err
+	}
+
+	ev := MovedEvent{OldPath: srcClean, NewPath: dstClean, RewrittenFiles: rewrittenFiles}
+	s.eventBus.Emit(TopicRefactorMoved, ev)
+	return ev, nil
+}
+
+func rewriteIncomingLinks(ctx context.Context, mindFS ports.MindFS, allPaths, mdTargets []string, srcClean, dstClean string) ([]string, error) {
 	moveMap := map[string]string{srcClean: dstClean}
 	plan := movePlan{
 		oldClean:  srcClean,
@@ -153,19 +228,9 @@ func (s *Service) MergeNotes(ctx context.Context, mindFS ports.MindFS, sourceRel
 
 	mutations, err := computeMutations(ctx, mindFS, plan)
 	if err != nil {
-		return MovedEvent{}, err
+		return nil, err
 	}
-	rewrittenFiles, err := applyMutations(ctx, mindFS, mutations, nil)
-	if err != nil {
-		return MovedEvent{}, err
-	}
-	if err := mindFS.Remove(ctx, srcClean, ports.WriteScopeUser); err != nil && !errors.Is(err, ports.ErrFileNotFound) {
-		return MovedEvent{}, fmt.Errorf("remove %s: %w", srcClean, err)
-	}
-
-	ev := MovedEvent{OldPath: srcClean, NewPath: dstClean, RewrittenFiles: rewrittenFiles}
-	s.eventBus.Emit(TopicRefactorMoved, ev)
-	return ev, nil
+	return applyMutations(ctx, mindFS, mutations, nil)
 }
 
 func mergeNoteContents(srcContent, srcRelPath, dstContent string) string {

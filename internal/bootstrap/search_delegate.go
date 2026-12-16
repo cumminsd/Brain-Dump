@@ -53,6 +53,7 @@ type searchDelegate struct {
 	syncEmbedding map[string]bool
 	syncCancel    map[string]context.CancelFunc
 	syncResync    map[string]bool
+	syncPaused    map[string]bool
 	syncWg        stdsync.WaitGroup
 
 	warmupWg      stdsync.WaitGroup
@@ -278,6 +279,14 @@ func (d *searchDelegate) pauseIndexing(mindID string) {
 	if mindID == "" {
 		return
 	}
+	d.syncMu.Lock()
+	if d.syncRunning[mindID] != nil {
+		if d.syncPaused == nil {
+			d.syncPaused = make(map[string]bool)
+		}
+		d.syncPaused[mindID] = true
+	}
+	d.syncMu.Unlock()
 	d.stopBackgroundEmbeddingSync(mindID)
 	d.mu.Lock()
 	w := d.watchers[mindID]
@@ -299,7 +308,15 @@ func (d *searchDelegate) resumeIndexing(ctx context.Context, active *mind.Mind, 
 	if w != nil {
 		w.Resume()
 	}
-	if !changed {
+	d.syncMu.Lock()
+	wasPaused := d.syncPaused[mindID]
+	delete(d.syncPaused, mindID)
+	d.syncMu.Unlock()
+	if !changed && !wasPaused {
+		return
+	}
+	if !changed && wasPaused {
+		d.triggerBackgroundEmbeddingSyncWithOptions(active, false)
 		return
 	}
 	if hasCachedIdx {
@@ -487,6 +504,20 @@ func (d *searchDelegate) emitSemanticIndexState(state, modelID string, progress 
 	d.bus.Emit("semantic:index", payload)
 }
 
+func (d *searchDelegate) emitSemanticIndexError(modelID, errMsg string) {
+	if d.bus == nil {
+		return
+	}
+	payload := map[string]any{
+		"state":   "error",
+		"modelId": modelID,
+	}
+	if errMsg != "" {
+		payload["error"] = errMsg
+	}
+	d.bus.Emit("semantic:index", payload)
+}
+
 func (d *searchDelegate) triggerBackgroundEmbeddingSync(active *mind.Mind) <-chan struct{} {
 	return d.triggerBackgroundEmbeddingSyncWithOptions(active, true)
 }
@@ -535,6 +566,7 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 
 	go func() {
 		syncFailed := false
+		var syncErrMsg string
 		defer func() {
 			cancel()
 			d.syncMu.Lock()
@@ -550,7 +582,7 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 			d.mu.Unlock()
 			if currentEmb != nil {
 				if syncFailed {
-					d.emitSemanticIndexState("error", currentEmb.ModelID())
+					d.emitSemanticIndexError(currentEmb.ModelID(), syncErrMsg)
 				} else {
 					d.emitSemanticIndexState("indexed", currentEmb.ModelID())
 				}
@@ -566,13 +598,16 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 			if err != nil {
 				d.logger.Warn("background semantic indexer init failed", "mindId", mindID, "modelId", modelID, "error", err)
 				syncFailed = true
+				syncErrMsg = err.Error()
 				return
 			}
 			iterFailed := false
+			iterErrMsg := ""
 			if wasCached && refreshIfCached {
 				if _, idxErr := idx.IndexAll(syncCtx); idxErr != nil && !errors.Is(idxErr, context.Canceled) {
 					d.logger.Warn("background index refresh failed", "mindId", mindID, "modelId", modelID, "error", idxErr)
 					iterFailed = true
+					iterErrMsg = idxErr.Error()
 				}
 			}
 			if _, err := idx.SyncEmbeddingsWithProgress(syncCtx, emb, func(completed, total int) {
@@ -586,8 +621,12 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 			}); err != nil && !errors.Is(err, context.Canceled) {
 				d.logger.Warn("background semantic embedding sync failed", "mindId", mindID, "modelId", modelID, "error", err)
 				iterFailed = true
+				if iterErrMsg == "" {
+					iterErrMsg = err.Error()
+				}
 			}
 			syncFailed = iterFailed
+			syncErrMsg = iterErrMsg
 			d.syncMu.Lock()
 			again := d.syncResync[mindID] && syncCtx.Err() == nil
 			delete(d.syncResync, mindID)

@@ -66,6 +66,9 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   readNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ReadNote`, relPath),
   createNote: (relPath) => Call.ByName(`${WORKSPACE_SVC}.CreateNote`, relPath),
   mergeNotes: (sourcePath, targetPath) => Call.ByName(`${WORKSPACE_SVC}.MergeNotes`, sourcePath, targetPath),
+  rewriteLinkTarget: (oldTargetPath, newTargetPath) =>
+    Call.ByName(`${WORKSPACE_SVC}.RewriteLinkTarget`, oldTargetPath, newTargetPath),
+  runMindHealthChecks: () => Call.ByName(`${WORKSPACE_SVC}.RunMindHealthChecks`),
   saveNote: (relPath, content) => Call.ByName(`${WORKSPACE_SVC}.SaveNote`, relPath, content),
   importAsset: (filename, base64Data) =>
     Call.ByName(`${WORKSPACE_SVC}.ImportAsset`, filename, base64Data),

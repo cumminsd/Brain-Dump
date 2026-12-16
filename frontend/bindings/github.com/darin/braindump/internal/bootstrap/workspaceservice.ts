@@ -27,6 +27,9 @@ import * as config$0 from "../config/models.js";
 import * as events$0 from "../events/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as health$0 from "../health/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as plugins$0 from "../plugins/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -467,6 +470,21 @@ export function RestoreFileHistory(relPath: string, snapshotID: string): $Cancel
  */
 export function RestoreFromTrash(trashID: string): $CancellablePromise<string> {
     return $Call.ByID(967041036, trashID);
+}
+
+/**
+ * RewriteLinkTarget rewrites all incoming links targeting oldTargetPath across the active Mind
+ * to point to newTargetPath without requiring oldTargetPath to exist on disk.
+ */
+export function RewriteLinkTarget(oldTargetPath: string, newTargetPath: string): $CancellablePromise<void> {
+    return $Call.ByID(785953097, oldTargetPath, newTargetPath);
+}
+
+/**
+ * RunMindHealthChecks runs all registered Mind health checks against the active Mind's SQLite index.
+ */
+export function RunMindHealthChecks(): $CancellablePromise<health$0.Report> {
+    return $Call.ByID(999557082);
 }
 
 /**

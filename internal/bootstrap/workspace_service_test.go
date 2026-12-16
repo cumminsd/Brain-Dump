@@ -3113,3 +3113,47 @@ func TestWorkspaceService_MergeNotes(t *testing.T) {
 		t.Fatalf("expected reconciled ## Events footer on people/brad.md, got:\n%s", doc.Content)
 	}
 }
+
+func TestWorkspaceService_RunMindHealthChecksAndRewriteLinkTarget(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	if _, err := ws.CreateMind(ctx, "Health Mind"); err != nil {
+		t.Fatal(err)
+	}
+	if err := ws.SaveNote(ctx, "people/Keith.md", "# Keith\n"); err != nil {
+		t.Fatal(err)
+	}
+	ev, err := ws.QuickCapture(ctx, "Met with [[Keith]]", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	report, err := ws.RunMindHealthChecks(ctx)
+	if err != nil {
+		t.Fatalf("RunMindHealthChecks: %v", err)
+	}
+	if len(report.Issues) != 1 || report.Issues[0].CheckID != "unresolved_matching_links" {
+		t.Fatalf("expected unresolved_matching_links issue, got %+v", report.Issues)
+	}
+
+	if err := ws.RewriteLinkTarget(ctx, "Keith.md", "people/Keith.md"); err != nil {
+		t.Fatalf("RewriteLinkTarget: %v", err)
+	}
+
+	updatedEv, err := ws.ReadNote(ctx, ev.RelPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(updatedEv.Content, "[[people/Keith]]") || strings.Contains(updatedEv.Content, "[[Keith]]") {
+		t.Fatalf("expected event link rewritten to [[people/Keith]], got:\n%s", updatedEv.Content)
+	}
+
+	afterReport, err := ws.RunMindHealthChecks(ctx)
+	if err != nil {
+		t.Fatalf("RunMindHealthChecks after fix: %v", err)
+	}
+	if len(afterReport.Issues) != 0 {
+		t.Fatalf("expected 0 health issues after rewrite, got %+v", afterReport.Issues)
+	}
+}

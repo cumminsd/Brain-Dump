@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { MarkdownLiveEditor } from "./editor";
 import { renameTranscriptSpeaker, upsertEventSummary } from "./editor/eventRecordings";
 import { PrintDocumentModal, type PrintDocumentTarget } from "./features/print";
+import { MindHealthModal, type MindHealthFix, type MindHealthReport } from "./features/MindHealthModal";
 import {
   AIAssistantPanel,
   ConflictResolutionModal,
@@ -191,6 +192,8 @@ export interface WorkspaceGateway {
   deleteFolder?: (relDir: string) => Promise<void>;
   deleteFile?: (relPath: string) => Promise<void>;
   mergeNotes?: (sourcePath: string, targetPath: string) => Promise<void>;
+  rewriteLinkTarget?: (oldTargetPath: string, newTargetPath: string) => Promise<void>;
+  runMindHealthChecks?: () => Promise<MindHealthReport>;
   subscribeRefactorMoved?: (handler: (event: { oldPath: string; newPath: string }) => void) => () => void;
   subscribeNoteSaved?: (
     handler: (event: { mindId?: string; relPath: string; content: string }) => void,
@@ -282,6 +285,7 @@ export interface WorkspaceGateway {
       modelId?: string;
       completed?: number;
       total?: number;
+      error?: string;
     }) => void,
   ) => () => void;
   subscribeSyncStatus?: (
@@ -511,6 +515,10 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashItemEntry[]>([]);
   const [trashLoading, setTrashLoading] = useState(false);
+  const [mindHealthOpen, setMindHealthOpen] = useState(false);
+  const [mindHealthReport, setMindHealthReport] = useState<MindHealthReport | null>(null);
+  const [mindHealthLoading, setMindHealthLoading] = useState(false);
+  const [mindHealthError, setMindHealthError] = useState<string | null>(null);
   const [preferences, setPreferences] = useState<UserPreferences>(() => loadPreferences());
   const [lastPdfExportDir, setLastPdfExportDir] = useState<string>("");
   const [systemThemeTick, setSystemThemeTick] = useState(0);
@@ -562,6 +570,9 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           });
         } else if (ev.state !== "indexing") {
           setSemanticIndexProgress(null);
+          if (ev.state === "error" && ev.error) {
+            setError(`Semantic indexing failed: ${ev.error}`);
+          }
         }
       }
     });
@@ -1031,6 +1042,44 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       setTrashLoading(false);
     }
   }, [workspaceGateway]);
+
+  const refreshMindHealth = useCallback(async () => {
+    if (!workspaceGateway?.runMindHealthChecks) return;
+    setMindHealthLoading(true);
+    setMindHealthError(null);
+    try {
+      const report = await workspaceGateway.runMindHealthChecks();
+      setMindHealthReport(report);
+    } catch (err) {
+      setMindHealthError(err instanceof Error ? err.message : "Failed to run Mind health checks");
+    } finally {
+      setMindHealthLoading(false);
+    }
+  }, [workspaceGateway]);
+
+  const handleOpenMindHealth = useCallback(async () => {
+    setMindHealthOpen(true);
+    await refreshMindHealth();
+  }, [refreshMindHealth]);
+
+  const handleApplyMindHealthFix = useCallback(
+    async (fix: MindHealthFix) => {
+      if (fix.kind === "merge_note") {
+        if (!workspaceGateway?.mergeNotes) {
+          throw new Error("Merge notes is unavailable");
+        }
+        await workspaceGateway.mergeNotes(fix.sourcePath, fix.targetPath);
+      } else if (fix.kind === "rewrite_link_target") {
+        if (!workspaceGateway?.rewriteLinkTarget) {
+          throw new Error("Rewrite link target is unavailable");
+        }
+        await workspaceGateway.rewriteLinkTarget(fix.sourcePath, fix.targetPath);
+      }
+      await refreshWorkspaceFilesAndTodos();
+      await refreshMindHealth();
+    },
+    [refreshMindHealth, refreshWorkspaceFilesAndTodos, workspaceGateway],
+  );
 
   const handleRestoreTrashItem = useCallback(
     async (trashId: string) => {
@@ -3130,6 +3179,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           setPreferencesOpen(true);
         }}
         onOpenTrash={workspaceGateway?.listTrash ? () => void handleOpenTrash() : undefined}
+        onOpenMindHealth={workspaceGateway?.runMindHealthChecks ? () => void handleOpenMindHealth() : undefined}
         onRefreshCalendar={workspaceGateway ? () => void refreshWorkspaceFilesAndTodos() : undefined}
         onOpenMigrationWizard={
           workspaceGateway?.previewObsidianMigration && workspaceGateway?.executeObsidianMigration
@@ -3565,6 +3615,19 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         items={trashItems}
         onRestore={(id) => void handleRestoreTrashItem(id)}
         onClose={() => setTrashOpen(false)}
+      />
+      <MindHealthModal
+        open={mindHealthOpen}
+        report={mindHealthReport}
+        loading={mindHealthLoading}
+        error={mindHealthError}
+        onRefresh={() => void refreshMindHealth()}
+        onApplyFix={handleApplyMindHealthFix}
+        onOpenNote={(relPath) => {
+          setMindHealthOpen(false);
+          queueOpenUri(relPath, formatTabTitle(relPath));
+        }}
+        onClose={() => setMindHealthOpen(false)}
       />
       <MindManagerModal
         isOpen={mindManagerOpen}
