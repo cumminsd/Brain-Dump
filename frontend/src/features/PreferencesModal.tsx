@@ -1,5 +1,6 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { ThemeIcon } from "../theme";
+import { ColorPickerPopover } from "./ColorPickerPopover";
 import type { TimeFormat } from "./dateHelpers";
 import type { EventSortOrder } from "./types";
 
@@ -1170,22 +1171,12 @@ export function PreferencesModal({
                         />
                       );
                     })}
-                    <input
-                      type="color"
-                      aria-label="Custom link color"
+                    <ColorPickerPopover
+                      ariaLabel="Custom link color"
                       value={preferences.linkColor}
-                      onChange={(e) =>
-                        onChangePreferences({ ...preferences, linkColor: e.target.value })
+                      onChange={(nextHex) =>
+                        onChangePreferences({ ...preferences, linkColor: nextHex })
                       }
-                      style={{
-                        width: "28px",
-                        height: "24px",
-                        padding: 0,
-                        border: "1px solid var(--bd-border-strong, #3e4451)",
-                        borderRadius: "4px",
-                        background: "transparent",
-                        cursor: "pointer",
-                      }}
                     />
                   </div>
                 </div>
