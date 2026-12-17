@@ -61,7 +61,7 @@ describe("createMermaidAdapter", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it("initializes once in strict mode with HTML labels enabled so full Mermaid features render", async () => {
+  it("initializes once in strict mode", async () => {
     const mermaid = fakeMermaid();
     const adapter = createMermaidAdapter((async () => mermaid) as never);
     await adapter.render("a", "graph TD");
@@ -70,8 +70,6 @@ describe("createMermaidAdapter", () => {
     expect(mermaid.initialize).toHaveBeenCalledWith(
       expect.objectContaining({
         securityLevel: "strict",
-        htmlLabels: true,
-        flowchart: expect.objectContaining({ htmlLabels: true }),
       }),
     );
   });

@@ -43,8 +43,6 @@ export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMe
             ].join(" "),
           }),
       securityLevel: "strict",
-      htmlLabels: true,
-      flowchart: { htmlLabels: true },
     });
     initializedLight = isLight;
   };
