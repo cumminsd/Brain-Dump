@@ -13,9 +13,14 @@ describe("sanitizeSvg", () => {
     );
     expect(out).not.toMatch(/script|iframe|object|embed|onload|onclick/i);
   });
-  it("removes <foreignObject> and the HTML smuggled inside it", () => {
-    const out = sanitizeSvg('<svg><foreignObject><div><img src=x onerror="x()"></div></foreignObject></svg>');
-    expect(out).not.toMatch(/foreignobject|<div|<img|onerror/i);
+  it("preserves safe <foreignObject> HTML labels while stripping dangerous tags and handlers inside them", () => {
+    const out = sanitizeSvg(
+      '<svg><foreignObject width="120" height="40"><div xmlns="http://www.w3.org/1999/xhtml"><span class="nodeLabel"><p><b>Bold</b><br/>Line 2</p></span><script>alert(1)</script><img src="javascript:alert(1)" onerror="x()"/></div></foreignObject></svg>',
+    );
+    expect(out).toContain("<foreignObject");
+    expect(out).toContain("<b>Bold</b>");
+    expect(out).toContain("Line 2");
+    expect(out).not.toMatch(/script|onerror|javascript:/i);
   });
   it("strips external urls from <style> blocks while preserving safe CSS", () => {
     const out = sanitizeSvg("<svg><style>rect{fill:url(https://evil.example/x)}</style><rect/></svg>");
@@ -56,14 +61,18 @@ describe("createMermaidAdapter", () => {
     expect(load).toHaveBeenCalledTimes(2);
   });
 
-  it("initializes once in strict mode with HTML labels off so labels survive sanitizing", async () => {
+  it("initializes once in strict mode with HTML labels enabled so full Mermaid features render", async () => {
     const mermaid = fakeMermaid();
     const adapter = createMermaidAdapter((async () => mermaid) as never);
     await adapter.render("a", "graph TD");
     await adapter.render("b", "graph TD");
     expect(mermaid.initialize).toHaveBeenCalledTimes(1);
     expect(mermaid.initialize).toHaveBeenCalledWith(
-      expect.objectContaining({ securityLevel: "strict", htmlLabels: false, theme: "base" }),
+      expect.objectContaining({
+        securityLevel: "strict",
+        htmlLabels: true,
+        flowchart: expect.objectContaining({ htmlLabels: true }),
+      }),
     );
   });
 
@@ -78,23 +87,28 @@ describe("createMermaidAdapter", () => {
     expect(clean).not.toContain("evil.test");
   });
 
-  it("re-initializes Mermaid with light themeVariables when data-theme is light", async () => {
+  it("switches between Mermaid dark (with high-contrast outlines) and default themes when data-theme changes", async () => {
     const mermaid = fakeMermaid();
     const adapter = createMermaidAdapter((async () => mermaid) as never);
     document.documentElement.dataset.theme = "dark";
     await adapter.render("a", "graph TD");
     expect(mermaid.initialize).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        themeVariables: expect.objectContaining({ darkMode: true }),
+        theme: "dark",
+        themeCSS: expect.stringContaining(".node polygon"),
+        themeVariables: expect.objectContaining({
+          nodeBorder: expect.any(String),
+          clusterBorder: expect.any(String),
+          lineColor: expect.any(String),
+          strokeWidth: expect.any(Number),
+        }),
       }),
     );
 
     document.documentElement.dataset.theme = "light";
     await adapter.render("b", "graph TD");
     expect(mermaid.initialize).toHaveBeenLastCalledWith(
-      expect.objectContaining({
-        themeVariables: expect.objectContaining({ darkMode: false }),
-      }),
+      expect.objectContaining({ theme: "default" }),
     );
     delete document.documentElement.dataset.theme;
   });

@@ -15,7 +15,7 @@ const loadMermaid = (): Promise<MermaidModule> => import("mermaid").then((m) => 
 
 /**
  * Real Mermaid renderer. Mermaid loads lazily on first use, in strict security mode.
- * HTML labels are off because `sanitizeSvg` forbids <foreignObject>, which HTML labels need.
+ * HTML labels are enabled so Markdown strings, rich formatting, and modern flowchart shapes render.
  */
 export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMermaid): MermaidAdapter {
   let mermaid: Promise<MermaidModule> | undefined;
@@ -24,44 +24,27 @@ export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMe
   const initForTheme = (m: MermaidModule, isLight: boolean) => {
     m.initialize({
       startOnLoad: false,
-      theme: "base",
-      themeVariables: isLight
-        ? {
-            darkMode: false,
-            background: "#ffffff",
-            primaryColor: "#e2e8f0",
-            primaryTextColor: "#0f172a",
-            primaryBorderColor: "#64748b",
-            secondaryColor: "#f1f5f9",
-            secondaryTextColor: "#0f172a",
-            tertiaryColor: "#e2e8f0",
-            tertiaryTextColor: "#0f172a",
-            lineColor: "#334155",
-            textColor: "#0f172a",
-            nodeTextColor: "#0f172a",
-            edgeLabelBackground: "#ffffff",
-          }
+      theme: isLight ? "default" : "dark",
+      ...(isLight
+        ? {}
         : {
-            darkMode: true,
-            background: "#1e2127",
-            primaryColor: "#d1d5db",
-            primaryTextColor: "#111827",
-            primaryBorderColor: "#9ca3af",
-            secondaryColor: "#e5e7eb",
-            secondaryTextColor: "#111827",
-            tertiaryColor: "#374151",
-            tertiaryTextColor: "#f3f4f6",
-            lineColor: "#cbd5e1",
-            textColor: "#f3f4f6",
-            nodeTextColor: "#111827",
-            edgeLabelBackground: "#282c34",
-          },
-      themeCSS: isLight
-        ? ".edgeLabel, .edgeLabel text, .edgeLabel tspan, .edgeLabel span, .edgeLabel p { fill: #0f172a !important; color: #0f172a !important; }"
-        : ".edgeLabel, .edgeLabel text, .edgeLabel tspan, .edgeLabel span, .edgeLabel p { fill: #f3f4f6 !important; color: #f3f4f6 !important; }",
+            themeVariables: {
+              primaryBorderColor: "#c7d2fe",
+              nodeBorder: "#c7d2fe",
+              clusterBorder: "#94a3b8",
+              lineColor: "#cbd5e1",
+              actorBorder: "#c7d2fe",
+              mainBkg: "#2b303b",
+              strokeWidth: 1.5,
+            },
+            themeCSS: [
+              ".node rect, .node circle, .node ellipse, .node polygon, .node path { stroke: #c7d2fe !important; stroke-width: 1.5px !important; }",
+              ".cluster rect, .cluster polygon { stroke: #94a3b8 !important; stroke-width: 1.5px !important; }",
+            ].join(" "),
+          }),
       securityLevel: "strict",
-      htmlLabels: false,
-      flowchart: { htmlLabels: false },
+      htmlLabels: true,
+      flowchart: { htmlLabels: true },
     });
     initializedLight = isLight;
   };
@@ -100,12 +83,13 @@ export function getDefaultMermaidAdapter(): MermaidAdapter {
 
 const SAFE_HREF = /^(https?:|#)/i;
 const HREF_ATTRIBUTES = ["href", "xlink:href"];
+const URL_ATTRIBUTES = ["href", "xlink:href", "src"];
 
 // Own instance so these hooks never affect other DOMPurify users.
 const purify = DOMPurify(window);
 
 purify.addHook("uponSanitizeAttribute", (_node, data) => {
-  if (HREF_ATTRIBUTES.includes(data.attrName) && !SAFE_HREF.test(data.attrValue.trim())) {
+  if (URL_ATTRIBUTES.includes(data.attrName) && !SAFE_HREF.test(data.attrValue.trim())) {
     data.keepAttr = false;
   }
 });
@@ -133,8 +117,9 @@ purify.addHook("afterSanitizeElements", (node) => {
  */
 export function sanitizeSvg(svg: string): string {
   return purify.sanitize(svg, {
-    USE_PROFILES: { svg: true, svgFilters: true },
-    ADD_TAGS: ["use", "style"], // same-document <use> + sanitized Mermaid <style>
-    FORBID_TAGS: ["foreignObject", "script", "iframe", "object", "embed"],
+    USE_PROFILES: { svg: true, svgFilters: true, html: true },
+    ADD_TAGS: ["use", "style", "foreignObject"], // same-document <use>, sanitized Mermaid <style>, and HTML labels
+    FORBID_TAGS: ["script", "iframe", "object", "embed"],
+    HTML_INTEGRATION_POINTS: { foreignobject: true },
   });
 }
