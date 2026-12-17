@@ -29,6 +29,7 @@ This file provides persistent architectural memory and non-negotiable engineerin
 5. **Repository-Only Artifacts**: Store all plans, reviews, and architectural docs inside the repo (`plans/`, `docs/`) — never in external agent `brain/` or `.gemini/` directories.
 6. **Taskfile CLI (`Taskfile.yml`)**: Default `task` command must list available tasks with descriptions; `task test` runs the full suite (unit, integration, performance, load, regression).
 7. **Git Discipline**: Never run `git commit` or `git push` unless explicitly instructed by the user (and use the commit skill when instructed).
+8. **Frontend Tooling Isolation**: All Node/npm/Vitest/Vite commands and `node_modules/` artifacts must stay strictly inside `frontend/`. Run frontend commands via `npm --prefix frontend ...` (or with `frontend/` as the working directory) — never run `npx --prefix frontend ...` or `npm install` from the repo root, which creates a stray root `node_modules/` directory.
 
 ## 4. Tech Stack Quick Reference
 
