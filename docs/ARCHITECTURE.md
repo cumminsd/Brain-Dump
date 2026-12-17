@@ -1,6 +1,6 @@
 # Brain Dump — Storage, Indexing & Search Architecture
 
-> **Current Version:** `0.2.0` (see [`VERSION`](../VERSION))  
+> **Current Version:** `0.4.12` (see [`VERSION`](../VERSION))  
 > **Authoritative Spec:** [`plans/PROJECT_PLAN.md`](../plans/PROJECT_PLAN.md)
 
 ## 1. Core Invariant: Markdown Files Are the Source of Truth
@@ -17,7 +17,7 @@ The per-Mind SQLite database (`.braindump/index.sqlite`) is **strictly a disposa
 flowchart LR
     MD["Markdown Files (.md)<br/>Notes + events/ + assets/"] -->|"Source of Truth"| FS["active.FS (SandboxedMindFS)"]
     FS -->|"IndexAll / IndexFile<br/>(SHA-256 + mtime)"| IDX["internal/index.Indexer"]
-    IDX -->|"Derived Cache Only"| DB[(".braindump/index.sqlite<br/>files, events, links, todos,<br/>file_tags, files_fts")]
+    IDX -->|"Derived Cache Only"| DB[(".braindump/index.sqlite<br/>files, events, links, todos,<br/>file_tags, file_embeddings, files_fts")]
     DB -->|"SearchFTS"| SEARCH["SearchNotes"]
     DB -->|"ListEventsForNote<br/>(full path + stem match)"| VERIFY["VerifyOnOpen<br/>(## Events footer repair)"]
     VERIFY -->|"Reconcile stale/deleted<br/>event links"| FS
@@ -27,7 +27,7 @@ flowchart LR
 
 ## 2. Disposable `index.sqlite` Schema
 
-Defined in [`internal/index/store.go`](../internal/index/store.go) (`migrationV1SQL`):
+Defined in [`internal/index/store.go`](../internal/index/store.go) (`migrationV1SQL`, `schemaVersion = 2`):
 
 | Table | Purpose | Rebuilt From |
 | --- | --- | --- |
@@ -37,6 +37,7 @@ Defined in [`internal/index/store.go`](../internal/index/store.go) (`migrationV1
 | `external_links` | External `https://` URLs and bookmark cards | Markdown body |
 | `todos` | `- [ ]` / `- [x]` items, fingerprint, `[category:: ...]`, `[due:: ...]` | Markdown task lines |
 | `file_tags` | `#tags` and frontmatter `tags` | Markdown body + frontmatter |
+| `file_embeddings` | Chunk embeddings (`path`, `chunk_index`, `sha256`, `model_id`, `snippet`, `vector`) | Markdown chunks via `internal/semantic` |
 | `files_fts` | FTS5 virtual table (`path`, `title`, `body`, `tokenize='porter unicode61'`) | Markdown filename, title, and body |
 
 ---
@@ -52,29 +53,29 @@ Defined in [`internal/index/store.go`](../internal/index/store.go) (`migrationV1
 
 ---
 
-## 4. Full-Text Search Today & Semantic Search Architecture (Planned)
+## 4. Full-Text & Hybrid Semantic Search Architecture (Implemented)
 
-### Current: FTS5 + Substring Fallback
-[`WorkspaceService.SearchNotes`](../internal/bootstrap/workspace_service.go) syncs the Mind's `index.Indexer` via `IndexAll`, queries `files_fts` (`SearchFTS`, Porter stemmer + Unicode61), and falls back to an in-memory substring scan for punctuation/short queries that FTS5 tokenizers skip.
+### Lexical Search: FTS5 + Substring Fallback
+[`WorkspaceService.SearchNotes`](../internal/bootstrap/search_delegate.go) syncs the Mind's `index.Indexer` via `IndexAll`, queries `files_fts` (`SearchFTS`, Porter stemmer + Unicode61), and falls back to an in-memory substring scan for punctuation/short queries that FTS5 tokenizers skip.
 
-### Planned: Hybrid Lexical + Semantic Search
-When adding semantic (vector/embedding) search for large Minds (e.g., imported Obsidian vaults), embeddings **must follow the exact same disposable-cache rule** as `files_fts`:
+### Hybrid Lexical + Semantic Search (`internal/semantic`)
+Semantic (vector/embedding) search follows the **exact same disposable-cache rule** as `files_fts` and is implemented in [`internal/semantic/`](../internal/semantic/):
 
 ```mermaid
 flowchart TD
     Q["User Search Query"] --> LEX["FTS5 Lexical Search<br/>(files_fts)"]
-    Q --> EMB_Q["Query Embedding<br/>(local or configured AI provider)"]
-    EMB_Q --> VEC["Derived Vector Index<br/>(keyed by path + chunk + sha256)"]
+    Q --> EMB_Q["Query Embedding<br/>(local MiniLM or configured provider)"]
+    EMB_Q --> VEC["Derived Vector Index<br/>(file_embeddings keyed by path + chunk + sha256)"]
     LEX --> FUSE["Hybrid Rank Fusion (RRF)<br/>Lexical + Semantic + Recency"]
     VEC --> FUSE
     FUSE --> RES["Ranked SearchHits<br/>(note/event path + snippet)"]
 ```
 
-#### Key Design Principles for Semantic Search
+#### Key Design Principles Implemented
 1. **Zero Extra Executables or Native Libraries (Locked-Down Friendly):** Embedding inference runs **100% in-process in pure Go** compiled directly into the Brain Dump binary—no sidecar `.exe`, `.dll`, or `.so` files are extracted or executed at runtime.
 2. **External Data-Only Model Directory:** Model weights and tokenizer files (`vocab.txt` / `tokenizer.json`) live as pure data files in a common configured directory (default `<AppDataDir>/models/<model-id>/`, SHA-256 verified), allowing models to be swapped or updated independently of the Brain Dump executable.
-3. **Content-Addressed Caching (`sha256`):** Store chunk embeddings in a derived table (e.g. `file_embeddings(path, chunk_index, sha256, model_id, vector_blob)`) inside `index.sqlite` (excluded from sync). Only re-embed a file when `files.sha256` or `model_id` changes.
-4. **100% Rebuildable:** Deleting the embedding cache never loses user data; `IndexAll` / background worker regenerates embeddings from `.md` files on disk.
-5. **Chunking Aligned with Markdown Structure:** Split Notes and Events by headings (`##`) and paragraphs (skipping fenced code blocks and `<!-- braindump:events:start -->` footers so repeated event summaries don't skew note similarity).
-6. **Hybrid Ranking (FTS5 + Cosine Similarity):** Combine exact keyword/FTS5 matches with semantic similarity in pure Go via Reciprocal Rank Fusion (RRF) so exact names/identifiers rank at the top while conceptual queries surface relevant notes without exact keyword overlap.
-7. **Explicit Provider Injection:** Inject an `EmbeddingProvider` interface from the composition root (`main.go`)—never branch on environment inside domain logic, and keep FTS5 lexical search working cleanly if no local model is present.
+3. **Content-Addressed Caching (`sha256`):** Chunk embeddings are stored in `file_embeddings(path, chunk_index, sha256, model_id, snippet, vector)` inside `index.sqlite` (excluded from sync). A file is only re-embedded when `files.sha256` or `model_id` changes, and background indexing pauses/resumes cleanly across auto-sync cycles.
+4. **100% Rebuildable:** Deleting the embedding cache never loses user data; `IndexAll` / the background worker regenerates embeddings from `.md` files on disk.
+5. **Chunking Aligned with Markdown Structure:** [`semantic.ChunkMarkdown`](../internal/semantic/chunker.go) splits Notes and Events by headings (`##`) and paragraphs while skipping YAML frontmatter, fenced code blocks, and `## Events` / legacy `<!-- braindump:events:start -->` footers so repeated event summaries don't skew note similarity.
+6. **Hybrid Ranking (FTS5 + Cosine Similarity):** Combines exact keyword/FTS5 matches with semantic similarity in pure Go via Reciprocal Rank Fusion (RRF) so exact names/identifiers rank at the top while conceptual queries surface relevant notes without exact keyword overlap.
+7. **Explicit Provider Injection:** Injects the embedding provider from the composition root (`main.go` + `internal/bootstrap/container.go`)—never branching on environment inside domain logic, and keeping FTS5 lexical search working cleanly if no local model is present.

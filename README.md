@@ -15,9 +15,9 @@ Everything stays on your machine as plain Markdown files inside isolated **Minds
 - **Minds**: Isolated local workspaces on disk (like *Work* or *Personal*), each with its own full-text search index, todo categories, and independent sync & encryption settings.
 - **Events (`events/`)**: Meetings, phone calls, and quick logs live as timestamped Markdown files (`events/YYYY-MM-DDTHH-mm-ss.md`) in a guarded `events/` folder. Link a Note from an Event, and Brain Dump automatically maintains an `Events` section at the bottom of that Note (newest first) and updates it live across open panes.
 - **Virtual Daily Notes**: Read-only daily timelines built automatically from that day's Events (oldest at the top to newest at the bottom). No manual copy-pasting or daily note maintenance.
-- **Notes**: Portable Markdown files organized in whatever folders make sense to you. Move or rename a Note or folder and Brain Dump rewrites every incoming link across your Mind automatically.
-- **Two-Way Inline Todos**: Write standard `- [ ]` tasks anywhere in an Event or Note with inline properties like `[category:: Legal] [due:: 2026-12-05]`. Check a box in the Todos view or in the file itself and both stay in sync.
-- **Self-Organizing Assets (`assets/`)**: Pasted or dropped files automatically route into `images/`, `pdfs/`, `word/`, `excel/`, `powerpoint/`, `audio/`, or `other/`, and unused attachments are safely moved to a 7-day trash before permanent cleanup.
+- **Notes**: Portable Markdown files organized in whatever folders make sense to you (with **Virtual Notes** for unresolved links that stay in memory until you add content, plus **Merge Note Into** and **Mind Health** checks for duplicate names or unresolved links). Move or rename a Note or folder and Brain Dump rewrites every incoming link across your Mind automatically.
+- **Two-Way Inline Todos**: Write standard `- [ ]` tasks anywhere in an Event or Note (or create standalone todos in `todos.md`) with inline properties like `[category:: Legal] [due:: 2026-12-05]`. Check a box or edit properties inline in the Todos view or in the file itself and both stay in sync.
+- **Self-Organizing Assets (`assets/`)**: Pasted or dropped files automatically route into `images/`, `pdfs/`, `word/`, `excel/`, `powerpoint/`, `audio/`, `html/`, or `other/`, and unused attachments are safely moved to a 7-day trash before permanent cleanup.
 - **Built Not to Lose Data**: Sub-second crash journaling, frequent auto-save, atomic file writes, 30-day local version snapshots with diff/restore, and a 7-day soft-delete trash for Notes, Events, and Assets.
 
 ---
@@ -25,11 +25,11 @@ Everything stays on your machine as plain Markdown files inside isolated **Minds
 ## Key Features
 
 ### Markdown Without the Friction
-- **Live Preview + Source Mode (CodeMirror 6)**: Edit clean rendered Markdown with inline highlights (`=={yellow}text==`, etc.), clickable todo properties, and emojis — or flip to raw Source Mode with one click. Frontmatter stays tucked into a clean properties modal instead of cluttering your writing.
-- **Interactive Code & Diagram Blocks**: Syntax-highlighted code, live **Mermaid** diagrams, collapsible JSON, and nested Markdown embeds.
+- **Live Preview + Source Mode (CodeMirror 6)**: Edit clean rendered Markdown with single- and multi-line highlights (`=={yellow}text==`, etc.), clickable todo properties, right-click editor context menu, multi-select formatting, and emojis — or flip to raw Source Mode with one click. Frontmatter stays tucked into a clean properties modal instead of cluttering your writing.
+- **Interactive Code & Diagram Blocks**: Syntax-highlighted code (`shiki`), live **Mermaid** diagrams (with HTML labels and adaptive light/dark themes), **D2**, **Graphviz (DOT)**, **Vega/Vega-Lite**, **LaTeX** & **Math**, **CSV**, **Timeline**, **Callout**, **Query**, collapsible **JSON**, and nested Markdown embeds.
 - **Documents & Web Links in Place**:
-  - `[[file.ext]]` opens internal files in a tab or your OS default app.
-  - `![[file.ext]]` renders **Images**, **PDFs**, **Word (`.docx`)**, **Excel (`.xlsx`)**, and **PowerPoint (`.pptx`)** right inside your note.
+  - `[[file.ext]]` opens internal files in a tab or your OS default app (and **Open Link** in the Activity Rail / Quick Switcher lets you jump to or create any target).
+  - `![[file.ext]]` renders **Images**, **PDFs**, **Word (`.docx`)**, **Excel (`.xlsx` / `.csv`)**, **PowerPoint (`.pptx`)**, and **HTML (`.html` / `.htm`)** (sandboxed via `/__mind_html__`) right inside your note.
   - External URLs auto-fetch page titles and render clean offline-cached bookmark cards.
 
 ### An IDE-Style Workspace
@@ -50,7 +50,7 @@ Everything stays on your machine as plain Markdown files inside isolated **Minds
 
 ```mermaid
 flowchart LR
-    UI["React + Dockview + CodeMirror 6 (Multi-Window UI)"] <-->|"Wails v3 IPC & Event Bus"| Core["Go Domain Services (DI Composition Root)"]
+    UI["React + Custom Multi-Pane Workspace + CodeMirror 6"] <-->|"Wails v3 IPC & Event Bus"| Core["Go Domain Services (DI Composition Root)"]
     Core --> FS["Sandboxed Mind FS (Notes + Guarded events/ + Typed assets/)"]
     Core --> DB["SQLite Index (FTS5 + Links + URLs + Todos + Trash)"]
     Core --> Sync["Sync Engine (AWS S3 / GCS / Azure / GitHub + E2EE)"]
@@ -61,7 +61,7 @@ flowchart LR
 ### Tech Stack
 - **Backend & Native Shell**: Go + [Wails v3](https://wails.io/)
 - **Local Index**: SQLite (`modernc.org/sqlite` with FTS5)
-- **Frontend**: TypeScript, React, Vite, Dockview, CodeMirror 6, `pdf.js`, `@silurus/ooxml` (WASM)
+- **Frontend**: TypeScript, React 19, Vite, custom multi-pane/multi-window workspace, CodeMirror 6, `shiki`, `mermaid`, `katex`, `mathjs`, `vega-embed`, `dompurify`, `pdfjs-dist`, `docx-preview`, `jszip`
 - **Cloud & Git Sync**: Go CDK (`gocloud.dev/blob`) + `go-git` + `age` / OS Keychain
 - **Task Runner**: [Taskfile](https://taskfile.dev/) (`task` to list commands, `task test` to run the full test suite)
 
@@ -72,7 +72,7 @@ flowchart LR
 | Phase | Milestone | Target |
 | :--- | :--- | :--- |
 | **Phase 0** | Bootstrap, Fail-Fast Config, DI Composition Root & `Taskfile.yml` | Core |
-| **Phase 1** | Minds, Crash-Safe Auto-Save, Link-Aware File Moves & Multi-Window Shell | Linux, macOS, Windows |
+| **Phase 1** | Minds, Crash-Safe Auto-Save, Link-Aware File Moves & Multi-Window Shell | Linux, Windows (macOS CI builds temporarily disabled) |
 | **Phase 2** | CodeMirror 6 Live Preview, Web Links/Cards, Typed `assets/` & Office Renderers | Desktop |
 | **Phase 3** | Guarded `events/`, Event Rescheduling, Bi-Directional Todos, Orphan Pruner & Daily Notes | Desktop |
 | **Phase 4** | Obsidian Vault Migration CLI & Interactive Dry-Run Wizard | Desktop / CLI |

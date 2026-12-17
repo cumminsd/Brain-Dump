@@ -10,12 +10,14 @@ flowchart LR
   Dispatch --> Validate["validate job:<br/>Check VERSION X.Y.Z &amp; tag vX.Y.Z unused"]
   Validate --> BuildLinux["build: linux/amd64<br/>RELEASE=true task build"]
   Validate --> BuildWin["build: windows/amd64<br/>RELEASE=true task build +<br/>Microsoft Trusted Signing"]
-  Validate --> BuildMac["build: darwin/arm64<br/>RELEASE=true task package"]
+  Validate -.->|"Temporarily disabled in CI"| BuildMac["build: darwin/arm64<br/>RELEASE=true task package"]
   BuildLinux --> Publish["publish job:<br/>SHA256SUMS.txt, GitHub Release &amp; tag vX.Y.Z"]
   BuildWin --> Publish
-  BuildMac --> Publish
+  BuildMac -.->|"Optional when enabled"| Publish
   Publish --> Bump["Increment patch VERSION (X.Y.Z+1)<br/>Push [skip ci] commit to main"]
 ```
+
+> **Note:** The `darwin/arm64` job in [`.github/workflows/release.yml`](../.github/workflows/release.yml) is currently commented out while testing Windows and Linux releases (`release-manifest` treats `darwin-arm64` as optional). Uncomment the `macos-latest` matrix entry in `release.yml` to re-enable macOS release builds.
 
 ## Azure Setup for Microsoft Trusted Signing (Start to Finish)
 
@@ -45,7 +47,7 @@ flowchart LR
    - On the **Members** tab, set **Assign access to** to **User, group, or service principal** (not Managed identity).
    - Click **+ Select members**, search for and select your App Registration, click **Select**, and finish with **Review + assign**.
 6. **Add Repository Secrets in GitHub**:
-   - In your GitHub repo, go to **Settings → Secrets and variables → Actions → Repository secrets → New repository secret** and add all 6 secrets below.
+   - In your GitHub repo, go to **Settings → Secrets and variables → Actions → Repository secrets → New repository secret** and add all 6 Azure secrets (plus the 2 updater key secrets) below.
 
 ## Required GitHub Actions Secrets (Microsoft Trusted Signing)
 

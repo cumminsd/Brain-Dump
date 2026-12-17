@@ -30,11 +30,11 @@ Traditional Markdown tools force manual gardening: users capture meetings and ac
 | :--- | :--- |
 | **Brain Dump** | The application itself — a fast, automated workspace for capturing thoughts, notes, chronological events, and actionable todos. |
 | **Mind** | An isolated workspace folder on disk (analogous to an Obsidian "Vault"), with its own `.braindump/` metadata directory, SQLite index, custom todo property schema, and independent cloud sync configuration (e.g., *Work Mind*, *Personal Mind*). |
-| **Note** | A user-authored Markdown file anywhere in a Mind (outside `events/`). Editable directly like standard Markdown, with an automatically verified `## Events` footer linking associated events (newest at the top). |
+| **Note** | A user-authored Markdown file anywhere in a Mind (outside `events/`). Editable directly like standard Markdown, with an automatically verified `## Events` footer linking associated events (newest at the top). Unresolved `[[WikiLinks]]` also appear as **Virtual Notes** in search/Quick Switcher/autocomplete and materialize on disk only when clicked or given content. |
 | **Event** | A time-stamped capture (meeting, phone call, recorded session, quick log) stored exclusively as `events/<YYYY-MM-DDTHH-mm-ss>.md`. Linked to one or more Notes via `[[Note]]` wiki-links or tags. |
 | **Daily Note** | A **virtual, read-only chronological view** dynamically compiled from all Events occurring on a given calendar date, ordered oldest-at-top to most-recent-at-bottom. Never manually edited or duplicated on disk. |
 | **Todo** | An inline Markdown task (`- [ ]` / `- [x]`) authored inside any Event or Note, enriched with user-defined `[key:: value]` inline properties (e.g., `[category:: Legal]`, `[due:: 2026-12-05]`) and synchronized bi-directionally with the global Todo View. |
-| **Asset** | Any embedded or attached binary/document stored inside deterministic file-type subfolders under `assets/` (`images/`, `pdfs/`, `word/`, `excel/`, `powerpoint/`, `audio/`, `other/`) and automatically garbage-collected when unreferenced. |
+| **Asset** | Any embedded or attached binary/document stored inside deterministic file-type subfolders under `assets/` (`images/`, `pdfs/`, `word/`, `excel/`, `powerpoint/`, `audio/`, `html/`, `other/`) and automatically garbage-collected when unreferenced. |
 
 ---
 
@@ -46,7 +46,7 @@ All code across the Go backend and TypeScript frontend adheres strictly to these
 2. **KISS & YAGNI**: Implement the simplest design required for the active phase. Recorder and AI are built as decoupled internal modules first rather than over-engineering an external plugin host prematurely.
 3. **SOLID & Dependency Injection (Composition Root)**:
    - Core business logic depends strictly on narrow interfaces/ports (`Clock`, `MindFS`, `IndexRepo`, `SyncRemote`, `Cipher`, `SecretStore`, `AudioCapturer`, `Transcriber`, `AIClient`, `BrowserOpener`, `URLMetadataFetcher`, `WindowEventBus`).
-   - Zero `if env == "test"` or `if env == "dev"` branches inside core flows. A single bootstrap layer (`cmd/braindump/wire.go`) wires production adapters; tests wire explicit fakes and in-memory implementations.
+   - Zero `if env == "test"` or `if env == "dev"` branches inside core flows. A single bootstrap layer (`main.go` + `internal/bootstrap/container.go`) wires production adapters; tests wire explicit fakes and in-memory implementations.
 4. **Fail Fast on Startup & Mind Load**:
    - Required configuration (e.g., application data path, active Mind path, configured sync provider credentials, encryption key availability when E2EE is enabled) is validated immediately before starting a subsystem.
    - No silent fallbacks, no default credentials, no automatic "degrade to unencrypted" or "warn and continue" paths.
@@ -55,7 +55,7 @@ All code across the Go backend and TypeScript frontend adheres strictly to these
 
 ```mermaid
 flowchart TD
-    subgraph Bootstrap["Composition Root (cmd/braindump)"]
+    subgraph Bootstrap["Composition Root (main.go + internal/bootstrap/container.go)"]
         Config["Startup Config Validator (Fail-Fast)"]
         Wire["Dependency Container Wiring"]
         Config --> Wire
@@ -118,12 +118,12 @@ flowchart TD
 
 | Layer | Technology | Rationale |
 | :--- | :--- | :--- |
-| **App Shell & IPC** | **Go 1.24+ & Wails v3** | Native desktop multi-window management (`WebviewWindow`) on Linux, Windows, and macOS; unified typed Go-to-Frontend bindings and cross-window event bus; experimental single-window Android/iOS target for Phase 8. |
-| **Database / Index** | **SQLite (`modernc.org/sqlite`)** | Pure-Go CGo-free SQLite with **FTS5** full-text search, wiki-link & external-URL graph tables, indexed todos & properties, event timelines, trashed asset tracking, and sync state manifests. |
-| **Frontend Framework** | **TypeScript + React 19 + Vite** | Rich ecosystem integration for Dockview, CodeMirror 6, PDF.js, and WASM Office document viewers. |
-| **Pane & Window Layout** | **Dockview + Wails Window Bridge** | VS Code-inspired multi-pane grid, per-file tabs, tab pinning, drag-and-drop split sizing, and native OS window tear-out/re-docking bridged through Wails v3 windows. |
-| **Markdown Engine** | **CodeMirror 6** | Plain-text buffer architecture (matching Obsidian Live Preview): 100% lossless Markdown on disk, contextual syntax hiding on inactive lines, custom decorations for colored highlights, inline todo property chips, bookmark cards, Mermaid, JSON, code blocks, and live event footers. |
-| **Office & PDF Viewers** | **`pdfjs-dist` + `@silurus/ooxml` (WASM)** | High-fidelity client-side, read-only rendering for PDF, Word (`.docx`), Excel (`.xlsx`), and PowerPoint (`.pptx`) both inline inside Markdown embeds and in dedicated tabs, with zero cloud dependency. |
+| **App Shell & IPC** | **Go 1.26+ & Wails v3** | Native desktop multi-window management (`WebviewWindow`) on Linux, Windows, and macOS (note: macOS CI release builds are currently temporarily disabled); unified typed Go-to-Frontend bindings and cross-window event bus; experimental single-window Android/iOS target for Phase 8. |
+| **Database / Index** | **SQLite (`modernc.org/sqlite`)** | Pure-Go CGo-free SQLite with **FTS5** full-text search, hybrid **MiniLM** semantic embeddings (`internal/semantic`), wiki-link & external-URL graph tables, indexed todos & properties, event timelines, trashed asset tracking, and sync state manifests. |
+| **Frontend Framework** | **TypeScript + React 19 + Vite** | Rich ecosystem integration for custom multi-pane workspace, CodeMirror 6, `shiki`, `mermaid`, `katex`, `mathjs`, `vega-embed`, `dompurify`, `pdfjs-dist`, `docx-preview`, and `jszip`. |
+| **Pane & Window Layout** | **Custom Workspace + Wails Window Bridge** | VS Code-inspired multi-pane grid (`frontend/src/workspace/`), per-file tabs, tab pinning, drag-and-drop split sizing, and native OS window tear-out/re-docking bridged through Wails v3 windows. |
+| **Markdown Engine** | **CodeMirror 6** | Plain-text buffer architecture (matching Obsidian Live Preview): 100% lossless Markdown on disk, contextual syntax hiding on inactive lines, custom decorations for single/multi-line colored highlights, inline todo property chips, right-click context menu & multi-select formatting, bookmark cards, Mermaid/D2/Graphviz/Vega/LaTeX/Math/CSV/Timeline/Callout/Query/JSON/code blocks, and live event footers. |
+| **Office, PDF & HTML Viewers** | **`pdfjs-dist` + `docx-preview` + `jszip` + Sandboxed HTML** | High-fidelity client-side, read-only rendering for PDF (`pdfjs-dist`), Word (`.docx` via `docx-preview`), Excel/CSV (`.xlsx`/`.csv` via custom `jszip`/CSV parser), PowerPoint (`.pptx` via custom `jszip` slide parser), and HTML (`.html`/`.htm` via `/__mind_html__` sandboxed iframe) both inline inside Markdown embeds and in dedicated tabs. |
 | **Cloud Object Sync** | **Go CDK (`gocloud.dev/blob`) + `go-git`** | Single vendor-agnostic `blob.Bucket` abstraction covering AWS S3 (`s3blob`), GCP Cloud Storage (`gcsblob`), Azure Blob (`azureblob`), and in-memory test buckets (`memblob`), paired with a Git adapter for GitHub repositories. |
 | **Client-Side Encryption** | **`filippo.io/age` / AES-256-GCM** | Optional zero-knowledge client-side encryption for cloud bucket sync before bytes leave the device, with keys stored in OS native keychains (`zalando/go-keyring`). |
 | **Desktop Audio Capture** | **`malgo` (Mic) + OS Loopback Adapters** | Captures microphone + speaker loopback simultaneously via PipeWire/PulseAudio monitor (Linux), WASAPI loopback via `go-wca` (Windows), and ScreenCaptureKit/CoreAudio Tap (macOS). |
@@ -147,7 +147,7 @@ flowchart TD
 <MindRoot>/
 ├── .braindump/
 │   ├── mind.json          # Mind ID, custom Todo property schema/categories, sync config
-│   ├── workspace.json     # Device-local UI state: windows, Dockview panes, tabs, scroll & cursors
+│   ├── workspace.json     # Device-local UI state: windows, multi-pane layout, tabs, scroll & cursors
 │   ├── index.sqlite       # Derived local SQLite cache & sync/trash/history state
 │   ├── wal/               # Sub-second keystroke crash-recovery journal (zero data loss)
 │   ├── history/           # 30-day zstd-compressed local file version snapshots (diff & restore)
@@ -166,6 +166,7 @@ flowchart TD
 │   ├── excel/             # .xlsx, .xls, .csv
 │   ├── powerpoint/        # .pptx, .ppt
 │   ├── audio/             # .opus, .wav, .mp3, .m4a (including meeting recordings)
+│   ├── html/              # .html, .htm (sandboxed interactive reports via /__mind_html__)
 │   └── other/             # Fallback for any other attached binary/file
 ├── events/                # PROTECTED LOCKBOX: Only Brain Dump manages files here
 │   ├── 2026-11-28T09-00-00.md
@@ -221,17 +222,17 @@ Core architecture notes and roadmap tracking for Project Alpha.
 
 - [ ] Schedule penetration test window [category:: Security] [due:: 2026-12-15]
 
-<!-- braindump:events:start -->
+---
+
 ## Events
 
 - [[events/2026-11-28T14-30-00|2026-11-28 14:30 — Q4 Architecture Sync]]
 - [[events/2026-11-25T10-00-00|2026-11-25 10:00 — Kickoff Call]]
-<!-- braindump:events:end -->
 ```
 
 ### Format Verification & Live Real-Time Transclusion Flow
 
-1. **Format Check on Open**: Whenever a Note or Event is opened (or changed externally on disk), `FormatGuard` validates frontmatter/delimiters and reconciles the `<!-- braindump:events:start --> ... <!-- braindump:events:end -->` block against the SQLite link index, ordering linked events **most recent at the top**.
+1. **Format Check on Open**: Whenever a Note or Event is opened (or changed externally on disk), `FormatGuard` validates frontmatter/delimiters and reconciles the `---\n\n## Events` footer (while preserving backward compatibility with legacy `<!-- braindump:events:start --> ... <!-- braindump:events:end -->` markers) against the SQLite link index, ordering linked events **most recent at the top**.
 2. **Live Keystroke Streaming Across Panes & Windows**:
    - Suppose `Projects/Project-Alpha.md` is open in Pane 1 (or an undocked window on Monitor 2) and the user creates or edits `events/2026-11-28T14-30-00.md` in Pane 2.
    - As soon as the Event references `[[Projects/Project-Alpha]]`, the editor dispatches an in-memory buffer delta over Wails' `WindowEventBus`.
@@ -247,8 +248,8 @@ Core architecture notes and roadmap tracking for Project Alpha.
      `- [ ] Task description [category:: Legal] [owner:: Sarah] [priority:: High] [due:: 2026-12-05]`
    - User-defined property keys, types (`select`, `multi-select`, `date`, `text`), and allowed category colors/values are configured per Mind in `.braindump/mind.json`. Users can also create new categories on the fly while typing (`[` triggers an inline autocomplete popover inside any `- [ ]` line).
    - Every Todo automatically inherits context from its parent file: Event timestamp/date, parent Note title, and any `[[WikiLinks]]` on the Todo line or parent Event.
-2. **Bi-Directional Live Check-Off & Property Editing**:
-   - Checking off (or changing a category/due date on) a Todo inside the **Todo View** invokes `TodoService.MutateTodo(todoID, patch)`.
+2. **Bi-Directional Live Check-Off, Inline Editing & Standalone Creation**:
+   - Checking off, editing properties (`priority`, `category`, `due`) inline, or creating a standalone todo (`CreateStandaloneTodo`, persisted to `todos.md` at the Mind root) inside the **Todo View** invokes `TodoService` (`MutateTodo`, `UpdateTodoProperties`, `CreateStandaloneTodo`), with Todo View filter/group/sort selections persisted across sessions.
    - `TodoService` verifies the target file (`source_path`), locates the line via `line_number` + `line_fingerprint` (re-scanning the AST if lines shifted in an open buffer), rewrites `- [ ]` ↔ `- [x]` (appending/removing `[completed:: YYYY-MM-DD]`), saves atomically, updates SQLite, and emits `TodoUpdated` on `WindowEventBus`.
    - Any open Event tab, Note tab, transcluded `## Events` footer, or virtual Daily Note displaying that Todo updates its checkbox state **instantly in real time** without cursor jump. Conversely, toggling `- [ ]` directly inside the Markdown editor immediately updates the Todo View.
 
@@ -279,6 +280,7 @@ sequenceDiagram
      - `assets/excel/` (`.xlsx`, `.xls`, `.csv`)
      - `assets/powerpoint/` (`.pptx`, `.ppt`)
      - `assets/audio/` (`.opus`, `.wav`, `.mp3`, `.m4a`)
+     - `assets/html/` (`.html`, `.htm`)
      - `assets/other/` (all other extensions)
    - Collisions are resolved deterministically (`<sanitized-name>-<short-hash>.<ext>`).
 2. **Scheduled Orphan Asset Pruner (`AssetPruner`)**:
@@ -298,7 +300,7 @@ Brain Dump eliminates both "unsaved changes" loss and "accidental auto-saved del
 2. **Frequent Debounced + Bounded Auto-Save to Markdown**:
    - Dirty buffers flush automatically to their target `.md` file after **500ms of typing idle**, **at least once every 2.5 seconds** during continuous uninterrupted typing, and **synchronously** on tab switch, pane blur, window close, Mind switch, or application shutdown.
 3. **Atomic Write-Sync-Rename Protocol**:
-   - Disk writes never truncate an existing file in place. `MindFS.WriteFileAtomic` writes full contents to `.braindump/tmp/<uuid>.tmp`, calls `fsync()` on the file descriptor, atomically renames over the destination path, and clears the `.braindump/wal/` entry.
+   - Disk writes never truncate an existing file in place. `MindFS.WriteFileAtomic` writes full contents to `.braindump/tmp/<uuid>.tmp`, calls `fsync()` on the file descriptor, atomically renames over the destination path (with `internal/fsutil` retry helpers `OpenWithRetry`, `ReadFileWithRetry`, and `RemoveWithRetry` to handle transient Windows AV/indexer file locks), and clears the `.braindump/wal/` entry.
    - If the OS crashes or loses power mid-session, startup replays any uncommitted `.braindump/wal/` entries before opening windows so zero work is lost.
 4. **30-Day Local File Version History (`.braindump/history/`)**:
    - Because auto-save persists changes every 0.5–2.5s, `HistoryService` captures deduplicated, `zstd`-compressed point-in-time snapshots (e.g., on file open, every 5 minutes of active editing, and prior to bulk refactors/sync overwrites) stored in `.braindump/history/` for **30 days**.
@@ -310,9 +312,10 @@ Brain Dump eliminates both "unsaved changes" loss and "accidental auto-saved del
    - Deleting a **Note** or **Event** never immediately destroys user data; `TrashService` moves it into `.braindump/trash/{notes,events}/` for **7 days** (matching the 7-day orphan asset retention) and records `pending_delete` in `SYNC_LEDGER`.
    - **Deleting an Event**: Automatically strips its link from every associated Note's `## Events` footer and hides its Todos from active views; restoring the Event from Trash within 7 days re-inserts and re-sorts those `## Events` links cleanly.
    - **Deleting a Note**: Displays an incoming-reference warning if linked by Events or other Notes (`"Referenced by 12 Events and 3 Notes"`), then moves the Note to Trash while leaving incoming `[[Note]]` links intact in referencing files as unresolved links.
-2. **Create-on-Click Unresolved `[[WikiLinks]]` (Never Mid-Typing)**:
-   - Typing `[[Coworkers/New-Person]]` inside an Event or Note indexes the unresolved link immediately (and shows autocomplete suggestions for existing Notes), **without** creating files on disk mid-keystroke.
-   - Only when the user **clicks** an unresolved `[[Coworkers/New-Person]]` link (or triggers "Open/Create Link") does Brain Dump materialize `Coworkers/New-Person.md` (applying a matching template if configured) and open it in a new tab.
+2. **Create-on-Click Unresolved `[[WikiLinks]]`, Virtual Notes & Mind Health**:
+   - Typing `[[Coworkers/New-Person]]` inside an Event or Note indexes the unresolved link immediately as a **Virtual Note** (appearing in search, Quick Switcher, and wiki-link autocomplete without creating a file on disk mid-keystroke).
+   - Only when the user **clicks** an unresolved link (or uses **Open Link** in the Activity Rail / Quick Switcher and adds content) does Brain Dump materialize `Coworkers/New-Person.md` (applying a matching template if configured) and open it in a new tab.
+   - **Note Merging & Mind Health (`internal/health`)**: An extensible `Checker`/`Runner` framework (`DuplicateNoteNamesChecker`, `UnresolvedMatchingLinksChecker`) powers the **Mind Health** modal with one-click fixes (`MergeNotes` to combine duplicate notes and rewrite incoming links, or `RewriteLinkTarget` to normalize unresolved short links).
 3. **Note-to-Note Backlinks UI Panel (Zero Disk Clutter)**:
    - While Events write to a Note's on-disk `## Events` footer, **Note-to-Note backlinks** (e.g., `Projects/Project-Alpha.md` mentioning `[[Coworkers/Sarah-Chen]]`) are queried dynamically from SQLite `LINKS` and displayed in a collapsible **Backlinks Inspector** panel (with surrounding line context) — keeping Note Markdown files clean of backlink boilerplate.
 4. **Markdown Templates (`templates/`) & Global OS Quick Capture**:
@@ -353,15 +356,14 @@ flowchart TD
 Built on **CodeMirror 6** with custom `StateField` and `ViewPlugin` extensions:
 
 1. **Colored Highlights (Plain-Text Lossless Syntax)**:
-   - Syntax: `=={yellow}important text==`, `=={green}approved==`, `=={red}blocker==`, `=={blue}reference==`, `=={purple}idea==` (with plain `==text==` defaulting to yellow for Obsidian compatibility).
-   - Selection floating toolbar & keyboard shortcuts (`Ctrl/Cmd+Shift+H` + color quick-keys `1–5`) apply/change highlight colors cleanly without polluting Markdown with raw HTML tags.
+   - Syntax: `=={yellow}important text==`, `=={green}approved==`, `=={red}blocker==`, `=={blue}reference==`, `=={purple}idea==` (with plain `==text==` defaulting to yellow for Obsidian compatibility), supporting both single-line and multi-line selections.
+   - Selection floating toolbar, right-click editor context menu (Cut, Copy, Paste, Insert Table, formatting), multi-select formatting, and keyboard shortcuts (`Ctrl/Cmd+Shift+H` + color quick-keys `1–5`) apply/change highlight colors cleanly without polluting Markdown with raw HTML tags. Cross-platform color selection uses `ColorPickerPopover`.
 2. **Interactive Inline Todos & Property Chips**:
    - `[category:: Security]` and `[due:: 2026-12-05]` render in Live Preview as compact colored pill badges right on the task line; clicking a pill opens a dropdown to reassign category or date inline, while placing the cursor inside reveals raw Markdown text.
-3. **Fenced Code Blocks (` ```lang `)**:
+3. **Fenced Code & Diagram Blocks (` ```lang `)**:
    - **Source Code**: Syntax highlighting via `Shiki` (TextMate grammars matching VS Code themes) with copy button and line numbers.
-   - **Mermaid (` ```mermaid `)**: Rendered inline to interactive pan/zoom SVG diagrams; clicking edits the underlying fenced source block.
-   - **JSON (` ```json `)**: Formatted collapsible tree/code hybrid inspector with validation badge if malformed.
-   - **Embedded Markdown (` ```markdown `)**: Rendered inside a distinct framed callout card (or raw source toggle) for quoting/nesting Markdown snippets safely.
+   - **Mermaid (` ```mermaid `)**: Rendered inline to interactive pan/zoom SVG diagrams with full HTML labels, native light/dark themes, and dark-mode shape outlines; clicking edits the underlying fenced source block.
+   - **Additional Diagram & Data Blocks**: **D2** (` ```d2 `), **Graphviz/DOT** (` ```dot ` / ` ```graphviz `), **Vega / Vega-Lite** (` ```vega ` / ` ```vega-lite `), **LaTeX** (` ```latex `), **Math** (` ```math `), **CSV** (` ```csv `), **Timeline** (` ```timeline `), **Callout** (` ```callout `), **Query** (` ```query `), **JSON** (` ```json ` collapsible tree/code hybrid), and **Embedded Markdown** (` ```markdown `).
 4. **Emojis & Smart Clipboard**:
    - Inline `:emoji_name:` autocomplete popup + native OS emoji picker support.
    - Rich clipboard handler:
@@ -385,9 +387,10 @@ Built on **CodeMirror 6** with custom `StateField` and `ViewPlugin` extensions:
 | :--- | :--- | :--- | :--- | :--- |
 | **Images** | `assets/images/` | `.png`, `.jpg`, `.jpeg`, `.gif`, `.webp`, `.svg` | Native `<img>` + zoom/lightbox controller | Resize width (`![[img.png\|400]]`), pan/zoom lightbox. |
 | **PDF** | `assets/pdfs/` | `.pdf` | `pdfjs-dist` (Canvas + text layer) | Page selector (`#page=3`), text selection/copy, search, zoom. |
-| **Word** | `assets/word/` | `.docx`, `.doc` | `@silurus/ooxml` (Rust WASM) | High-fidelity paginated layout, selectable text, zero external dependencies. |
-| **Excel** | `assets/excel/` | `.xlsx`, `.xls`, `.csv` | `@silurus/ooxml` / `SheetJS` virtual grid | Multi-sheet tabs, frozen headers, cell copy, search. |
-| **PowerPoint** | `assets/powerpoint/` | `.pptx`, `.ppt` | `@silurus/ooxml` (Rust WASM) | Slide deck carousel/filmstrip, slide counter, full-tab presentation view. |
+| **Word** | `assets/word/` | `.docx`, `.doc` | `docx-preview` + `jszip` | Paginated client-side layout, selectable text, zero external dependencies. |
+| **Excel** | `assets/excel/` | `.xlsx`, `.xls`, `.csv` | Custom `jszip` XML / CSV parser (`workbook.ts`) | Multi-sheet tabs, frozen headers, cell copy, search. |
+| **PowerPoint** | `assets/powerpoint/` | `.pptx`, `.ppt` | Custom `jszip` slide parser (`pptx.ts`) | Positioned slide deck rendering, slide counter, full-tab presentation view. |
+| **HTML** | `assets/html/` | `.html`, `.htm` | `HtmlView` (`/__mind_html__` + `<iframe sandbox="allow-scripts">`) | Sandboxed interactive HTML report rendering without inheriting parent CSP. |
 
 ---
 
@@ -396,22 +399,22 @@ Built on **CodeMirror 6** with custom `StateField` and `ViewPlugin` extensions:
 ### Window & Tab Mechanics (VS Code + Obsidian Best-of-Both)
 1. **Strict New-Tab Navigation**: Clicking any file in the Explorer, Search, Todo View, or `[[WikiLink]]` opens that file in **its own dedicated tab** (or focuses its existing tab if already open in the active pane) — never overwriting the note you were just reading.
 2. **Pinned Tabs**: Any tab can be pinned (`Pin Tab` context action or shortcut). Pinned tabs display a compact pin icon, move to the left of the tab strip, omit the hover close `×` button, and are skipped by "Close All Tabs".
-3. **Resizable Multi-Pane Grid**: Any tab can be dragged to the top/bottom/left/right edge of any pane to create nested horizontal or vertical splits (`Dockview`), with smooth draggable sash dividers.
+3. **Resizable Multi-Pane Grid**: Any tab can be dragged to the top/bottom/left/right edge of any pane to create nested horizontal or vertical splits in the custom React workspace (`frontend/src/workspace/`), with smooth draggable sash dividers.
 4. **Native Multi-Window Tear-Out & Re-Docking**:
    - Dragging a tab or entire pane outside the main window boundary (or clicking "Move to New Window") invokes Go's `WindowManager.SpawnDetachedWindow(layoutPayload)`.
-   - Wails v3 opens a native OS `WebviewWindow` running the same React/Dockview shell synchronized via the Go `WindowEventBus`.
-   - Clicking "Dock Back to Main Window" (or dragging onto a drop target) serializes the tab/pane state back into the primary window's Dockview tree and closes the secondary OS window seamlessly.
+   - Wails v3 opens a native OS `WebviewWindow` running the same React workspace shell synchronized via the Go `WindowEventBus`.
+   - Clicking "Dock Back to Main Window" (or dragging onto a drop target) serializes the tab/pane state back into the primary window's pane tree and closes the secondary OS window seamlessly.
 5. **Collapsible Left Tool Panel & Contextual Inspectors**:
    - **Activity Rail (44px)**: Always-visible icon strip (Mind Switcher, File Explorer, Daily Calendar, Categorized Todos `☑️`, Global Search, Trash & Version Recovery `🕒`, Audio Recorder, AI Assistant, Settings).
    - **Expandable Drawer (240–400px resizable)**: Clicking the active icon collapses the drawer down to just the 44px icon rail; clicking again expands it. Note tabs also offer a toggleable **Note-to-Note Backlinks & File History** drawer.
 6. **Global OS Quick-Capture Palette & Signed Auto-Updater (Bottom Status Bar)**:
    - **Global Hotkey (`Ctrl/Cmd+Alt+Space`)**: Summons a compact frameless Wails v3 capture bar anywhere on the desktop to log an Event or Todo in seconds.
    - **Status Bar Left**: Active Mind selector badge, Save/WAL indicator, Per-Mind Sync status (`Synced 2m ago`, `Syncing 3 files...`, `Offline (4 pending)`, or `1 Sync Conflict`), Active Recording timer badge.
-   - **Status Bar Right**: Asset/Trash cleanup status, Open Todo count badge, File format check indicator (`Format OK`), and **Signed GitHub Release Auto-Updater** badge (`⬆ Update v0.2.0 Ready` — verifies Ed25519/SHA-256 signature from GitHub Releases via `go-selfupdate` and applies in one click).
+   - **Status Bar Right**: Asset/Trash cleanup status, Open Todo count badge, File format check indicator (`Format OK`), and **Signed GitHub Release Auto-Updater** badge (`⬆ Update v0.4.12 Ready` — verifies Ed25519/SHA-256 signature from GitHub Releases via `go-selfupdate` and applies in one click).
 7. **Exact Workspace & Multi-Window Session Persistence (`SessionManager`)**:
    - Captures complete UI state continuously (debounced 300ms via `WriteFileAtomic` + synchronous flush on window close/app exit) across global `<AppConfigDir>/ui-session.json` and device-local `<MindRoot>/.braindump/workspace.json` (excluded from cloud sync so multi-monitor desktop layouts never clobber laptop layouts):
      - **Main & Undocked Windows**: Exact `(x, y, width, height)` coordinates, `maximized` / `fullscreen` flags, target monitor metadata, and Z-order across every window. On startup, `SessionManager` validates saved coordinates against currently connected OS display bounds so windows previously placed on an unplugged external monitor are safely clamped onto a visible screen rather than spawning off-screen.
-     - **Pane & Split Hierarchy**: Full serialized `Dockview` layout trees (horizontal/vertical splits and exact sash pixel/percentage ratios) for both the primary window and each undocked window.
+     - **Pane & Split Hierarchy**: Full serialized workspace pane layout trees (horizontal/vertical splits and exact sash pixel/percentage ratios) for both the primary window and each undocked window.
      - **Tab & Editor Viewport State**: Open tab list per pane, tab order, **pinned tab flags**, active tab per pane, editor cursor/selection coordinates, `scrollTop` offset, folded sections, and viewer state (e.g., active PDF page/zoom or Excel worksheet).
      - **Tool Panel & Drawer State**: Left tool panel collapsed/expanded state, drawer width, active tool icon, expanded folders in File Explorer, active Todo View filter/group/sort selections, and Backlinks drawer visibility.
    - Switching between Minds saves the outgoing Mind's workspace and restores the incoming Mind's exact multi-window/pane layout; restarting Brain Dump restores the entire session pixel-for-pixel.
@@ -551,7 +554,7 @@ Built on **CodeMirror 6** with custom `StateField` and `ViewPlugin` extensions:
     <div style="display: flex; gap: 14px; align-items: center;">
       <span>🧹 Assets: Clean (2 in 7d trash)</span>
       <span>🪟 1 Undocked Window</span>
-      <span style="color: #e5c07b;">⬆ Update v0.2.0 Ready</span>
+      <span style="color: #e5c07b;">⬆ Update v0.4.12 Ready</span>
     </div>
   </div>
 </div>
@@ -796,7 +799,7 @@ Designed specifically to convert the existing Obsidian vault and weekly meeting 
    - Entries in `YYYY-MM-DD.md` that were already replaced by links during past weekly runs.
    - Corresponding historical meeting sections that were moved into target `[[note file]]`s — parsed back out into individual `events/<YYYY-MM-DDTHH-mm-ss>.md` files while cleaning the target note body and replacing moved sections with the canonical `## Events` footer (most recent at top).
 3. **Attachment Re-Organization**:
-   - Existing vault attachments (images, PDFs, Office docs, audio) are automatically sorted into `assets/images/`, `assets/pdfs/`, `assets/word/`, `assets/excel/`, `assets/powerpoint/`, `assets/audio/`, and `assets/other/`, rewriting Markdown links cleanly so zero broken links occur; unreferenced legacy attachments are listed in the dry-run report.
+   - Existing vault attachments (images, PDFs, Office docs, audio, HTML) are automatically sorted into `assets/images/`, `assets/pdfs/`, `assets/word/`, `assets/excel/`, `assets/powerpoint/`, `assets/audio/`, `assets/html/`, and `assets/other/`, rewriting Markdown links cleanly so zero broken links occur; unreferenced legacy attachments are listed in the dry-run report.
 4. **Edge Cases & Ambiguous Headings**:
    - Meetings linking to multiple `[[notes]]`, missing explicit times (assigned deterministic sequential times on that daily note's date, e.g., `09-00-00`, `09-01-00`), or unlinked scratch text in daily notes (flagged in dry-run preview so the user chooses whether to convert to a general event or keep as a note).
 
@@ -841,7 +844,7 @@ Per repository standards, `Taskfile.yml` provides a single consistent CLI:
 - `task test`: Runs the **complete** test suite (`test:unit`, `test:integration`, `test:regression`, `test:perf`, `test:load`, and frontend `vitest`).
 - `task dev`: Launches Wails v3 live-reload development mode.
 - `task build`: Produces production binaries for the host OS.
-- `task lint`: Runs `golangci-lint` and `eslint` / `tsc --noEmit`.
+- `task lint`: Runs `gofmt`, `go vet`, and frontend `eslint` / `tsc --noEmit`.
 - `task migrate:dry-run`: Runs the Obsidian vault migration scanner and outputs a dry-run report.
 
 ---
@@ -854,11 +857,11 @@ Per repository standards, `Taskfile.yml` provides a single consistent CLI:
 
 ### Phase 1 — Minds, Durability, Link-Aware Refactoring & Multi-Window Shell
 - Implement Mind creation/switching, `.braindump/` metadata, **Continuous Auto-Save + Write-Ahead Crash Recovery (`.braindump/wal/`) + 30-Day Version History (`.braindump/history/`) + Atomic File Writes**, SQLite FTS5 + WikiLink/ExternalLink/Todo indexer with `fsnotify` file watching, **Link-Aware File/Folder Move (`RefactorService`)**, **Unified 7-Day Soft-Delete Trash**, and **Signed GitHub Releases Auto-Updater** in the Status Bar.
-- Build VS Code/Obsidian UI shell: Collapsible Left Tool Panel, Note-to-Note Backlinks & Version History drawers, Bottom Status Bar, Dockview multi-pane grid, strict one-tab-per-file navigation, tab pinning, Wails v3 native window tear-out & re-docking, and **Exact Multi-Window & Workspace Session Persistence/Restore (`workspace.json` + display-bounds clamping)**.
+- Build VS Code/Obsidian UI shell: Collapsible Left Tool Panel, Note-to-Note Backlinks & Version History drawers, Bottom Status Bar, custom multi-pane grid, strict one-tab-per-file navigation, tab pinning, Wails v3 native window tear-out & re-docking, and **Exact Multi-Window & Workspace Session Persistence/Restore (`workspace.json` + display-bounds clamping)**.
 
 ### Phase 2 — Rich Markdown Editor, Templates, Web Links, Typed Assets & Renderers
-- Build CodeMirror 6 Live Preview editor with colored highlights (`=={color}text==`), **create-on-click unresolved `[[WikiLinks]]`**, **`templates/` engine**, emoji picker, fenced code renderers (`Shiki` source code, `Mermaid`, `JSON`, embedded `Markdown`), external web links (smart URL title paste, OS browser launch, and local `![Title](url)` Web Bookmark Cards), and smart clipboard/drop `AssetRouter` (`assets/images/`, `pdfs/`, `word/`, `excel/`, `powerpoint/`, `audio/`, `other/`).
-- Integrate `[[link]]` (open in new tab / external app) and `![[embed]]` (in-place read-only rendering) for Images, PDF (`pdf.js`), and Word/Excel/PowerPoint (`@silurus/ooxml` WASM).
+- Build CodeMirror 6 Live Preview editor with single/multi-line colored highlights (`=={color}text==`), **create-on-click unresolved `[[WikiLinks]]`**, **`templates/` engine**, emoji picker, fenced code & diagram renderers (`Shiki` source code, `Mermaid`, `D2`, `Graphviz`, `Vega`, `LaTeX`, `Math`, `CSV`, `Timeline`, `Callout`, `Query`, `JSON`, embedded `Markdown`), external web links (smart URL title paste, OS browser launch, and local `![Title](url)` Web Bookmark Cards), and smart clipboard/drop `AssetRouter` (`assets/images/`, `pdfs/`, `word/`, `excel/`, `powerpoint/`, `audio/`, `html/`, `other/`).
+- Integrate `[[link]]` (open in new tab / external app) and `![[embed]]` (in-place read-only rendering) for Images, PDF (`pdfjs-dist`), Word (`docx-preview`), Excel/PowerPoint (`jszip` parsers), and HTML (`/__mind_html__` sandboxed iframe).
 
 ### Phase 3 — Automated Event Engine, Quick Capture, Todos, Asset Pruner & Daily Notes
 - Implement guarded `events/` lockbox, `FormatGuard` on file open/save, automatic `## Events` footer maintenance (newest at top), **Interactive Event Date/Time Rescheduling (`RescheduleEvent`)**, **Global OS Hotkey Quick-Capture Window**, real-time cross-pane/cross-window live typing transclusion, and virtual read-only Daily Notes (oldest at top to newest at bottom).
