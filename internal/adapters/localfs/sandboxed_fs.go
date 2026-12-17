@@ -63,7 +63,7 @@ func (m *SandboxedMindFS) OpenReader(_ context.Context, relPath string) (io.Read
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(absTarget)
+	f, err := fsutil.OpenWithRetry(absTarget)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ports.ErrFileNotFound
@@ -78,7 +78,7 @@ func (m *SandboxedMindFS) ReadFile(_ context.Context, relPath string) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	data, err := os.ReadFile(absTarget)
+	data, err := fsutil.ReadFileWithRetry(absTarget)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			return nil, ports.ErrFileNotFound

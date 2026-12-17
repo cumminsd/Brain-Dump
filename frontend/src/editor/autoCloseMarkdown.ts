@@ -23,36 +23,42 @@ const WRAP_PAIRS: Record<string, [string, string]> = {
 const autoCloseInputFilter = EditorState.transactionFilter.of((tr) => {
   if (!tr.docChanged || !tr.isUserEvent("input.type")) return tr;
 
-  let changeFrom = -1;
-  let changeTo = -1;
-  let insertedText = "";
-  let changeCount = 0;
+  const allChanges: { from: number; to: number; text: string }[] = [];
   tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-    changeCount += 1;
-    changeFrom = fromA;
-    changeTo = toA;
-    insertedText = inserted.toString();
+    allChanges.push({ from: fromA, to: toA, text: inserted.toString() });
   });
-  if (changeCount !== 1 || changeFrom < 0) return tr;
+  if (allChanges.length === 0) return tr;
 
   const doc = tr.startState.doc;
 
-  // Selection wrapping: typing a delimiter over non-empty single-line selection wraps it instead of replacing it.
-  if (changeTo > changeFrom && insertedText in WRAP_PAIRS) {
-    const selected = doc.sliceString(changeFrom, changeTo);
-    if (selected && !selected.includes("\n")) {
-      const [open, close] = WRAP_PAIRS[insertedText];
-      const wrapped = `${open}${selected}${close}`;
-      return [
-        {
-          changes: { from: changeFrom, to: changeTo, insert: wrapped },
-          selection: EditorSelection.range(changeFrom, changeFrom + wrapped.length),
-          userEvent: "input.type",
-        },
-      ];
+  // Selection wrapping (single or multi-select): typing a delimiter over non-empty single-line selections wraps each.
+  const firstInserted = allChanges[0].text;
+  if (
+    firstInserted in WRAP_PAIRS &&
+    allChanges.every((c) => c.to > c.from && c.text === firstInserted)
+  ) {
+    const [open, close] = WRAP_PAIRS[firstInserted];
+    const wrapEdits: { from: number; to: number; insert: string }[] = [];
+    for (const c of allChanges) {
+      const selected = doc.sliceString(c.from, c.to);
+      if (!selected || selected.includes("\n")) return tr;
+      wrapEdits.push({ from: c.from, to: c.to, insert: `${open}${selected}${close}` });
     }
-    return tr;
+    const spec = tr.startState.changes(wrapEdits);
+    const nextRanges = tr.startState.selection.ranges.map((r) =>
+      EditorSelection.range(spec.mapPos(r.from, -1), spec.mapPos(r.to, 1)),
+    );
+    return [
+      {
+        changes: spec,
+        selection: EditorSelection.create(nextRanges, tr.startState.selection.mainIndex),
+        userEvent: "input.type",
+      },
+    ];
   }
+
+  if (allChanges.length !== 1) return tr;
+  const { from: changeFrom, to: changeTo, text: insertedText } = allChanges[0];
 
   if (changeTo !== changeFrom) return tr;
   const insertPos = changeFrom;

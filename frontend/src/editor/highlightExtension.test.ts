@@ -6,6 +6,8 @@ import {
   highlightExtension,
   parseHighlightsInText,
   removeHighlight,
+  removeHighlightCommand,
+  setHighlightColorCommand,
   toggleHighlightCommand,
 } from "./highlightExtension";
 
@@ -128,6 +130,32 @@ describe("highlightExtension — Colored & Obsidian Highlights", () => {
       .map((s) => s.textContent ?? "")
       .join("\n");
     expect(styleTexts).toMatch(/\.cm-bd-highlight[^}]*#1a1d23\s*!important/);
+
+    view.destroy();
+  });
+
+  it("applies, recolors, and removes highlights across all ranges in a multi-selection", () => {
+    const doc = "alpha beta gamma";
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.create([
+          EditorSelection.range(0, 5), // alpha
+          EditorSelection.range(11, 16), // gamma
+        ]),
+        extensions: [EditorState.allowMultipleSelections.of(true), highlightExtension()],
+      }),
+    });
+
+    expect(setHighlightColorCommand("yellow")(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("=={yellow}alpha== beta =={yellow}gamma==");
+    expect(view.state.selection.ranges).toHaveLength(2);
+
+    expect(setHighlightColorCommand("blue")(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("=={blue}alpha== beta =={blue}gamma==");
+
+    expect(removeHighlightCommand(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("alpha beta gamma");
 
     view.destroy();
   });

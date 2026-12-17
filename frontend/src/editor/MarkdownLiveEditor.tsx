@@ -476,12 +476,21 @@ interface SelectionInfo {
 }
 
 function readSelection(state: EditorState): SelectionInfo {
-  const { from, to, empty } = state.selection.main;
-  if (isSelectionInFencedCodeBlock(state.doc, from, to, { allowMarkdownFences: true })) {
-    return { hasSelection: false, activeColor: null };
+  let hasSelection = false;
+  let activeColor: HighlightColor | null = null;
+  for (const r of state.selection.ranges) {
+    if (isSelectionInFencedCodeBlock(state.doc, r.from, r.to, { allowMarkdownFences: true })) {
+      continue;
+    }
+    const highlight = highlightsAtSelection(state, r.from, r.to)[0];
+    if (!r.empty || highlight !== undefined) {
+      hasSelection = true;
+      if (activeColor === null && highlight) {
+        activeColor = highlight.color;
+      }
+    }
   }
-  const highlight = highlightsAtSelection(state, from, to)[0];
-  return { hasSelection: !empty || highlight !== undefined, activeColor: highlight?.color ?? null };
+  return { hasSelection, activeColor };
 }
 
 /**
@@ -538,12 +547,39 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
       hasSelection: false,
       activeColor: null,
     });
+    const [editorContextMenu, setEditorContextMenu] = useState<{
+      x: number;
+      y: number;
+      insertPos: number;
+    } | null>(null);
+    const editorContextMenuRef = useRef<HTMLDivElement | null>(null);
     const [tableMenu, setTableMenu] = useState<{ x: number; y: number; insertPos: number } | null>(
       null,
     );
     const [tableRows, setTableRows] = useState("3");
     const [tableCols, setTableCols] = useState("3");
     const tableMenuRef = useRef<HTMLDivElement | null>(null);
+
+    useEffect(() => {
+      if (!editorContextMenu) return;
+      const onMouseDown = (ev: MouseEvent) => {
+        if (
+          editorContextMenuRef.current &&
+          !editorContextMenuRef.current.contains(ev.target as Node)
+        ) {
+          setEditorContextMenu(null);
+        }
+      };
+      const onKeyDown = (ev: KeyboardEvent) => {
+        if (ev.key === "Escape") setEditorContextMenu(null);
+      };
+      window.addEventListener("mousedown", onMouseDown);
+      window.addEventListener("keydown", onKeyDown);
+      return () => {
+        window.removeEventListener("mousedown", onMouseDown);
+        window.removeEventListener("keydown", onKeyDown);
+      };
+    }, [editorContextMenu]);
 
     useEffect(() => {
       if (!tableMenu) return;
@@ -1539,7 +1575,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               ev.preventDefault();
               const pos =
                 view.posAtCoords({ x: ev.clientX, y: ev.clientY }) ?? view.state.selection.main.head;
-              setTableMenu({ x: ev.clientX, y: ev.clientY, insertPos: pos });
+              setTableMenu(null);
+              setEditorContextMenu({ x: ev.clientX, y: ev.clientY, insertPos: pos });
             }}
             style={{
               flex: 1,
@@ -1763,6 +1800,172 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             )}
             <div aria-hidden="true" data-testid="editor-scroll-overscroll" style={{ height: "50vh", flexShrink: 0 }} />
           </div>
+          {editorContextMenu && (
+            <div
+              ref={editorContextMenuRef}
+              role="menu"
+              aria-label="Editor context menu"
+              style={{
+                position: "fixed",
+                left: `${Math.max(8, Math.min(editorContextMenu.x, (typeof window !== "undefined" ? window.innerWidth : 800) - 180))}px`,
+                top: `${Math.max(8, Math.min(editorContextMenu.y, (typeof window !== "undefined" ? window.innerHeight : 600) - 160))}px`,
+                zIndex: 400,
+                background: "var(--bd-bg-elevated, #21252b)",
+                border: "1px solid var(--bd-border-strong, #3e4451)",
+                borderRadius: "6px",
+                padding: "4px",
+                boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+                display: "flex",
+                flexDirection: "column",
+                minWidth: "160px",
+                color: "var(--bd-text, #dcdfe4)",
+                fontSize: "12px",
+              }}
+            >
+              {(() => {
+                const view = viewRef.current;
+                const nonEmptyRanges = view
+                  ? view.state.selection.ranges.filter((r) => !r.empty)
+                  : [];
+                const hasSelectedText = nonEmptyRanges.length > 0;
+                const itemStyle = (disabled = false): React.CSSProperties => ({
+                  textAlign: "left",
+                  background: "transparent",
+                  color: disabled ? "var(--bd-text-faint, #6c7380)" : "var(--bd-text, #dcdfe4)",
+                  border: "none",
+                  borderRadius: "4px",
+                  padding: "6px 10px",
+                  cursor: disabled ? "not-allowed" : "pointer",
+                  fontSize: "12px",
+                });
+                const copySelected = async () => {
+                  if (!view || nonEmptyRanges.length === 0) return;
+                  const text = nonEmptyRanges
+                    .map((r) => view.state.sliceDoc(r.from, r.to))
+                    .join("\n");
+                  await navigator.clipboard?.writeText(text);
+                };
+                return (
+                  <>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!hasSelectedText}
+                      style={itemStyle(!hasSelectedText)}
+                      onClick={() => {
+                        if (!view || !hasSelectedText) return;
+                        void copySelected().then(() => {
+                          const changes = nonEmptyRanges.map((r) => ({
+                            from: r.from,
+                            to: r.to,
+                            insert: "",
+                          }));
+                          const spec = view.state.changes(changes);
+                          const nextRanges = nonEmptyRanges.map((r) =>
+                            EditorSelection.cursor(spec.mapPos(r.from, 1)),
+                          );
+                          view.dispatch({
+                            changes: spec,
+                            selection: EditorSelection.create(nextRanges),
+                            userEvent: "delete.cut",
+                          });
+                        });
+                        setEditorContextMenu(null);
+                        view.focus();
+                      }}
+                    >
+                      Cut
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={!hasSelectedText}
+                      style={itemStyle(!hasSelectedText)}
+                      onClick={() => {
+                        void copySelected();
+                        setEditorContextMenu(null);
+                        view?.focus();
+                      }}
+                    >
+                      Copy
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      style={itemStyle(false)}
+                      onClick={() => {
+                        const target = editorContextMenu;
+                        setEditorContextMenu(null);
+                        if (!view) return;
+                        void navigator.clipboard
+                          ?.readText()
+                          .then((text) => {
+                            if (!text) return;
+                            const ranges = view.state.selection.ranges;
+                            const lines = text.split(/\r?\n/);
+                            const targetRanges =
+                              ranges.length === 1 && ranges[0].empty
+                                ? [EditorSelection.cursor(target.insertPos)]
+                                : ranges;
+                            const changes = targetRanges.map((r, idx) => ({
+                              from: r.from,
+                              to: r.to,
+                              insert:
+                                targetRanges.length > 1 && lines.length === targetRanges.length
+                                  ? lines[idx]
+                                  : text,
+                            }));
+                            const spec = view.state.changes(changes);
+                            const nextRanges = targetRanges.map((r, idx) => {
+                              const inserted =
+                                targetRanges.length > 1 && lines.length === targetRanges.length
+                                  ? lines[idx]
+                                  : text;
+                              return EditorSelection.cursor(
+                                spec.mapPos(r.from, -1) + inserted.length,
+                              );
+                            });
+                            view.dispatch({
+                              changes: spec,
+                              selection: EditorSelection.create(
+                                nextRanges,
+                                view.state.selection.mainIndex,
+                              ),
+                              userEvent: "input.paste",
+                            });
+                            view.focus();
+                          })
+                          .catch(() => {
+                            view.focus();
+                          });
+                      }}
+                    >
+                      Paste
+                    </button>
+                    <div
+                      style={{
+                        height: "1px",
+                        background: "var(--bd-border-subtle, #2b303a)",
+                        margin: "4px 2px",
+                      }}
+                    />
+                    <button
+                      type="button"
+                      role="menuitem"
+                      style={itemStyle(false)}
+                      onClick={() => {
+                        const target = editorContextMenu;
+                        setEditorContextMenu(null);
+                        setTableMenu(target);
+                      }}
+                    >
+                      Insert Table...
+                    </button>
+                  </>
+                );
+              })()}
+            </div>
+          )}
           {tableMenu && (
             <div
               ref={tableMenuRef}

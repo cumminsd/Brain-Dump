@@ -150,16 +150,6 @@ export function DailyNoteView({
           <button
             type="button"
             className="bd-btn"
-            aria-label="Find in Daily Note"
-            title="Find in Daily Note (Ctrl+F)"
-            style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px" }}
-            onClick={openFindBar}
-          >
-            <ThemeIcon name="search" size={14} />
-          </button>
-          <button
-            type="button"
-            className="bd-btn"
             aria-label="Previous Day"
             title="Previous Day"
             style={{ display: "inline-flex", alignItems: "center", padding: "4px 6px" }}

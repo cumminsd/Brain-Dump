@@ -1,4 +1,4 @@
-import { Prec, type ChangeSpec, type EditorState } from "@codemirror/state";
+import { EditorSelection, Prec, type ChangeSpec, type EditorState } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -159,30 +159,45 @@ function dispatchEdits(
   edits: { from: number; to: number; insert: string }[],
 ): boolean {
   if (edits.length === 0) return false;
-  const changes: ChangeSpec[] = edits;
-  const spec = view.state.changes(changes);
-  const { from, to } = view.state.selection.main;
+  const seen = new Set<string>();
+  const unique: ChangeSpec[] = [];
+  for (const e of edits) {
+    const key = `${e.from}:${e.to}:${e.insert}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    unique.push(e);
+  }
+  const spec = view.state.changes(unique);
+  const nextRanges = view.state.selection.ranges.map((r) =>
+    EditorSelection.range(spec.mapPos(r.anchor, 1), spec.mapPos(r.head, -1)),
+  );
   view.dispatch({
     changes: spec,
-    // Keep the selection on the text, inside the markers.
-    selection: { anchor: spec.mapPos(from, 1), head: spec.mapPos(to, -1) },
+    // Keep every selection range on the text, inside the markers.
+    selection: EditorSelection.create(nextRanges, view.state.selection.mainIndex),
     userEvent: "input.highlight",
   });
   return true;
 }
 
-/** Wrap the selection, or recolor the highlight under it. */
+/** Wrap all selections, or recolor highlights under them. */
 export function setHighlightColorCommand(color: HighlightColor): Command {
   return (view) => {
-    const { from, to } = view.state.selection.main;
-    return dispatchEdits(view, planApply(highlightsAtSelection(view.state, from, to), from, to, color));
+    const allEdits: { from: number; to: number; insert: string }[] = [];
+    for (const { from, to } of view.state.selection.ranges) {
+      allEdits.push(...planApply(highlightsAtSelection(view.state, from, to), from, to, color));
+    }
+    return dispatchEdits(view, allEdits);
   };
 }
 
-/** Remove the highlight under the selection. */
+/** Remove highlights under all selections. */
 export const removeHighlightCommand: Command = (view) => {
-  const { from, to } = view.state.selection.main;
-  return dispatchEdits(view, planRemove(highlightsAtSelection(view.state, from, to), from, to));
+  const allEdits: { from: number; to: number; insert: string }[] = [];
+  for (const { from, to } of view.state.selection.ranges) {
+    allEdits.push(...planRemove(highlightsAtSelection(view.state, from, to), from, to));
+  }
+  return dispatchEdits(view, allEdits);
 };
 
 /** Mod-Shift-h: remove the highlight under the selection, else wrap it in yellow. */

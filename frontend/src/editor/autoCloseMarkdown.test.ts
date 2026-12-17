@@ -290,4 +290,28 @@ describe("autoCloseMarkdownExtension", () => {
 
     view.destroy();
   });
+
+  it("wraps all selected ranges when typing a delimiter with multiple selections", () => {
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "alpha beta gamma",
+        selection: EditorSelection.create([
+          EditorSelection.range(0, 5),
+          EditorSelection.range(11, 16),
+        ]),
+        extensions: [EditorState.allowMultipleSelections.of(true), autoCloseMarkdownExtension()],
+      }),
+    });
+
+    view.dispatch({
+      changes: [
+        { from: 0, to: 5, insert: "*" },
+        { from: 11, to: 16, insert: "*" },
+      ],
+      userEvent: "input.type",
+    });
+    expect(view.state.doc.toString()).toBe("*alpha* beta *gamma*");
+    expect(view.state.selection.ranges).toHaveLength(2);
+    view.destroy();
+  });
 });

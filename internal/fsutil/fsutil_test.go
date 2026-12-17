@@ -2,6 +2,7 @@ package fsutil
 
 import (
 	"errors"
+	"os"
 	"testing"
 	"time"
 )
@@ -61,4 +62,25 @@ func TestRetryTransient_RespectsMaxAttempts(t *testing.T) {
 	if attempts != 4 {
 		t.Fatalf("expected 4 attempts, got %d", attempts)
 	}
+}
+
+func TestReadAndOpenWithRetry_ReadsExistingFile(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	p := dir + "/sample.txt"
+	if err := os.WriteFile(p, []byte("hello"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadFileWithRetry(p)
+	if err != nil {
+		t.Fatalf("ReadFileWithRetry: %v", err)
+	}
+	if string(got) != "hello" {
+		t.Fatalf("expected hello, got %q", string(got))
+	}
+	f, err := OpenWithRetry(p)
+	if err != nil {
+		t.Fatalf("OpenWithRetry: %v", err)
+	}
+	_ = f.Close()
 }

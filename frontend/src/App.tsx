@@ -995,8 +995,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       workspace?.activeMind?.mindId &&
       syncSettings.provider !== "" &&
       syncStatus.state !== "disabled" &&
-      syncStatus.state !== "conflict" &&
-      syncStatus.state !== "error",
+      syncStatus.state !== "conflict",
   );
   const { scheduleAutoSync } = useAutoSync({
     enabled: autoSyncEnabled,

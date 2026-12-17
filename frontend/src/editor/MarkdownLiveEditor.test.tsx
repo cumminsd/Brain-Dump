@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { EditorSelection, Text } from "@codemirror/state";
 import { createRef, Profiler, useState } from "react";
 import * as eventsFooterParser from "./eventsFooterParser";
@@ -569,6 +569,12 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
 
     fireEvent.contextMenu(view.contentDOM, { clientX: 20, clientY: 20 });
 
+    const menu = screen.getByRole("menu", { name: "Editor context menu" });
+    expect(within(menu).getByRole("menuitem", { name: "Cut" })).toBeDisabled();
+    expect(within(menu).getByRole("menuitem", { name: "Copy" })).toBeDisabled();
+    expect(within(menu).getByRole("menuitem", { name: "Paste" })).toBeEnabled();
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Insert Table..." }));
+
     const rowsInput = screen.getByLabelText(/Rows/i) as HTMLInputElement;
     const colsInput = screen.getByLabelText(/Columns/i) as HTMLInputElement;
     fireEvent.change(rowsInput, { target: { value: "3" } });
@@ -584,6 +590,40 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
         "|       |       |",
       ].join("\n"),
     );
+  });
+
+  it("supports Copy, Cut, and Paste from the editor right-click context menu", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const readText = vi.fn().mockResolvedValue("pasted");
+    Object.defineProperty(navigator, "clipboard", {
+      value: { writeText, readText },
+      configurable: true,
+    });
+
+    const editorRef = createRef<MarkdownLiveEditorHandle>();
+    render(<MarkdownLiveEditor ref={editorRef} value="hello world" onChange={vi.fn()} />);
+    const view = editorRef.current!.getView()!;
+    view.dispatch({ selection: { anchor: 0, head: 5 } });
+
+    fireEvent.contextMenu(view.contentDOM, { clientX: 20, clientY: 20 });
+    const menu = screen.getByRole("menu", { name: "Editor context menu" });
+    fireEvent.click(within(menu).getByRole("menuitem", { name: "Copy" }));
+    expect(writeText).toHaveBeenCalledWith("hello");
+
+    fireEvent.contextMenu(view.contentDOM, { clientX: 20, clientY: 20 });
+    const menu2 = screen.getByRole("menu", { name: "Editor context menu" });
+    fireEvent.click(within(menu2).getByRole("menuitem", { name: "Cut" }));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe(" world");
+    });
+
+    view.posAtCoords = () => 0;
+    fireEvent.contextMenu(view.contentDOM, { clientX: 20, clientY: 20 });
+    const menu3 = screen.getByRole("menu", { name: "Editor context menu" });
+    fireEvent.click(within(menu3).getByRole("menuitem", { name: "Paste" }));
+    await waitFor(() => {
+      expect(view.state.doc.toString()).toBe("pasted world");
+    });
   });
 
   it("keeps cursor inside the table in edit mode when external value sync formats the table on save", () => {

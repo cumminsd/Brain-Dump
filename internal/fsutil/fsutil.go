@@ -25,6 +25,28 @@ func RemoveWithRetry(path string) error {
 	})
 }
 
+// OpenWithRetry opens path for reading, retrying briefly on transient Windows AV/indexer file locks.
+func OpenWithRetry(path string) (*os.File, error) {
+	var f *os.File
+	err := retryOp(defaultMaxAttempts, defaultBaseDelay, isTransientLockError, func() error {
+		var openErr error
+		f, openErr = os.Open(path)
+		return openErr
+	})
+	return f, err
+}
+
+// ReadFileWithRetry reads path, retrying briefly on transient Windows AV/indexer file locks.
+func ReadFileWithRetry(path string) ([]byte, error) {
+	var data []byte
+	err := retryOp(defaultMaxAttempts, defaultBaseDelay, isTransientLockError, func() error {
+		var readErr error
+		data, readErr = os.ReadFile(path)
+		return readErr
+	})
+	return data, err
+}
+
 func retryOp(maxAttempts int, baseDelay time.Duration, shouldRetry func(error) bool, op func() error) error {
 	if maxAttempts < 1 {
 		maxAttempts = 1
