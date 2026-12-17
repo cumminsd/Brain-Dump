@@ -1771,7 +1771,7 @@ func (s *WorkspaceService) ListVirtualNotes(ctx context.Context) ([]string, erro
 	if err != nil {
 		return nil, err
 	}
-	return idx.SearchUnresolvedLinkTargets(ctx, "", 500)
+	return idx.SearchUnresolvedLinkTargets(ctx, "", 5000)
 }
 
 // SearchNotes performs a case-insensitive search across Markdown filenames and contents.

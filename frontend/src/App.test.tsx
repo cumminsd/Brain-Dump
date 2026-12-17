@@ -3496,4 +3496,50 @@ describe("Brain Dump Workspace Shell", () => {
     expect(createNote).not.toHaveBeenCalled();
     expect(saveNote).not.toHaveBeenCalled();
   });
+
+  it("loads virtual notes on initial startup so WikiLink autocomplete suggests uncreated linked targets", async () => {
+    const listVirtualNotes = vi.fn().mockResolvedValue(["John Smith.md"]);
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true },
+        minds: [{ mindId: "m1", name: "Work Mind", rootDir: "/tmp/mind", active: true }],
+        files: [{ path: "Source.md", name: "Source.md", isDir: false }],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([{ path: "Source.md", name: "Source.md", isDir: false }]),
+      listVirtualNotes,
+      readNote: vi.fn().mockResolvedValue({
+        path: "Source.md",
+        name: "Source.md",
+        content: "# Source\n",
+      }),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn().mockResolvedValue({ uri: "daily://2026-12-02", date: "2026-12-02", cards: [] }),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+    };
+
+    render(
+      <App
+        gateway={{
+          getHealthStatus: vi.fn().mockResolvedValue({
+            appName: "Brain Dump",
+            version: "0.1.0",
+            ready: true,
+            checkedAt: "2026-12-02T09:50:00Z",
+          }),
+        }}
+        workspaceGateway={fakeWorkspace}
+      />,
+    );
+
+    await screen.findByRole("button", { name: /New Event/i });
+    await waitFor(() => {
+      expect(listVirtualNotes).toHaveBeenCalled();
+    });
+  });
 });

@@ -3131,7 +3131,7 @@ export function WorkspaceLayout({
                     for (const [paneId, pane] of Object.entries(tabState.panes)) {
                       for (const t of pane.tabs) {
                         if (t.uri === uriToDelete) {
-                          dispatch({ type: "CLOSE_TAB", paneId, tabId: t.tabId });
+                          dispatch({ type: "CLOSE_TAB", paneId, tabId: t.tabId, force: true });
                         }
                       }
                     }

@@ -1248,9 +1248,15 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         setWorkspace(state);
         setWorkspaceLoaded(true);
         if (state.activeMind) {
-          const todoList = await workspaceGateway.listTodos("all");
+          const [todoList, vNotes] = await Promise.all([
+            workspaceGateway.listTodos("all"),
+            workspaceGateway.listVirtualNotes
+              ? workspaceGateway.listVirtualNotes().catch(() => [] as string[])
+              : Promise.resolve([] as string[]),
+          ]);
           if (active) {
             setTodos(todoList ?? []);
+            setVirtualNotes(vNotes ?? []);
           }
         }
       })
@@ -1640,8 +1646,16 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       }
       setWorkspace(nextState);
       if (workspaceGateway && nextState.activeMind) {
-        const todoList = await workspaceGateway.listTodos("all");
+        const [todoList, vNotes] = await Promise.all([
+          workspaceGateway.listTodos("all"),
+          workspaceGateway.listVirtualNotes
+            ? workspaceGateway.listVirtualNotes().catch(() => [] as string[])
+            : Promise.resolve([] as string[]),
+        ]);
         setTodos(todoList ?? []);
+        setVirtualNotes(vNotes ?? []);
+      } else {
+        setVirtualNotes([]);
       }
     },
     [loadSavedSessionForMind, resetNoteBuffers, workspaceGateway],
@@ -1987,8 +2001,6 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         if (relPath.startsWith("events/")) {
           setDailyNotesByDate({});
         }
-        await refreshWorkspaceFilesAndTodos();
-        scheduleAutoSync();
         const remainingPaths = openTabUris.filter(
           (p) =>
             p !== relPath &&
@@ -1996,7 +2008,9 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
             !p.startsWith("todos://") &&
             pendingSavesRef.current[p] === undefined,
         );
-        await Promise.all(
+        void refreshWorkspaceFilesAndTodos();
+        scheduleAutoSync();
+        void Promise.all(
           remainingPaths.map(async (p) => {
             try {
               const doc = await workspaceGateway.readNote(p);

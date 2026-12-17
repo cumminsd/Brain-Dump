@@ -1450,6 +1450,49 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(view.state.doc.toString()).toContain("---\nX# New Event");
   });
 
+  it.each([false, true])(
+    "allows typing at the top of an empty note that starts with an Events footer (sourceMode=%s)",
+    (sourceMode) => {
+      const emptyNoteWithEvents = [
+        "---",
+        "",
+        "## Events",
+        "",
+        "- [[events/2026-12-01T14-30|2026-12-01 14:30 — Sync]]",
+      ].join("\n");
+
+      const ref = createRef<MarkdownLiveEditorHandle>();
+      const onChange = vi.fn();
+      render(
+        <MarkdownLiveEditor
+          ref={ref}
+          value={emptyNoteWithEvents}
+          isEvent={false}
+          sourceMode={sourceMode}
+          onChange={onChange}
+        />,
+      );
+      const view = ref.current!.getView()!;
+      expect(view.state.selection.main.head).toBe(0);
+
+      // Typing at pos 0 must succeed and keep the Events footer intact below.
+      view.dispatch({
+        changes: { from: 0, to: 0, insert: "H" },
+        selection: { anchor: 1 },
+        userEvent: "input.type",
+      });
+      expect(view.state.doc.toString()).toMatch(/^H\n+---\n\n## Events/);
+      expect(view.state.selection.main.head).toBe(1);
+
+      view.dispatch({
+        changes: { from: 1, to: 1, insert: "i" },
+        selection: { anchor: 2 },
+        userEvent: "input.type",
+      });
+      expect(view.state.doc.toString()).toMatch(/^Hi\n+---\n\n## Events/);
+    },
+  );
+
   it("renders non-editable 50vh overscroll spacer below editor content", () => {
     const { container } = render(
       <MarkdownLiveEditor

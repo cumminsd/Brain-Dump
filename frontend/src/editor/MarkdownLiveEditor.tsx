@@ -846,6 +846,35 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               !initial.sourceMode && !initial.isEvent ? hiddenEventsFooterField : [],
             ),
             docSearchHighlightField,
+            EditorState.transactionFilter.of((tr) => {
+              if (latest().isEvent || tr.annotation(externalValue) || !tr.docChanged) {
+                return tr;
+              }
+              const span = tr.startState.field(protectedEventsFooterSpanField);
+              if (!span || span.from !== tr.startState.doc.lineAt(span.from).from) {
+                return tr;
+              }
+              let rewritten = false;
+              let insertedAtFooterStartLen = 0;
+              const changes: { from: number; to: number; insert: string }[] = [];
+              tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
+                const text = inserted.toString();
+                if (fromA === span.from && toA === span.from && text.length > 0 && !text.endsWith("\n")) {
+                  rewritten = true;
+                  insertedAtFooterStartLen = text.length;
+                  changes.push({ from: fromA, to: toA, insert: `${text}\n\n` });
+                  return;
+                }
+                changes.push({ from: fromA, to: toA, insert: text });
+              });
+              if (!rewritten) return tr;
+              return tr.startState.update({
+                changes,
+                selection: EditorSelection.cursor(span.from + insertedAtFooterStartLen),
+                effects: tr.effects,
+                scrollIntoView: tr.scrollIntoView,
+              });
+            }),
             EditorState.changeFilter.of((tr) => {
               if (latest().isEvent || tr.annotation(externalValue)) {
                 return true;
@@ -857,10 +886,10 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               let touchesFooter = false;
               tr.changes.iterChangedRanges((fromA, toA) => {
                 if (fromA === toA) {
-                  if (fromA >= span.from && fromA <= span.to) {
+                  if (fromA > span.from && fromA <= span.to) {
                     touchesFooter = true;
                   }
-                } else if (fromA <= span.to && toA >= span.from) {
+                } else if (fromA < span.to && toA > span.from) {
                   touchesFooter = true;
                 }
               });

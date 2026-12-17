@@ -756,6 +756,52 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(screen.queryByTestId("workspace-tab-notes/idea.md")).not.toBeInTheDocument();
   });
 
+  it("closes a pinned tab when its file is deleted via confirmation", async () => {
+    const onDeleteFile = vi.fn().mockResolvedValue(undefined);
+    render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/delete-pinned"
+        files={[{ path: "notes/pinned.md", name: "pinned.md" }]}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "notes/pinned.md",
+                title: "pinned",
+                pinned: true,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+        onDeleteFile={onDeleteFile}
+      />,
+    );
+
+    fireEvent.contextMenu(screen.getByTestId("workspace-tab-notes/pinned.md"));
+    fireEvent.click(screen.getByRole("menuitem", { name: /^Delete$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /^Delete$/i }));
+    await waitFor(() => {
+      expect(onDeleteFile).toHaveBeenCalledWith("notes/pinned.md");
+    });
+    expect(screen.queryByTestId("workspace-tab-notes/pinned.md")).not.toBeInTheDocument();
+  });
+
   it("allows deleting files from Explorer and events from Calendar via right-click confirmation", async () => {
     const onDeleteFile = vi.fn().mockResolvedValue(undefined);
     render(
