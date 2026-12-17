@@ -22,6 +22,22 @@ export interface TodoItem {
 export interface TodoBoardViewProps {
   todos: TodoItem[];
   onToggleTodo: (todoId: string, completed: boolean) => Promise<void> | void;
+  onUpdateTodo?: (
+    todoId: string,
+    patch: { priority?: string; category?: string; due?: string },
+  ) => Promise<void> | void;
+  onCreateTodo?: (input: {
+    text: string;
+    category?: string;
+    priority?: string;
+    due?: string;
+  }) => Promise<void> | void;
+  availableCategories?: string[];
+  onViewChange?: (view: {
+    groupBy: TodoGroupBy;
+    filter: TodoStatusFilter;
+    search: string;
+  }) => void;
   onOpenSource: (sourcePath: string) => void;
   initialGroupBy?: TodoGroupBy;
   initialFilter?: TodoStatusFilter;

@@ -35,6 +35,8 @@ import {
   type MigrationExecutionResult,
   type MigrationProgress,
   type TrashItemEntry,
+  type TodoGroupBy,
+  type TodoStatusFilter,
   type SemanticSearchStatus,
   type STTStatus,
   type UserPreferences,
@@ -231,6 +233,19 @@ export interface WorkspaceGateway {
     lineFingerprint: string,
     checked: boolean,
   ): Promise<BackendTodo>;
+  updateTodoProperties?: (
+    relPath: string,
+    lineNumber: number,
+    lineFingerprint: string,
+    setProps: Record<string, string>,
+    removeKeys: string[],
+  ) => Promise<BackendTodo>;
+  createStandaloneTodo?: (
+    text: string,
+    category: string,
+    priority: string,
+    dueDate: string,
+  ) => Promise<BackendTodo>;
   searchNotes(query: string): Promise<LeftPanelSearchHit[]>;
   rescheduleEvent?: (
     oldEventPath: string,
@@ -1757,6 +1772,30 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
     [queueOpenUri, refreshWorkspaceFilesAndTodos, scheduleAutoSync, workspaceGateway],
   );
 
+  const syncMutatedTodoSource = useCallback(
+    async (sourcePath: string) => {
+      if (
+        workspaceGateway &&
+        loadedNotesRef.current[sourcePath] &&
+        pendingSavesRef.current[sourcePath] === undefined
+      ) {
+        const updatedDoc = await workspaceGateway.readNote(sourcePath);
+        if (
+          updatedDoc?.content !== undefined &&
+          pendingSavesRef.current[sourcePath] === undefined
+        ) {
+          setNoteBuffers((prev) => ({ ...prev, [sourcePath]: updatedDoc.content }));
+        }
+      }
+      if (sourcePath.startsWith("events/")) {
+        setDailyNotesByDate({});
+      }
+      await refreshWorkspaceFilesAndTodos();
+      scheduleAutoSync();
+    },
+    [refreshWorkspaceFilesAndTodos, scheduleAutoSync, workspaceGateway],
+  );
+
   const handleToggleTodo = useCallback(
     async (todoId: string, completed: boolean) => {
       if (!workspaceGateway) {
@@ -1773,29 +1812,68 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
           target.lineFingerprint,
           completed,
         );
-        if (
-          loadedNotesRef.current[target.sourcePath] &&
-          pendingSavesRef.current[target.sourcePath] === undefined
-        ) {
-          const updatedDoc = await workspaceGateway.readNote(target.sourcePath);
-          if (
-            updatedDoc?.content !== undefined &&
-            pendingSavesRef.current[target.sourcePath] === undefined
-          ) {
-            setNoteBuffers((prev) => ({ ...prev, [target.sourcePath]: updatedDoc.content }));
-          }
-        }
-        if (target.sourcePath.startsWith("events/")) {
-          setDailyNotesByDate({});
-        }
-        await refreshWorkspaceFilesAndTodos();
-        scheduleAutoSync();
+        await syncMutatedTodoSource(target.sourcePath);
       } catch (err: unknown) {
         console.error("[App] Failed to toggle todo:", err);
         throw err;
       }
     },
-    [refreshWorkspaceFilesAndTodos, scheduleAutoSync, todos, workspaceGateway],
+    [syncMutatedTodoSource, todos, workspaceGateway],
+  );
+
+  const handleUpdateTodoProperties = useCallback(
+    async (
+      todoId: string,
+      patch: { priority?: string; category?: string; due?: string },
+    ) => {
+      if (!workspaceGateway?.updateTodoProperties) {
+        throw new Error("Update todo properties is unavailable");
+      }
+      const target = todos.find((t) => t.todoId === todoId);
+      if (!target) {
+        return;
+      }
+      const setProps: Record<string, string> = {};
+      const removeKeys: string[] = [];
+      for (const [key, val] of [
+        ["priority", patch.priority],
+        ["category", patch.category],
+        ["due", patch.due],
+      ] as const) {
+        if (val === undefined) continue;
+        const trimmed = val.trim();
+        if (trimmed) {
+          setProps[key] = trimmed;
+        } else {
+          removeKeys.push(key);
+        }
+      }
+      await workspaceGateway.updateTodoProperties(
+        target.sourcePath,
+        target.lineNumber,
+        target.lineFingerprint,
+        setProps,
+        removeKeys,
+      );
+      await syncMutatedTodoSource(target.sourcePath);
+    },
+    [syncMutatedTodoSource, todos, workspaceGateway],
+  );
+
+  const handleCreateStandaloneTodo = useCallback(
+    async (input: { text: string; category?: string; priority?: string; due?: string }) => {
+      if (!workspaceGateway?.createStandaloneTodo) {
+        throw new Error("Create standalone todo is unavailable");
+      }
+      const created = await workspaceGateway.createStandaloneTodo(
+        input.text,
+        input.category ?? "",
+        input.priority ?? "",
+        input.due ?? "",
+      );
+      await syncMutatedTodoSource(created.sourcePath || "todos.md");
+    },
+    [syncMutatedTodoSource, workspaceGateway],
   );
 
   const handleOpenExternalUrl = useCallback(
@@ -2219,6 +2297,11 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
     [todos],
   );
 
+  const hasHighPriorityTodos = useMemo(
+    () => todos.some((t) => !t.completed && t.priority?.trim().toLowerCase() === "high"),
+    [todos],
+  );
+
   const workspaceLayoutGateway = useMemo(
     () =>
       workspaceGateway?.undockPaneToNewWindow ||
@@ -2582,7 +2665,10 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           <TodoBoardView
             title={`${mindLabel} Todos`}
             todos={todos.map(mapBackendTodoToItem)}
+            availableCategories={availableTodoCategories}
             onToggleTodo={handleToggleTodo}
+            onUpdateTodo={workspaceGateway?.updateTodoProperties ? handleUpdateTodoProperties : undefined}
+            onCreateTodo={workspaceGateway?.createStandaloneTodo ? handleCreateStandaloneTodo : undefined}
             onOpenSource={(sourcePath) => openUri(sourcePath, sourcePath.split("/").pop())}
             resolvePropertyRenderer={(key) => pluginRegistry?.getTodoPropertyRenderer(key)}
           />
@@ -2794,6 +2880,8 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       handleStartRecording,
       handleStopRecording,
       handleToggleTodo,
+      handleUpdateTodoProperties,
+      handleCreateStandaloneTodo,
       handleTranscribeRecording,
       handleDeleteEventRecording,
       loadEventCard,
@@ -3202,10 +3290,25 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
               }
             : undefined
         }
-        renderTodosPanel={() => (
+        hasHighPriorityTodos={hasHighPriorityTodos}
+        renderTodosPanel={(todoFilterState, onChangeTodoFilterState) => (
           <TodoBoardView
             todos={todos.map(mapBackendTodoToItem)}
+            availableCategories={availableTodoCategories}
+            initialGroupBy={(todoFilterState.groupBy as TodoGroupBy) || "category"}
+            initialFilter={(todoFilterState.filterMode as TodoStatusFilter) || "open"}
+            initialSearch={todoFilterState.searchQuery || ""}
+            onViewChange={(view) =>
+              onChangeTodoFilterState({
+                ...todoFilterState,
+                groupBy: view.groupBy,
+                filterMode: view.filter,
+                searchQuery: view.search,
+              })
+            }
             onToggleTodo={handleToggleTodo}
+            onUpdateTodo={workspaceGateway?.updateTodoProperties ? handleUpdateTodoProperties : undefined}
+            onCreateTodo={workspaceGateway?.createStandaloneTodo ? handleCreateStandaloneTodo : undefined}
             onOpenSource={(sourcePath) => queueOpenUri(sourcePath, formatTabTitle(sourcePath))}
           />
         )}

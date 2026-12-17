@@ -1622,15 +1622,122 @@ func (s *WorkspaceService) ToggleTodo(
 	if err != nil {
 		return todos.Todo{}, err
 	}
-	s.search.indexFiles(ctx, active, clean)
-	if raw, readErr := active.FS.ReadFile(ctx, clean); readErr == nil {
+	s.publishTodoFileChange(ctx, active, clean)
+	return toggled, nil
+}
+
+// UpdateTodoProperties atomically updates inline [key:: value] properties (priority, category, due, etc.) on disk.
+func (s *WorkspaceService) UpdateTodoProperties(
+	ctx context.Context,
+	relPath string,
+	lineNumber int,
+	lineFingerprint string,
+	setProps map[string]string,
+	removeKeys []string,
+) (todos.Todo, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	clean, err := normalizeMarkdownRelPath(relPath)
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	todoSvc, err := todos.NewService(active.FS, s.clock, s.bus)
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	updated, err := todoSvc.UpdateTodoProperties(ctx, todos.UpdatePropertiesRequest{
+		SourcePath:      clean,
+		LineNumber:      lineNumber,
+		LineFingerprint: lineFingerprint,
+		Set:             setProps,
+		Remove:          removeKeys,
+	})
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	s.publishTodoFileChange(ctx, active, clean)
+	return updated, nil
+}
+
+// CreateStandaloneTodo appends a new todo item to todos.md at the Mind root so todos can be created outside notes/events.
+func (s *WorkspaceService) CreateStandaloneTodo(
+	ctx context.Context,
+	text string,
+	category string,
+	priority string,
+	dueDate string,
+) (todos.Todo, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	cleanText := strings.TrimSpace(strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " "))
+	if cleanText == "" {
+		return todos.Todo{}, todos.ErrInvalidTodoInput
+	}
+
+	var b strings.Builder
+	b.WriteString("- [ ] ")
+	b.WriteString(cleanText)
+	if cat := strings.TrimSpace(category); cat != "" {
+		b.WriteString(" [category:: ")
+		b.WriteString(cat)
+		b.WriteString("]")
+	}
+	if pri := strings.TrimSpace(priority); pri != "" {
+		b.WriteString(" [priority:: ")
+		b.WriteString(pri)
+		b.WriteString("]")
+	}
+	if due := strings.TrimSpace(dueDate); due != "" {
+		b.WriteString(" [due:: ")
+		b.WriteString(due)
+		b.WriteString("]")
+	}
+	newLine := b.String()
+
+	const standalonePath = "todos.md"
+	var nextContent string
+	existing, readErr := active.FS.ReadFile(ctx, standalonePath)
+	if readErr != nil {
+		if !errors.Is(readErr, ports.ErrFileNotFound) {
+			return todos.Todo{}, readErr
+		}
+		nextContent = "# Todos\n\n" + newLine + "\n"
+	} else {
+		cur := strings.ReplaceAll(string(existing), "\r\n", "\n")
+		if cur != "" && !strings.HasSuffix(cur, "\n") {
+			cur += "\n"
+		}
+		nextContent = cur + newLine + "\n"
+	}
+
+	if err := active.FS.WriteFileAtomic(ctx, standalonePath, []byte(nextContent), ports.WriteScopeUser); err != nil {
+		return todos.Todo{}, err
+	}
+	s.publishTodoFileChange(ctx, active, standalonePath)
+
+	parsed, err := todos.ParseDocument(standalonePath, []byte(nextContent))
+	if err != nil {
+		return todos.Todo{}, err
+	}
+	if len(parsed) == 0 {
+		return todos.Todo{}, todos.ErrTodoNotFound
+	}
+	return parsed[len(parsed)-1], nil
+}
+
+func (s *WorkspaceService) publishTodoFileChange(ctx context.Context, active *mind.Mind, cleanRelPath string) {
+	s.search.indexFiles(ctx, active, cleanRelPath)
+	if raw, readErr := active.FS.ReadFile(ctx, cleanRelPath); readErr == nil {
 		s.bus.Emit(TopicNoteSaved, NoteSavedEvent{
 			MindID:  active.Manifest.MindID,
-			RelPath: clean,
+			RelPath: cleanRelPath,
 			Content: string(raw),
 		})
 	}
-	return toggled, nil
 }
 
 // ListVirtualNotes returns unresolved Markdown note targets referenced by existing links.

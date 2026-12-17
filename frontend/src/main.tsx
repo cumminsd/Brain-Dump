@@ -88,6 +88,17 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   listTodos: (filterMode) => Call.ByName(`${WORKSPACE_SVC}.ListTodos`, filterMode),
   toggleTodo: (relPath, lineNumber, lineFingerprint, checked) =>
     Call.ByName(`${WORKSPACE_SVC}.ToggleTodo`, relPath, lineNumber, lineFingerprint, checked),
+  updateTodoProperties: (relPath, lineNumber, lineFingerprint, setProps, removeKeys) =>
+    Call.ByName(
+      `${WORKSPACE_SVC}.UpdateTodoProperties`,
+      relPath,
+      lineNumber,
+      lineFingerprint,
+      setProps,
+      removeKeys,
+    ),
+  createStandaloneTodo: (text, category, priority, dueDate) =>
+    Call.ByName(`${WORKSPACE_SVC}.CreateStandaloneTodo`, text, category, priority, dueDate),
   searchNotes: (query) => Call.ByName(`${WORKSPACE_SVC}.SearchNotes`, query),
   getBacklinks: (relPath) => Call.ByName(`${WORKSPACE_SVC}.GetBacklinks`, relPath),
   listFileHistory: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ListFileHistory`, relPath),

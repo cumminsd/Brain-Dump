@@ -69,7 +69,11 @@ export interface LeftToolPanelProps {
   onNewNote?: (initialFolder?: string) => void;
   onNewEvent?: () => void;
   onOpenLink?: () => void;
-  renderTodosPanel?: () => ReactNode;
+  renderTodosPanel?: (
+    todoFilterState: TodoFilterState,
+    onChangeTodoFilterState: (next: TodoFilterState) => void,
+  ) => ReactNode;
+  hasHighPriorityTodos?: boolean;
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
   renderPluginsPanel?: () => ReactNode;
@@ -140,6 +144,7 @@ export function LeftToolPanel({
   onNewEvent,
   onOpenLink,
   renderTodosPanel,
+  hasHighPriorityTodos = false,
   renderRecorderPanel,
   renderAIPanel,
   renderPluginsPanel,
@@ -402,9 +407,11 @@ export function LeftToolPanel({
                   color:
                     tool.id === "recorder" && isRecording
                       ? "var(--bd-danger-text, #e06c75)"
-                      : isActive
-                        ? "var(--bd-text-strong, #ffffff)"
-                        : "var(--bd-text-muted, #9da5b4)",
+                      : tool.id === "todos" && hasHighPriorityTodos
+                        ? "var(--bd-danger-border, #e06c75)"
+                        : isActive
+                          ? "var(--bd-text-strong, #ffffff)"
+                          : "var(--bd-text-muted, #9da5b4)",
                   cursor: "pointer",
                   fontSize: "16px",
                 }}
@@ -543,7 +550,12 @@ export function LeftToolPanel({
             />
           )}
 
-          {state.activeTool === "todos" && (renderTodosPanel ? renderTodosPanel() : null)}
+          {state.activeTool === "todos" &&
+            (renderTodosPanel
+              ? renderTodosPanel(state.todoFilterState, (nextFilter) =>
+                  onChange({ ...state, todoFilterState: nextFilter }),
+                )
+              : null)}
 
           {state.activeTool === "search" && (
             <SearchPanel

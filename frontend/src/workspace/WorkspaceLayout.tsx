@@ -18,6 +18,7 @@ import {
   type ExplorerItem,
   type LeftPanelSearchHit,
   type LeftToolPanelState,
+  type TodoFilterState,
 } from "./LeftToolPanel";
 import type { RailPanelExtension } from "../plugins";
 import {
@@ -119,7 +120,11 @@ export interface WorkspaceLayoutProps {
   onOpenMigrationWizard?: () => void;
   onOpenSyncSettings?: () => void;
   onRefreshCalendar?: () => void;
-  renderTodosPanel?: () => ReactNode;
+  renderTodosPanel?: (
+    todoFilterState: TodoFilterState,
+    onChangeTodoFilterState: (next: TodoFilterState) => void,
+  ) => ReactNode;
+  hasHighPriorityTodos?: boolean;
   renderRecorderPanel?: () => ReactNode;
   renderAIPanel?: () => ReactNode;
   renderPluginsPanel?: () => ReactNode;
@@ -306,6 +311,7 @@ export function WorkspaceLayout({
   onOpenSyncSettings,
   onRefreshCalendar,
   renderTodosPanel,
+  hasHighPriorityTodos = false,
   renderRecorderPanel,
   renderAIPanel,
   renderPluginsPanel,
@@ -1712,6 +1718,7 @@ export function WorkspaceLayout({
                 : undefined
             }
             renderTodosPanel={renderTodosPanel}
+            hasHighPriorityTodos={hasHighPriorityTodos}
             renderRecorderPanel={renderRecorderPanel}
             renderAIPanel={renderAIPanel}
             renderPluginsPanel={renderPluginsPanel}

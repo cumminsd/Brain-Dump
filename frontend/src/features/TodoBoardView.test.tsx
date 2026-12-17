@@ -242,4 +242,152 @@ describe("TodoBoardView", () => {
       "todo-group-No Priority",
     ]);
   });
+
+  it("puts Uncategorized at bottom in category view, sorts categories by priority, and sorts priorities by category", () => {
+    render(
+      <TodoBoardView
+        todos={[
+          {
+            id: "1",
+            text: "Uncat task",
+            completed: false,
+            priority: "high",
+            sourcePath: "todos.md",
+            sourceLabel: "todos",
+            sourceType: "note",
+          },
+          {
+            id: "2",
+            text: "Work low",
+            completed: false,
+            category: "Work",
+            priority: "low",
+            sourcePath: "todos.md",
+            sourceLabel: "todos",
+            sourceType: "note",
+          },
+          {
+            id: "3",
+            text: "Work high",
+            completed: false,
+            category: "Work",
+            priority: "high",
+            sourcePath: "todos.md",
+            sourceLabel: "todos",
+            sourceType: "note",
+          },
+          {
+            id: "4",
+            text: "Alpha uncat priority",
+            completed: false,
+            priority: "high",
+            sourcePath: "todos.md",
+            sourceLabel: "todos",
+            sourceType: "note",
+          },
+        ]}
+        onToggleTodo={vi.fn()}
+        onOpenSource={vi.fn()}
+      />,
+    );
+
+    const catGroups = screen.getAllByTestId(/^todo-group-/);
+    expect(catGroups.map((g) => g.getAttribute("data-testid"))).toEqual([
+      "todo-group-Work",
+      "todo-group-Uncategorized",
+    ]);
+    const workGroupText = catGroups[0].textContent ?? "";
+    expect(workGroupText.indexOf("Work high")).toBeLessThan(workGroupText.indexOf("Work low"));
+
+    fireEvent.change(screen.getByLabelText(/Group todos by/i), {
+      target: { value: "priority" },
+    });
+    const highGroup = screen.getByTestId("todo-group-high");
+    const highText = highGroup.textContent ?? "";
+    expect(highText.indexOf("Work high")).toBeLessThan(highText.indexOf("Uncat task"));
+  });
+
+  it("supports inline property editing, standalone creation, and notifies onViewChange", () => {
+    const onUpdateTodo = vi.fn().mockResolvedValue(undefined);
+    const onCreateTodo = vi.fn().mockResolvedValue(undefined);
+    const onViewChange = vi.fn();
+
+    render(
+      <TodoBoardView
+        todos={[
+          {
+            id: "t1",
+            text: "Follow up",
+            completed: false,
+            category: "work",
+            priority: "low",
+            sourcePath: "todos.md",
+            sourceLabel: "todos",
+            sourceType: "note",
+          },
+        ]}
+        onToggleTodo={vi.fn()}
+        onUpdateTodo={onUpdateTodo}
+        onCreateTodo={onCreateTodo}
+        onViewChange={onViewChange}
+        onOpenSource={vi.fn()}
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText(/Group todos by/i), {
+      target: { value: "priority" },
+    });
+    expect(onViewChange).toHaveBeenCalledWith({
+      groupBy: "priority",
+      filter: "open",
+      search: "",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo Follow up" }));
+    fireEvent.change(screen.getByLabelText("Todo priority"), { target: { value: "high" } });
+    fireEvent.change(screen.getByLabelText("Todo category"), { target: { value: "urgent" } });
+    fireEvent.click(screen.getByRole("button", { name: "Save" }));
+    expect(onUpdateTodo).toHaveBeenCalledWith("t1", {
+      priority: "high",
+      category: "urgent",
+      due: "",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "+ New Todo" }));
+    fireEvent.change(screen.getByLabelText("New todo text"), { target: { value: "Call Alice" } });
+    fireEvent.change(screen.getByLabelText("New todo priority"), { target: { value: "high" } });
+    fireEvent.change(screen.getByLabelText("New todo category"), { target: { value: "people" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add Todo" }));
+    expect(onCreateTodo).toHaveBeenCalledWith({
+      text: "Call Alice",
+      priority: "high",
+      category: "people",
+      due: "",
+    });
+  });
+
+  it("defaults the edit priority dropdown to the current priority regardless of casing", () => {
+    render(
+      <TodoBoardView
+        todos={[
+          {
+            id: "t-cap",
+            text: "Capitalized priority",
+            completed: false,
+            priority: "High",
+            sourcePath: "todos.md",
+            sourceLabel: "todos",
+            sourceType: "note",
+          },
+        ]}
+        onToggleTodo={vi.fn()}
+        onUpdateTodo={vi.fn()}
+        onOpenSource={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Edit todo Capitalized priority" }));
+    const select = screen.getByLabelText("Todo priority") as HTMLSelectElement;
+    expect(select.value).toBe("high");
+  });
 });

@@ -114,6 +114,13 @@ export function CreateNote(relPath: string): $CancellablePromise<$models.NoteDoc
 }
 
 /**
+ * CreateStandaloneTodo appends a new todo item to todos.md at the Mind root so todos can be created outside notes/events.
+ */
+export function CreateStandaloneTodo(text: string, category: string, priority: string, dueDate: string): $CancellablePromise<todos$0.Todo> {
+    return $Call.ByID(438877283, text, category, priority, dueDate);
+}
+
+/**
  * DeleteEventRecording removes an audio recording link from an Event's frontmatter
  * and permanently deletes the audio file from assets/audio/.
  */
@@ -627,6 +634,13 @@ export function TranscribeRecording(audioRelPath: string, eventRelPath: string):
  */
 export function TriggerSync(): $CancellablePromise<$models.SyncRunResultDTO> {
     return $Call.ByID(3974063775);
+}
+
+/**
+ * UpdateTodoProperties atomically updates inline [key:: value] properties (priority, category, due, etc.) on disk.
+ */
+export function UpdateTodoProperties(relPath: string, lineNumber: number, lineFingerprint: string, setProps: { [_ in string]?: string } | null, removeKeys: string[] | null): $CancellablePromise<todos$0.Todo> {
+    return $Call.ByID(2914613984, relPath, lineNumber, lineFingerprint, setProps, removeKeys);
 }
 
 /**

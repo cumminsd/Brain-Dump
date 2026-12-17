@@ -3157,3 +3157,43 @@ func TestWorkspaceService_RunMindHealthChecksAndRewriteLinkTarget(t *testing.T) 
 		t.Fatalf("expected 0 health issues after rewrite, got %+v", afterReport.Issues)
 	}
 }
+
+func TestWorkspaceService_CreateStandaloneTodoAndUpdateProperties(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	if _, err := ws.CreateMind(ctx, "Todo Mind"); err != nil {
+		t.Fatal(err)
+	}
+
+	created, err := ws.CreateStandaloneTodo(ctx, "Buy milk", "errands", "high", "2026-12-20")
+	if err != nil {
+		t.Fatalf("CreateStandaloneTodo: %v", err)
+	}
+	if created.SourcePath != "todos.md" || created.Category != "errands" || created.Priority != "high" || created.DueDate != "2026-12-20" {
+		t.Fatalf("unexpected created todo: %+v", created)
+	}
+
+	updated, err := ws.UpdateTodoProperties(
+		ctx,
+		created.SourcePath,
+		created.LineNumber,
+		created.LineFingerprint,
+		map[string]string{"priority": "low", "category": "home"},
+		[]string{"due"},
+	)
+	if err != nil {
+		t.Fatalf("UpdateTodoProperties: %v", err)
+	}
+	if updated.Priority != "low" || updated.Category != "home" || updated.DueDate != "" {
+		t.Fatalf("unexpected updated todo: %+v", updated)
+	}
+
+	list, err := ws.ListTodos(ctx, "open")
+	if err != nil {
+		t.Fatalf("ListTodos: %v", err)
+	}
+	if len(list) != 1 || list[0].Priority != "low" || list[0].Category != "home" || list[0].DueDate != "" {
+		t.Fatalf("expected persisted todo updates in ListTodos, got %+v", list)
+	}
+}

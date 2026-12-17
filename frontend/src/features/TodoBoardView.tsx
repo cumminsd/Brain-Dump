@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { useOptimisticTodoToggle } from "./useOptimisticTodoToggle";
 import type { TodoBoardViewProps, TodoGroupBy, TodoItem, TodoStatusFilter } from "./types";
 
@@ -28,6 +28,40 @@ function getGroupKeyAndLabel(todo: TodoItem, groupBy: TodoGroupBy): { key: strin
   }
 }
 
+function priorityRank(label?: string): number {
+  switch ((label ?? "").trim().toLowerCase()) {
+    case "high":
+      return 0;
+    case "medium":
+      return 1;
+    case "low":
+      return 2;
+    case "":
+    case "no priority":
+      return 4;
+    default:
+      return 3;
+  }
+}
+
+function compareCategoryNames(a?: string, b?: string): number {
+  const ca = a?.trim() ?? "";
+  const cb = b?.trim() ?? "";
+  if (ca === "" && cb === "") return 0;
+  if (ca === "") return 1;
+  if (cb === "") return -1;
+  return ca.localeCompare(cb);
+}
+
+function compareDueDates(a?: string, b?: string): number {
+  const da = a?.trim() ?? "";
+  const db = b?.trim() ?? "";
+  if (da === "" && db === "") return 0;
+  if (da === "") return 1;
+  if (db === "") return -1;
+  return da.localeCompare(db);
+}
+
 function matchesSearch(todo: TodoItem, query: string): boolean {
   if (!query) {
     return true;
@@ -35,6 +69,7 @@ function matchesSearch(todo: TodoItem, query: string): boolean {
   const q = query.toLowerCase();
   if (todo.text.toLowerCase().includes(q)) return true;
   if (todo.category?.toLowerCase().includes(q)) return true;
+  if (todo.priority?.toLowerCase().includes(q)) return true;
   if (todo.sourceLabel.toLowerCase().includes(q)) return true;
   if (todo.sourcePath.toLowerCase().includes(q)) return true;
   if (todo.linkedNoteLabel?.toLowerCase().includes(q)) return true;
@@ -44,6 +79,10 @@ function matchesSearch(todo: TodoItem, query: string): boolean {
 export function TodoBoardView({
   todos,
   onToggleTodo,
+  onUpdateTodo,
+  onCreateTodo,
+  availableCategories = [],
+  onViewChange,
   onOpenSource,
   initialGroupBy = "category",
   initialFilter = "open",
@@ -55,7 +94,53 @@ export function TodoBoardView({
   const [filter, setFilter] = useState<TodoStatusFilter>(initialFilter);
   const [search, setSearch] = useState<string>(initialSearch);
 
+  useEffect(() => {
+    setGroupBy(initialGroupBy);
+  }, [initialGroupBy]);
+
+  useEffect(() => {
+    setFilter(initialFilter);
+  }, [initialFilter]);
+
+  useEffect(() => {
+    setSearch(initialSearch);
+  }, [initialSearch]);
+
+  const [editingTodoId, setEditingTodoId] = useState<string | null>(null);
+  const [editPriority, setEditPriority] = useState("");
+  const [editCategory, setEditCategory] = useState("");
+  const [editDue, setEditDue] = useState("");
+  const [editBusy, setEditBusy] = useState(false);
+
+  const [creatingOpen, setCreatingOpen] = useState(false);
+  const [newText, setNewText] = useState("");
+  const [newPriority, setNewPriority] = useState("");
+  const [newCategory, setNewCategory] = useState("");
+  const [newDue, setNewDue] = useState("");
+  const [createBusy, setCreateBusy] = useState(false);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const categoryDatalistId = useId();
+
+  const categorySuggestions = useMemo(() => {
+    const set = new Set<string>(availableCategories);
+    for (const t of todos) {
+      if (t.category?.trim()) set.add(t.category.trim());
+    }
+    return Array.from(set).sort((a, b) => a.localeCompare(b));
+  }, [availableCategories, todos]);
+
   const { isCompleted, toggleError, handleToggle } = useOptimisticTodoToggle(onToggleTodo);
+
+  const updateView = (next: Partial<{ groupBy: TodoGroupBy; filter: TodoStatusFilter; search: string }>) => {
+    const nextGroupBy = next.groupBy ?? groupBy;
+    const nextFilter = next.filter ?? filter;
+    const nextSearch = next.search ?? search;
+    if (next.groupBy !== undefined) setGroupBy(nextGroupBy);
+    if (next.filter !== undefined) setFilter(nextFilter);
+    if (next.search !== undefined) setSearch(nextSearch);
+    onViewChange?.({ groupBy: nextGroupBy, filter: nextFilter, search: nextSearch });
+  };
 
   const groups = useMemo<TodoGroup[]>(() => {
     const query = search.trim();
@@ -77,28 +162,41 @@ export function TodoBoardView({
       }
     }
 
-    const priorityRank = (label: string): number => {
-      switch (label.toLowerCase()) {
-        case "high":
-          return 0;
-        case "medium":
-          return 1;
-        case "low":
-          return 2;
-        case "no priority":
-          return 4;
-        default:
-          return 3;
-      }
-    };
-
-    return Array.from(map.values()).sort((a, b) => {
-      if (groupBy === "priority") {
+    const sortedGroups = Array.from(map.values()).sort((a, b) => {
+      if (groupBy === "category") {
+        if (a.key === "Uncategorized" && b.key !== "Uncategorized") return 1;
+        if (b.key === "Uncategorized" && a.key !== "Uncategorized") return -1;
+      } else if (groupBy === "priority") {
         const diff = priorityRank(a.label) - priorityRank(b.label);
         if (diff !== 0) return diff;
+      } else if (groupBy === "due") {
+        if (a.key === "No Due Date" && b.key !== "No Due Date") return 1;
+        if (b.key === "No Due Date" && a.key !== "No Due Date") return -1;
       }
       return a.label.localeCompare(b.label);
     });
+
+    for (const group of sortedGroups) {
+      group.items.sort((a, b) => {
+        if (groupBy === "category") {
+          const priDiff = priorityRank(a.priority) - priorityRank(b.priority);
+          if (priDiff !== 0) return priDiff;
+          const dueDiff = compareDueDates(a.due, b.due);
+          if (dueDiff !== 0) return dueDiff;
+        } else if (groupBy === "priority") {
+          const catDiff = compareCategoryNames(a.category, b.category);
+          if (catDiff !== 0) return catDiff;
+          const dueDiff = compareDueDates(a.due, b.due);
+          if (dueDiff !== 0) return dueDiff;
+        } else {
+          const priDiff = priorityRank(a.priority) - priorityRank(b.priority);
+          if (priDiff !== 0) return priDiff;
+        }
+        return a.text.localeCompare(b.text);
+      });
+    }
+
+    return sortedGroups;
   }, [todos, filter, search, groupBy, isCompleted]);
 
   return (
@@ -107,6 +205,12 @@ export function TodoBoardView({
       aria-label={title}
       style={{ height: "100%", minHeight: 0, overflow: "hidden", padding: "4px 0 0 0", background: "transparent" }}
     >
+      <datalist id={categoryDatalistId}>
+        {categorySuggestions.map((cat) => (
+          <option key={cat} value={cat} />
+        ))}
+      </datalist>
+
       <header className="bd-feature-toolbar" style={{ flexShrink: 0, paddingRight: "10px" }}>
         <strong>{title}</strong>
         <div className="bd-feature-controls">
@@ -116,13 +220,13 @@ export function TodoBoardView({
             placeholder="Search todos..."
             aria-label="Search todos"
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
+            onChange={(e) => updateView({ search: e.target.value })}
           />
           <select
             className="bd-select"
             aria-label="Group todos by"
             value={groupBy}
-            onChange={(e) => setGroupBy(e.target.value as TodoGroupBy)}
+            onChange={(e) => updateView({ groupBy: e.target.value as TodoGroupBy })}
           >
             <option value="category">Group by: category</option>
             <option value="priority">Group by: priority</option>
@@ -133,14 +237,116 @@ export function TodoBoardView({
             className="bd-select"
             aria-label="Filter todos"
             value={filter}
-            onChange={(e) => setFilter(e.target.value as TodoStatusFilter)}
+            onChange={(e) => updateView({ filter: e.target.value as TodoStatusFilter })}
           >
             <option value="open">Open Only</option>
             <option value="completed">Completed Only</option>
             <option value="all">All Todos</option>
           </select>
+          {onCreateTodo && (
+            <button
+              type="button"
+              className="bd-btn"
+              onClick={() => {
+                setCreatingOpen((prev) => !prev);
+                setActionError(null);
+              }}
+            >
+              {creatingOpen ? "Close" : "+ New Todo"}
+            </button>
+          )}
         </div>
       </header>
+
+      {onCreateTodo && creatingOpen && (
+        <form
+          onSubmit={(ev) => {
+            ev.preventDefault();
+            const trimmed = newText.trim();
+            if (!trimmed || createBusy) return;
+            setCreateBusy(true);
+            setActionError(null);
+            void Promise.resolve(
+              onCreateTodo({
+                text: trimmed,
+                category: newCategory.trim(),
+                priority: newPriority.trim(),
+                due: newDue.trim(),
+              }),
+            )
+              .then(() => {
+                setNewText("");
+                setNewCategory("");
+                setNewPriority("");
+                setNewDue("");
+                setCreatingOpen(false);
+              })
+              .catch((err) => {
+                setActionError(err instanceof Error ? err.message : String(err));
+              })
+              .finally(() => {
+                setCreateBusy(false);
+              });
+          }}
+          style={{
+            display: "flex",
+            flexDirection: "column",
+            gap: "6px",
+            margin: "4px 16px 8px 0",
+            padding: "8px 10px",
+            borderRadius: "6px",
+            border: "1px solid var(--bd-border-strong, #3e4451)",
+            background: "var(--bd-bg-panel, #21252b)",
+          }}
+        >
+          <input
+            type="text"
+            className="bd-input"
+            aria-label="New todo text"
+            placeholder="What needs to be done?"
+            value={newText}
+            onChange={(e) => setNewText(e.target.value)}
+            autoFocus
+          />
+          <div style={{ display: "flex", flexWrap: "wrap", gap: "6px", alignItems: "center" }}>
+            <select
+              className="bd-select"
+              aria-label="New todo priority"
+              value={newPriority}
+              onChange={(e) => setNewPriority(e.target.value)}
+            >
+              <option value="">No Priority</option>
+              <option value="high">High</option>
+              <option value="medium">Medium</option>
+              <option value="low">Low</option>
+            </select>
+            <input
+              type="text"
+              className="bd-input"
+              aria-label="New todo category"
+              placeholder="Category..."
+              list={categoryDatalistId}
+              value={newCategory}
+              onChange={(e) => setNewCategory(e.target.value)}
+              style={{ flex: 1, minWidth: "90px" }}
+            />
+            <input
+              type="date"
+              className="bd-input"
+              aria-label="New todo due date"
+              value={newDue}
+              onChange={(e) => setNewDue(e.target.value)}
+            />
+            <button
+              type="submit"
+              className="bd-btn"
+              disabled={createBusy || !newText.trim()}
+            >
+              {createBusy ? "Adding..." : "Add Todo"}
+            </button>
+          </div>
+        </form>
+      )}
 
       <div
         style={{
@@ -154,9 +360,9 @@ export function TodoBoardView({
           gap: "12px",
         }}
       >
-        {toggleError ? (
+        {(toggleError || actionError) ? (
           <div role="alert" className="bd-alert-error">
-            Failed to update todo: {toggleError}
+            Failed to update todo: {actionError ?? toggleError}
           </div>
         ) : null}
 
@@ -174,6 +380,7 @@ export function TodoBoardView({
               </div>
               {group.items.map((todo) => {
                 const completed = isCompleted(todo.id, todo.completed);
+                const isEditing = editingTodoId === todo.id;
                 return (
                   <div
                     key={todo.id}
@@ -193,7 +400,18 @@ export function TodoBoardView({
                         <span className="bd-pill bd-pill-category">{todo.category}</span>
                       ) : null}
                       {todo.priority ? (
-                        <span className="bd-pill bd-pill-priority">
+                        <span
+                          className="bd-pill bd-pill-priority"
+                          style={
+                            todo.priority.trim().toLowerCase() === "high"
+                              ? {
+                                  background: "var(--bd-danger-bg, #3b1f24)",
+                                  color: "var(--bd-danger-text, #f4b6bc)",
+                                  border: "1px solid var(--bd-danger-border, #e06c75)",
+                                }
+                              : undefined
+                          }
+                        >
                           priority: {todo.priority}
                         </span>
                       ) : null}
@@ -212,7 +430,103 @@ export function TodoBoardView({
                               );
                             })
                         : null}
+                      {onUpdateTodo && (
+                        <button
+                          type="button"
+                          className="bd-btn-link"
+                          aria-label={`Edit todo ${todo.text}`}
+                          style={{ marginLeft: "auto", fontSize: "11px" }}
+                          onClick={() => {
+                            if (isEditing) {
+                              setEditingTodoId(null);
+                            } else {
+                              setEditingTodoId(todo.id);
+                              const normPri = (todo.priority ?? "").trim().toLowerCase();
+                              setEditPriority(normPri);
+                              setEditCategory(todo.category ?? "");
+                              setEditDue(todo.due ?? "");
+                              setActionError(null);
+                            }
+                          }}
+                        >
+                          {isEditing ? "Cancel" : "Edit"}
+                        </button>
+                      )}
                     </div>
+
+                    {isEditing && onUpdateTodo && (
+                      <div
+                        style={{
+                          display: "flex",
+                          flexWrap: "wrap",
+                          gap: "6px",
+                          alignItems: "center",
+                          paddingLeft: "20px",
+                          paddingTop: "4px",
+                        }}
+                      >
+                        <select
+                          className="bd-select"
+                          aria-label="Todo priority"
+                          value={editPriority}
+                          onChange={(e) => setEditPriority(e.target.value)}
+                        >
+                          <option value="">No Priority</option>
+                          <option value="high">High</option>
+                          <option value="medium">Medium</option>
+                          <option value="low">Low</option>
+                          {editPriority &&
+                          !["high", "medium", "low"].includes(editPriority) ? (
+                            <option value={editPriority}>{editPriority}</option>
+                          ) : null}
+                        </select>
+                        <input
+                          type="text"
+                          className="bd-input"
+                          aria-label="Todo category"
+                          placeholder="Category..."
+                          list={categoryDatalistId}
+                          value={editCategory}
+                          onChange={(e) => setEditCategory(e.target.value)}
+                          style={{ width: "110px" }}
+                        />
+                        <input
+                          type="date"
+                          className="bd-input"
+                          aria-label="Todo due date"
+                          value={editDue}
+                          onChange={(e) => setEditDue(e.target.value)}
+                        />
+                        <button
+                          type="button"
+                          className="bd-btn"
+                          disabled={editBusy}
+                          onClick={() => {
+                            setEditBusy(true);
+                            setActionError(null);
+                            void Promise.resolve(
+                              onUpdateTodo(todo.id, {
+                                priority: editPriority,
+                                category: editCategory,
+                                due: editDue,
+                              }),
+                            )
+                              .then(() => {
+                                setEditingTodoId(null);
+                              })
+                              .catch((err) => {
+                                setActionError(err instanceof Error ? err.message : String(err));
+                              })
+                              .finally(() => {
+                                setEditBusy(false);
+                              });
+                          }}
+                        >
+                          {editBusy ? "Saving..." : "Save"}
+                        </button>
+                      </div>
+                    )}
+
                     <button
                       type="button"
                       className="bd-btn-link"

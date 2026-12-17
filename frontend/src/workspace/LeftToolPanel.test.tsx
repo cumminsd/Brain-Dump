@@ -864,4 +864,28 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     fireEvent.click(screen.getByRole("menuitem", { name: /Merge Into\.\.\./i }));
     expect(onRequestMergeFile).toHaveBeenCalledWith("brad.md");
   });
+
+  it("highlights the Todos rail icon in red when hasHighPriorityTodos is true", () => {
+    render(
+      <LeftToolPanel
+        mindName="Test Mind"
+        state={{
+          activeTool: "explorer",
+          expanded: true,
+          drawerWidth: 260,
+          expandedFolders: [],
+          todoFilterState: {},
+          backlinksDrawerOpen: false,
+          historyDrawerOpen: false,
+        }}
+        files={[]}
+        hasHighPriorityTodos={true}
+        onOpenUri={vi.fn()}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const todosBtn = screen.getByRole("button", { name: "Todos" });
+    expect(todosBtn).toHaveStyle({ color: "var(--bd-danger-border, #e06c75)" });
+  });
 });
