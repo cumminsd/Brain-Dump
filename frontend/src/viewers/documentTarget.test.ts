@@ -15,6 +15,8 @@ describe("detectDocumentKind", () => {
     ["assets/excel/Old.xls", "sheet"],
     ["assets/excel/data.csv", "sheet"],
     ["assets/powerpoint/Deck.pptx", "pptx"],
+    ["assets/html/report.html", "html"],
+    ["assets/html/page.HTM", "html"],
     ["notes/readme.md", "unsupported"],
     ["noextension", "unsupported"],
   ])("%s -> %s", (path, kind) => {

@@ -1,4 +1,4 @@
-import { EditorSelection, Prec, type ChangeSpec, type EditorState } from "@codemirror/state";
+import { EditorSelection, Prec, type ChangeSpec, type EditorState, type Text } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -10,7 +10,6 @@ import {
 } from "@codemirror/view";
 import {
   activeLineNumbers,
-  fencedLineNumbers,
   isFenceLine,
   maskInlineCode,
 } from "./markdownScan";
@@ -43,40 +42,45 @@ export interface HighlightSpan {
 
 const HIGHLIGHT_PATTERN = new RegExp(
   `==(?:\\{(${HIGHLIGHT_COLORS.join("|")})\\})?(?!\\s)(.+?)(?<!\\s)==`,
-  "g",
+  "gs",
 );
 
-function parseLineHighlights(lineText: string, lineFrom: number): HighlightSpan[] {
-  const spans: HighlightSpan[] = [];
-  for (const m of maskInlineCode(lineText).matchAll(HIGHLIGHT_PATTERN)) {
-    const color = (m[1] as HighlightColor | undefined) ?? "yellow";
-    const from = lineFrom + m.index;
-    const to = from + m[0].length;
-    spans.push({
-      from,
-      to,
-      contentFrom: to - 2 - m[2].length,
-      contentTo: to - 2,
-      color,
-      explicitColor: m[1] !== undefined,
-      text: m[2],
-    });
+function maskDocumentForHighlights(doc: string): string {
+  const lines = doc.split("\n");
+  const maskedLines: string[] = [];
+  let inFence = false;
+  for (const lineText of lines) {
+    if (isFenceLine(lineText)) {
+      inFence = !inFence;
+      maskedLines.push(" ".repeat(lineText.length));
+    } else if (inFence) {
+      maskedLines.push(" ".repeat(lineText.length));
+    } else {
+      maskedLines.push(maskInlineCode(lineText));
+    }
   }
-  return spans;
+  return maskedLines.join("\n");
 }
 
 /** Parse all highlights in a Markdown string, skipping inline and fenced code. */
 export function parseHighlightsInText(doc: string): HighlightSpan[] {
   const spans: HighlightSpan[] = [];
-  let offset = 0;
-  let inFence = false;
-  for (const lineText of doc.split("\n")) {
-    if (isFenceLine(lineText)) {
-      inFence = !inFence;
-    } else if (!inFence) {
-      spans.push(...parseLineHighlights(lineText, offset));
-    }
-    offset += lineText.length + 1;
+  const masked = maskDocumentForHighlights(doc);
+  for (const m of masked.matchAll(HIGHLIGHT_PATTERN)) {
+    const color = (m[1] as HighlightColor | undefined) ?? "yellow";
+    const from = m.index;
+    const to = from + m[0].length;
+    const contentFrom = to - 2 - m[2].length;
+    const contentTo = to - 2;
+    spans.push({
+      from,
+      to,
+      contentFrom,
+      contentTo,
+      color,
+      explicitColor: m[1] !== undefined,
+      text: doc.slice(contentFrom, contentTo),
+    });
   }
   return spans;
 }
@@ -85,17 +89,66 @@ function overlaps(span: HighlightSpan, from: number, to: number): boolean {
   return span.from <= to && from <= span.to;
 }
 
-/** Highlights on the selection's line that overlap `[from, to]`. */
+function parseHighlightsInDocRange(
+  doc: Text,
+  startLine: number,
+  endLine: number,
+): HighlightSpan[] {
+  const fromLine = Math.max(1, startLine);
+  const toLine = Math.min(doc.lines, endLine);
+  const sliceFrom = doc.line(fromLine).from;
+  const rawLines: string[] = [];
+  const maskedLines: string[] = [];
+  let inFence = false;
+  // Determine fence state up to fromLine only when needed; track fences across the slice.
+  for (let n = 1; n < fromLine; n++) {
+    if (isFenceLine(doc.line(n).text)) inFence = !inFence;
+  }
+  for (let n = fromLine; n <= toLine; n++) {
+    const lineText = doc.line(n).text;
+    rawLines.push(lineText);
+    if (isFenceLine(lineText)) {
+      inFence = !inFence;
+      maskedLines.push(" ".repeat(lineText.length));
+    } else if (inFence) {
+      maskedLines.push(" ".repeat(lineText.length));
+    } else {
+      maskedLines.push(maskInlineCode(lineText));
+    }
+  }
+  const rawText = rawLines.join("\n");
+  const maskedText = maskedLines.join("\n");
+  const spans: HighlightSpan[] = [];
+  for (const m of maskedText.matchAll(HIGHLIGHT_PATTERN)) {
+    const color = (m[1] as HighlightColor | undefined) ?? "yellow";
+    const from = sliceFrom + m.index;
+    const to = from + m[0].length;
+    const contentFrom = to - 2 - m[2].length;
+    const contentTo = to - 2;
+    spans.push({
+      from,
+      to,
+      contentFrom,
+      contentTo,
+      color,
+      explicitColor: m[1] !== undefined,
+      text: rawText.slice(contentFrom - sliceFrom, contentTo - sliceFrom),
+    });
+  }
+  return spans;
+}
+
+/** Highlights overlapping `[from, to]`. */
 export function highlightsAtSelection(
   state: EditorState,
   from: number,
   to: number,
 ): HighlightSpan[] {
-  const first = state.doc.lineAt(from);
-  const last = state.doc.lineAt(to);
-  if (first.number !== last.number) return [];
-  if (fencedLineNumbers(state.doc).has(first.number)) return [];
-  return parseLineHighlights(first.text, first.from).filter((s) => overlaps(s, from, to));
+  const startLine = state.doc.lineAt(from).number - 20;
+  const endLine = state.doc.lineAt(to).number + 20;
+  return parseHighlightsInDocRange(state.doc, startLine, endLine).filter((s) =>
+    overlaps(s, from, to),
+  );
 }
 
 function openMarker(color: HighlightColor): string {
@@ -207,25 +260,32 @@ export const toggleHighlightCommand: Command = (view) =>
 function buildDecorations(view: EditorView): DecorationSet {
   const { state, viewport } = view;
   const active = activeLineNumbers(state);
-  const fenced = fencedLineNumbers(state.doc);
-  const first = state.doc.lineAt(viewport.from).number;
-  const last = state.doc.lineAt(viewport.to).number;
+  const vpStartLine = state.doc.lineAt(viewport.from).number;
+  const vpEndLine = state.doc.lineAt(viewport.to).number;
+  const spans = parseHighlightsInDocRange(state.doc, vpStartLine - 20, vpEndLine + 20);
   const ranges = [];
-  for (let n = first; n <= last; n++) {
-    if (fenced.has(n)) continue;
-    const line = state.doc.line(n);
-    const isActive = active.has(n);
-    for (const span of parseLineHighlights(line.text, line.from)) {
-      const markerDeco = isActive ? Decoration.mark({ class: "cm-bd-marker" }) : Decoration.replace({});
-      ranges.push(markerDeco.range(span.from, span.contentFrom));
-      ranges.push(
-        Decoration.mark({
-          class: `cm-bd-highlight cm-bd-highlight-${span.color}`,
-          attributes: { "data-highlight-color": span.color },
-        }).range(span.contentFrom, span.contentTo),
-      );
-      ranges.push(markerDeco.range(span.contentTo, span.to));
+  for (const span of spans) {
+    if (span.to < viewport.from || span.from > viewport.to) {
+      continue;
     }
+    const firstLine = state.doc.lineAt(span.from).number;
+    const lastLine = state.doc.lineAt(span.to).number;
+    let isActive = false;
+    for (let ln = firstLine; ln <= lastLine; ln++) {
+      if (active.has(ln)) {
+        isActive = true;
+        break;
+      }
+    }
+    const markerDeco = isActive ? Decoration.mark({ class: "cm-bd-marker" }) : Decoration.replace({});
+    ranges.push(markerDeco.range(span.from, span.contentFrom));
+    ranges.push(
+      Decoration.mark({
+        class: `cm-bd-highlight cm-bd-highlight-${span.color}`,
+        attributes: { "data-highlight-color": span.color },
+      }).range(span.contentFrom, span.contentTo),
+    );
+    ranges.push(markerDeco.range(span.contentTo, span.to));
   }
   return Decoration.set(ranges, true);
 }

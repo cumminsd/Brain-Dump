@@ -296,4 +296,24 @@ describe("clipboardHandler — Smart Paste, Drop & Dual-Format Copy/Cut", () => 
     expect(view.state.doc.toString()).toBe("> line 1\n> line 2\n> \n> line 3");
     view.destroy();
   });
+
+  it("skips DOM file drop import when handleFileDrop is false so native file drop does not duplicate links", () => {
+    const onImportClipboardAsset = vi.fn().mockResolvedValue("assets/images/pic.png");
+    const view = new EditorView({
+      state: EditorState.create({
+        doc: "Hello",
+        extensions: [clipboardHandlerExtension({ onImportClipboardAsset, handleFileDrop: false })],
+      }),
+      parent: document.createElement("div"),
+    });
+
+    const dropEvent = new Event("drop", { bubbles: true, cancelable: true }) as unknown as DragEvent;
+    Object.defineProperty(dropEvent, "dataTransfer", {
+      value: { files: [new File(["x"], "pic.png", { type: "image/png" })] },
+    });
+    view.contentDOM.dispatchEvent(dropEvent);
+    expect(dropEvent.defaultPrevented).toBe(true);
+    expect(onImportClipboardAsset).not.toHaveBeenCalled();
+    view.destroy();
+  });
 });

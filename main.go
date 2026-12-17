@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -24,6 +25,7 @@ import (
 	"github.com/darin/braindump/internal/adapters/system"
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/fsutil"
 	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/semantic"
@@ -339,6 +341,7 @@ func (d *wailsWindowDriver) SpawnWindow(_ context.Context, opts session.SpawnWin
 	win := app.Window.NewWithOptions(application.WebviewWindowOptions{
 		Name:             winID,
 		Title:            opts.Title,
+		InitialPosition:  application.WindowXY,
 		X:                opts.Geometry.X,
 		Y:                opts.Geometry.Y,
 		Width:            opts.Geometry.Width,
@@ -500,6 +503,15 @@ func cleanupStartupArtifacts(appDataDir, currentVersion string, logger *slog.Log
 		logger.Warn("startup staged update cleanup failed", "dir", updatesDir, "removed", removed, "error", err)
 	} else if removed > 0 {
 		logger.Info("cleaned stale staged updates", "dir", updatesDir, "removed", removed)
+	}
+
+	if exePath, exeErr := os.Executable(); exeErr == nil {
+		oldExe := exePath + ".old"
+		if err := fsutil.RemoveWithRetry(oldExe); err == nil {
+			logger.Info("cleaned previous executable backup", "path", oldExe)
+		} else if !errors.Is(err, os.ErrNotExist) {
+			logger.Warn("failed cleaning previous executable backup", "path", oldExe, "error", err)
+		}
 	}
 }
 
@@ -666,7 +678,7 @@ func main() {
 			application.NewService(container.SessionService),
 		},
 		Assets: application.AssetOptions{
-			Handler: application.AssetFileServerFS(assets),
+			Handler: newMindAssetHandler(application.AssetFileServerFS(assets), container.WorkspaceService),
 		},
 		Mac: application.MacOptions{
 			ApplicationShouldTerminateAfterLastWindowClosed: true,
@@ -731,7 +743,7 @@ func main() {
 		})
 	})
 
-	mainWin := app.Window.NewWithOptions(application.WebviewWindowOptions{
+	mainOpts := application.WebviewWindowOptions{
 		Name:             "main",
 		Title:            "Brain Dump",
 		Width:            1280,
@@ -742,7 +754,22 @@ func main() {
 		EnableFileDrop:   true,
 		BackgroundColour: application.NewRGB(24, 26, 31),
 		URL:              "/",
-	})
+	}
+	if savedSession, loadErr := globalSessionStore.LoadGlobalSession(ctx); loadErr == nil {
+		for _, w := range savedSession.Windows {
+			if w.WindowID == session.PrimaryWindowID || w.IsPrimary {
+				if w.Width >= session.MinWindowWidth && w.Height >= session.MinWindowHeight {
+					mainOpts.Width = w.Width
+					mainOpts.Height = w.Height
+				}
+				mainOpts.InitialPosition = application.WindowXY
+				mainOpts.X = w.X
+				mainOpts.Y = w.Y
+				break
+			}
+		}
+	}
+	mainWin := app.Window.NewWithOptions(mainOpts)
 	winDriver.registerWindow("main", mainWin)
 
 	app.Event.OnApplicationEvent(events.Common.ApplicationStarted, func(_ *application.ApplicationEvent) {
@@ -775,6 +802,25 @@ func main() {
 	closeRunDone()
 	stopSignals()
 	waitGroupWithTimeout(&updateWG, 1*time.Second)
+}
+
+func newMindAssetHandler(fsHandler http.Handler, ws *bootstrap.WorkspaceService) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/__mind_html__" {
+			relPath := r.URL.Query().Get("path")
+			data, err := ws.ReadHTMLAssetBytes(r.Context(), relPath)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", "text/html; charset=utf-8")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "no-store")
+			_, _ = w.Write(data)
+			return
+		}
+		fsHandler.ServeHTTP(w, r)
+	})
 }
 
 func waitGroupWithTimeout(wg *sync.WaitGroup, timeout time.Duration) {

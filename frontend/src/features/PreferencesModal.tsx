@@ -63,6 +63,7 @@ const EXTERNAL_APP_CATEGORIES: Array<{ key: string; label: string }> = [
   { key: "pdf", label: "PDF (.pdf)" },
   { key: "images", label: "Images (.png, .jpg, .gif, .webp)" },
   { key: "audio", label: "Audio (.wav, .mp3, .m4a, .opus)" },
+  { key: "html", label: "HTML (.html, .htm)" },
 ];
 
 export const LINK_COLOR_PRESETS: Array<{ label: string; value: string }> = [

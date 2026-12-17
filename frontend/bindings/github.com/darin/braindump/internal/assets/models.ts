@@ -16,6 +16,7 @@ export enum Category {
     CategoryExcel = "excel",
     CategoryPowerPoint = "powerpoint",
     CategoryAudio = "audio",
+    CategoryHTML = "html",
     CategoryOther = "other",
 };
 

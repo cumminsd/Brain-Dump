@@ -1443,14 +1443,18 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
 }
 
   const viewerDeps = useMemo(
-    () =>
-      createViewerDeps(async (relPath) => {
+    () => ({
+      ...createViewerDeps(async (relPath) => {
         if (!workspaceGateway?.readAssetBase64) {
           return new ArrayBuffer(0);
         }
         const b64 = await workspaceGateway.readAssetBase64(relPath);
         return base64ToArrayBuffer(b64);
       }),
+      getHtmlEmbedUrl: workspaceGateway?.readAssetBase64
+        ? (relPath: string) => `/__mind_html__?path=${encodeURIComponent(relPath)}`
+        : undefined,
+    }),
     [workspaceGateway],
   );
 
@@ -2856,6 +2860,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           slashCommands={pluginSlashCommands}
           renderEmbedWidget={workspaceGateway ? renderInlineEmbed : undefined}
           onImportClipboardAsset={workspaceGateway?.importAsset ? handleImportClipboardAsset : undefined}
+          nativeFileDropEnabled={Boolean(workspaceGateway?.subscribeFilesDropped)}
           onClipboardError={handleClipboardError}
           onChange={(next) => handleNoteChange(tab.uri, next)}
           onOpenOrCreateWikiLink={(target) => void handleOpenWikiLink(target)}

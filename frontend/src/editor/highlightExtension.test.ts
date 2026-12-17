@@ -159,4 +159,32 @@ describe("highlightExtension — Colored & Obsidian Highlights", () => {
 
     view.destroy();
   });
+
+  it("parses, decorates, recolors, and removes multi-line highlights", () => {
+    const doc = "Before ==line one\nline two== after";
+    const spans = parseHighlightsInText(doc);
+    expect(spans).toHaveLength(1);
+    expect(spans[0].text).toBe("line one\nline two");
+    expect(spans[0].color).toBe("yellow");
+
+    const parent = document.createElement("div");
+    document.body.appendChild(parent);
+    const view = new EditorView({
+      state: EditorState.create({
+        doc,
+        selection: EditorSelection.range(doc.indexOf("line one"), doc.indexOf("line two") + 4),
+        extensions: [highlightExtension()],
+      }),
+      parent,
+    });
+
+    expect(parent.querySelectorAll(".cm-bd-highlight").length).toBeGreaterThan(0);
+    expect(setHighlightColorCommand("blue")(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("Before =={blue}line one\nline two== after");
+
+    expect(removeHighlightCommand(view)).toBe(true);
+    expect(view.state.doc.toString()).toBe("Before line one\nline two after");
+
+    view.destroy();
+  });
 });

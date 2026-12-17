@@ -12,6 +12,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/darin/braindump/internal/fsutil"
 )
 
 const (
@@ -155,7 +157,7 @@ func NewAtomicFileBinaryApplierWithRename(targetExecutablePath string, renameFn 
 		return nil, fmt.Errorf("resolve targetExecutablePath: %w", err)
 	}
 	// Best-effort cleanup of any previous Windows .old backup from an earlier update.
-	_ = os.Remove(absPath + ".old")
+	_ = fsutil.RemoveWithRetry(absPath + ".old")
 	return &AtomicFileBinaryApplier{targetExecutablePath: absPath, renameFn: renameFn}, nil
 }
 
@@ -201,7 +203,7 @@ func (a *AtomicFileBinaryApplier) ApplyStagedBinary(_ context.Context, stagedPat
 		// On Windows, renaming over a running .exe fails with Access is denied,
 		// whereas renaming the running .exe aside to .old succeeds.
 		oldPath := a.targetExecutablePath + ".old"
-		_ = os.Remove(oldPath)
+		_ = fsutil.RemoveWithRetry(oldPath)
 		if _, statErr := os.Stat(a.targetExecutablePath); statErr == nil {
 			if mvErr := a.renameFn(a.targetExecutablePath, oldPath); mvErr == nil {
 				if retryErr := a.renameFn(tmpPath, a.targetExecutablePath); retryErr == nil {

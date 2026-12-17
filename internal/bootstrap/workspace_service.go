@@ -954,6 +954,25 @@ func (s *WorkspaceService) ReadAssetBase64(ctx context.Context, relPath string) 
 	return s.assets.readAssetBase64(ctx, active, relPath)
 }
 
+// ReadHTMLAssetBytes reads a Mind-relative .html/.htm file for sandboxed iframe preview serving.
+//
+//wails:ignore
+func (s *WorkspaceService) ReadHTMLAssetBytes(ctx context.Context, relPath string) ([]byte, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	clean, err := ports.NormalizeMindPath(relPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return nil, err
+	}
+	ext := strings.ToLower(path.Ext(clean))
+	if ext != ".html" && ext != ".htm" {
+		return nil, fmt.Errorf("unsupported html asset extension %q", ext)
+	}
+	return active.FS.ReadFile(ctx, clean)
+}
+
 // SetExternalFileOpenerFactory overrides the OS file opener factory (intended for DI tests).
 //
 //wails:ignore
@@ -1009,6 +1028,8 @@ func externalAppCategoryForExt(ext string) string {
 		return "images"
 	case ".opus", ".wav", ".mp3", ".m4a":
 		return "audio"
+	case ".html", ".htm":
+		return "html"
 	default:
 		return ""
 	}

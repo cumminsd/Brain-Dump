@@ -13,6 +13,8 @@ const KIND_BY_EXTENSION: Record<string, DocumentKind> = {
   xls: "sheet",
   csv: "sheet",
   pptx: "pptx",
+  html: "html",
+  htm: "html",
 };
 
 export function detectDocumentKind(relPath: string): DocumentKind {

@@ -34,6 +34,7 @@ const (
 	CategoryExcel      Category = mdmeta.AssetCategoryExcel
 	CategoryPowerPoint Category = mdmeta.AssetCategoryPowerPoint
 	CategoryAudio      Category = mdmeta.AssetCategoryAudio
+	CategoryHTML       Category = mdmeta.AssetCategoryHTML
 	CategoryOther      Category = mdmeta.AssetCategoryOther
 )
 

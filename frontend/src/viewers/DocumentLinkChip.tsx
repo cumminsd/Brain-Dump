@@ -9,6 +9,7 @@ const ICONS: Record<DocumentKind, AppIconName> = {
   docx: "fileDoc",
   sheet: "fileSheet",
   pptx: "filePresentation",
+  html: "sourceMode",
   unsupported: "paperclip",
 };
 

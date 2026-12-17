@@ -624,6 +624,7 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     await waitFor(() => {
       expect(view.state.doc.toString()).toBe("pasted world");
     });
+    expect(view.state.selection.main.head).toBe("pasted".length);
   });
 
   it("keeps cursor inside the table in edit mode when external value sync formats the table on save", () => {
@@ -1416,6 +1417,37 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     rerender(<MarkdownLiveEditor ref={ref} value={eventMd} isEvent={true} sourceMode={true} />);
     view.dispatch({ selection: { anchor: 0 } });
     expect(view.state.selection.main.head).toBe(0);
+  });
+
+  it("allows typing at the start of the first editable line right after hidden frontmatter", () => {
+    const eventMd = [
+      "---",
+      "type: event",
+      "id: evt_abc123",
+      "---",
+      "# New Event",
+    ].join("\n");
+    const bodyStart = eventMd.indexOf("# New Event");
+
+    const ref = createRef<MarkdownLiveEditorHandle>();
+    const onChange = vi.fn();
+    render(<MarkdownLiveEditor ref={ref} value={eventMd} isEvent={true} sourceMode={false} onChange={onChange} />);
+    const view = ref.current!.getView()!;
+
+    // Typing at bodyStart should insert at the first editable line, not be dropped.
+    view.dispatch({
+      changes: { from: bodyStart, to: bodyStart, insert: "X" },
+      selection: { anchor: bodyStart + 1 },
+      userEvent: "input.type",
+    });
+    expect(view.state.doc.toString()).toContain("X# New Event");
+
+    // Backspace from bodyStart into frontmatter must still be blocked.
+    view.dispatch({
+      changes: { from: bodyStart - 1, to: bodyStart, insert: "" },
+      userEvent: "delete.backward",
+    });
+    expect(view.state.doc.toString()).toContain("---\nX# New Event");
   });
 
   it("renders non-editable 50vh overscroll spacer below editor content", () => {

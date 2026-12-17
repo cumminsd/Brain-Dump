@@ -5,6 +5,7 @@ import { parseWorkbook } from "./parsers/workbook";
 import type { PdfDocument, Sheet, Slide, ViewerDeps, ViewerState, ViewportMode } from "./types";
 import { clamp, DEFAULT_ZOOM, zoomIn, zoomOut } from "./zoom";
 import { DocxView } from "./views/DocxView";
+import { HtmlView } from "./views/HtmlView";
 import { ImageView, Lightbox } from "./views/ImageView";
 import { PdfView } from "./views/PdfView";
 import { SheetView } from "./views/SheetView";
@@ -16,7 +17,8 @@ type LoadedDocument =
   | { kind: "pdf"; doc: PdfDocument }
   | { kind: "docx"; data: ArrayBuffer }
   | { kind: "sheet"; sheets: Sheet[] }
-  | { kind: "pptx"; slides: Slide[] };
+  | { kind: "pptx"; slides: Slide[] }
+  | { kind: "html"; html?: string; srcUrl?: string };
 
 type LoadState =
   | { status: "loading" }
@@ -71,9 +73,16 @@ export interface DocumentViewportProps {
   onViewerStateChange(state: ViewerState): void;
 }
 
-async function loadDocument(relPath: string, deps: ViewerDeps): Promise<LoadedDocument> {
+async function loadDocument(relPath: string, deps: ViewerDeps, reloadCount: number): Promise<LoadedDocument> {
   const kind = detectDocumentKind(relPath);
   if (kind === "unsupported") throw new Error(`Unsupported file type: ${fileNameOf(relPath)}`);
+  if (kind === "html") {
+    const embedUrl = deps.getHtmlEmbedUrl?.(relPath);
+    if (embedUrl) {
+      const sep = embedUrl.includes("?") ? "&" : "?";
+      return { kind, srcUrl: reloadCount > 0 ? `${embedUrl}${sep}_v=${reloadCount}` : embedUrl };
+    }
+  }
   const data = await deps.loadFile(relPath);
   switch (kind) {
     case "image": {
@@ -88,6 +97,8 @@ async function loadDocument(relPath: string, deps: ViewerDeps): Promise<LoadedDo
       return { kind, sheets: await parseWorkbook(data) };
     case "pptx":
       return { kind, slides: await parsePptx(data) };
+    case "html":
+      return { kind, html: new TextDecoder("utf-8").decode(data) };
   }
 }
 
@@ -146,7 +157,7 @@ export function DocumentViewport({
     let cancelled = false;
     let loaded: LoadedDocument | undefined;
     setLoad({ status: "loading" });
-    loadDocument(relPath, deps).then(
+    loadDocument(relPath, deps, reloadCount).then(
       (document) => {
         if (cancelled) return releaseDocument(document);
         if (document.kind === "image") {
@@ -230,7 +241,7 @@ export function DocumentViewport({
           </>
         )}
 
-        {document && document.kind !== "sheet" && (
+        {document && document.kind !== "sheet" && document.kind !== "html" && (
           <>
             <button type="button" aria-label="Zoom out" onClick={() => update({ zoom: zoomOut(zoom) })}>
               −
@@ -294,6 +305,9 @@ export function DocumentViewport({
             onSelect={goToSlide}
             showFilmstrip={mode !== "embed"}
           />
+        )}
+        {document?.kind === "html" && (
+          <HtmlView html={document.html} srcUrl={document.srcUrl} title={name} mode={mode} />
         )}
       </div>
     </div>

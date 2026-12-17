@@ -204,18 +204,23 @@ func TestExternalOpenerConfinementAndExistence(t *testing.T) {
 	if err := svc.Open(ctx, "assets/other/run.sh"); !errors.Is(err, ErrExecutableBlocked) {
 		t.Errorf("executable: %v", err)
 	}
-	for _, name := range []string{"a.py", "a.html", "a.svg", "a.lnk", "noext", "a.sh.", "a.sh ", "a.zip", "a.PS1"} {
+	for _, name := range []string{"a.py", "a.svg", "a.lnk", "noext", "a.sh.", "a.sh ", "a.zip", "a.PS1"} {
 		rel := "assets/other/" + name
 		_ = fs.WriteFileAtomic(ctx, rel, []byte("x"), ports.WriteScopeUser)
 		if err := svc.Open(ctx, rel); !errors.Is(err, ErrExecutableBlocked) {
 			t.Errorf("Open(%q) = %v, want ErrExecutableBlocked", rel, err)
 		}
 	}
+
+	_ = fs.WriteFileAtomic(ctx, "assets/html/report.html", []byte("<h1>Hi</h1>"), ports.WriteScopeUser)
+	if err := svc.Open(ctx, "assets/html/report.html"); err != nil {
+		t.Errorf("expected HTML asset to be allowlisted, got %v", err)
+	}
 	_ = fs.WriteFileAtomic(ctx, "assets/pdfs/B.PDF", []byte("x"), ports.WriteScopeUser)
 	if err := svc.Open(ctx, "assets/pdfs/B.PDF"); err != nil {
 		t.Errorf("uppercase allowed ext: %v", err)
 	}
-	if len(op.opened) != 2 {
+	if len(op.opened) != 3 {
 		t.Fatalf("rejected paths reached opener: %v", op.opened)
 	}
 }

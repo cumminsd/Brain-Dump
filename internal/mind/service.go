@@ -44,6 +44,7 @@ var canonicalMindDirs = []string{
 	"assets/excel",
 	"assets/powerpoint",
 	"assets/audio",
+	"assets/html",
 	"assets/other",
 	".braindump/wal",
 	".braindump/history",

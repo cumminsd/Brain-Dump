@@ -10,6 +10,8 @@ export type ImportedAsset = string | { assetPath: string; mode: AssetImportMode 
 export interface ClipboardHandlerOptions {
   /** Copies `file` into the Mind's typed `assets/` folder and returns its path. */
   onImportClipboardAsset?: (file: File, mode: AssetImportMode) => Promise<ImportedAsset>;
+  /** Handle DOM file drops inside CodeMirror. Set false when native host file drop handles them. Defaults to true. */
+  handleFileDrop?: boolean;
   /** Mode for non-image files (images always embed). Defaults to "link". */
   fileImportMode?: AssetImportMode;
   /** Resolves a page title so a bare pasted URL can become `[Title](url)`. */
@@ -178,6 +180,7 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
             changes: { from: anchor.from, to: anchor.to, insert: text },
             selection: EditorSelection.cursor(anchor.from + text.length),
             effects: dropAnchor.of(id),
+            scrollIntoView: true,
             userEvent: "input.paste",
           });
         } else {
@@ -232,6 +235,7 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
         view.dispatch({
           changes: { from: head.from, to: head.to, insert },
           selection: EditorSelection.cursor(head.from + insert.length),
+          scrollIntoView: true,
           userEvent: "input.paste",
         });
         return true;
@@ -292,6 +296,10 @@ export function clipboardHandlerExtension(options: ClipboardHandlerOptions = {})
   const drop = (event: DragEvent, view: EditorView): boolean => {
     const files = Array.from(event.dataTransfer?.files ?? []);
     if (files.length === 0) return false;
+    if (options.handleFileDrop === false) {
+      event.preventDefault();
+      return true;
+    }
     const hasPoint = Number.isFinite(event.clientX) && Number.isFinite(event.clientY);
     const contentBottom = view.contentDOM.getBoundingClientRect().bottom;
     const pos =

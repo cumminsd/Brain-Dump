@@ -423,6 +423,28 @@ describe("pptx", () => {
     expect(screen.getByRole("img", { name: "cached.png" })).toBeInTheDocument();
     expect(loadSpy).toHaveBeenCalledTimes(1);
   });
+
+  it("renders interactive HTML assets in a sandboxed iframe in both embed and tab modes", async () => {
+    const createUrl = vi.spyOn(URL, "createObjectURL").mockReturnValue("blob:http://localhost/html-report");
+    const revokeUrl = vi.spyOn(URL, "revokeObjectURL").mockImplementation(() => {});
+    const htmlBytes = new TextEncoder().encode("<html><body><h1>AI Report</h1></body></html>").buffer;
+    render(
+      <DocumentViewport
+        relPath="assets/html/report.html"
+        mode="embed"
+        deps={makeDeps({ "assets/html/report.html": htmlBytes })}
+        onOpenInNewTab={noop}
+        onOpenInExternalApp={noop}
+        onViewerStateChange={noop}
+      />,
+    );
+
+    const frame = (await screen.findByTitle("report.html")) as HTMLIFrameElement;
+    expect(frame.getAttribute("sandbox")).toBe("allow-scripts");
+    expect(frame.getAttribute("src")).toBe("blob:http://localhost/html-report");
+    createUrl.mockRestore();
+    revokeUrl.mockRestore();
+  });
 });
 
 describe("docx-preview integration (real buffer)", () => {

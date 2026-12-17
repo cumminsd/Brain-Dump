@@ -115,6 +115,8 @@ export interface MarkdownLiveEditorProps {
    */
   renderEmbedWidget?: (embed: EmbedDescriptor) => HTMLElement;
   onImportClipboardAsset?: (file: File, mode: AssetImportMode) => Promise<ImportedAsset>;
+  /** Disable DOM file-drop import when the host (e.g. Wails WindowFilesDropped) already handles OS file drops. */
+  nativeFileDropEnabled?: boolean;
   fileImportMode?: AssetImportMode;
   resolveUrlTitle?: (url: string) => Promise<string | null | undefined>;
   onClipboardError?: (error: unknown) => void;
@@ -409,7 +411,7 @@ const hiddenFrontmatterProtectionFilter = EditorState.transactionFilter.of((tr) 
       const kept: { from: number; to: number; insert: string }[] = [];
       let modified = false;
       tr.changes.iterChanges((fromA, toA, _fromB, _toB, inserted) => {
-        if (toA <= protectedEnd) {
+        if (toA < protectedEnd || (fromA < protectedEnd && toA === protectedEnd)) {
           modified = true;
           return;
         }
@@ -908,6 +910,7 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
               onImportClipboardAsset: initial.onImportClipboardAsset
                 ? (file, mode) => latest().onImportClipboardAsset!(file, mode)
                 : undefined,
+              handleFileDrop: !initial.nativeFileDropEnabled,
               fileImportMode: initial.fileImportMode,
               resolveUrlTitle: initial.resolveUrlTitle
                 ? (url) => latest().resolveUrlTitle!(url)
@@ -1901,8 +1904,9 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                           ?.readText()
                           .then((text) => {
                             if (!text) return;
+                            const normalized = text.replace(/\r\n/g, "\n");
                             const ranges = view.state.selection.ranges;
-                            const lines = text.split(/\r?\n/);
+                            const lines = normalized.split("\n");
                             const targetRanges =
                               ranges.length === 1 && ranges[0].empty
                                 ? [EditorSelection.cursor(target.insertPos)]
@@ -1913,24 +1917,19 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                               insert:
                                 targetRanges.length > 1 && lines.length === targetRanges.length
                                   ? lines[idx]
-                                  : text,
+                                  : normalized,
                             }));
                             const spec = view.state.changes(changes);
-                            const nextRanges = targetRanges.map((r, idx) => {
-                              const inserted =
-                                targetRanges.length > 1 && lines.length === targetRanges.length
-                                  ? lines[idx]
-                                  : text;
-                              return EditorSelection.cursor(
-                                spec.mapPos(r.from, -1) + inserted.length,
-                              );
-                            });
+                            const nextRanges = targetRanges.map((r) =>
+                              EditorSelection.cursor(spec.mapPos(r.to, 1)),
+                            );
                             view.dispatch({
                               changes: spec,
                               selection: EditorSelection.create(
                                 nextRanges,
                                 view.state.selection.mainIndex,
                               ),
+                              scrollIntoView: true,
                               userEvent: "input.paste",
                             });
                             view.focus();

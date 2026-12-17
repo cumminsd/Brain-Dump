@@ -7,7 +7,7 @@ export interface ViewerState {
   slide?: number;
 }
 
-export type DocumentKind = "image" | "pdf" | "docx" | "sheet" | "pptx" | "unsupported";
+export type DocumentKind = "image" | "pdf" | "docx" | "sheet" | "pptx" | "html" | "unsupported";
 
 /** `link` is rendered by DocumentLinkChip; `embed` and `tab` by DocumentViewport. */
 export type ViewportMode = "embed" | "tab";
@@ -33,6 +33,8 @@ export type DocxRenderer = (data: ArrayBuffer, container: HTMLElement) => Promis
 export interface ViewerDeps {
   /** Reads a Mind-relative file's bytes. */
   loadFile(relPath: string): Promise<ArrayBuffer>;
+  /** Optional host URL builder for serving .html/.htm assets in a sandboxed iframe without parent CSP inheritance. */
+  getHtmlEmbedUrl?: (relPath: string) => string | null;
   pdf: PdfEngine;
   renderDocx: DocxRenderer;
 }

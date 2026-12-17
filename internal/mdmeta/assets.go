@@ -12,6 +12,7 @@ const (
 	AssetCategoryExcel      = "excel"
 	AssetCategoryPowerPoint = "powerpoint"
 	AssetCategoryAudio      = "audio"
+	AssetCategoryHTML       = "html"
 	AssetCategoryOther      = "other"
 )
 
@@ -34,6 +35,8 @@ var extCategories = map[string]string{
 	".wav":  AssetCategoryAudio,
 	".mp3":  AssetCategoryAudio,
 	".m4a":  AssetCategoryAudio,
+	".html": AssetCategoryHTML,
+	".htm":  AssetCategoryHTML,
 }
 
 // AssetCategoryForFilename deterministically maps a filename's extension to its category.
@@ -61,7 +64,7 @@ func ClassifyAssetCategory(relPath string) string {
 			sub := rest[:slashIdx]
 			switch sub {
 			case AssetCategoryImages, AssetCategoryPDFs, AssetCategoryWord,
-				AssetCategoryExcel, AssetCategoryPowerPoint, AssetCategoryAudio, AssetCategoryOther:
+				AssetCategoryExcel, AssetCategoryPowerPoint, AssetCategoryAudio, AssetCategoryHTML, AssetCategoryOther:
 				return sub
 			}
 		}

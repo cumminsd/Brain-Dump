@@ -29,13 +29,14 @@ type CustomAppFileOpener interface {
 	OpenFileWithApp(ctx context.Context, mindRelPath, appPath string) error
 }
 
-// safeOpenExts is the allowlist of document, image and audio types that may be handed to the
-// OS default handler. Anything else (scripts, shortcuts, HTML/SVG, archives, extensionless
+// safeOpenExts is the allowlist of document, image, audio, and HTML types that may be handed to the
+// OS default handler. Anything else (scripts, shortcuts, SVG, archives, extensionless
 // files, the "other" category) must be opened by the user outside the app.
 var safeOpenExts = map[string]struct{}{
 	".pdf": {}, ".docx": {}, ".doc": {}, ".xlsx": {}, ".xls": {}, ".csv": {}, ".pptx": {}, ".ppt": {},
 	".png": {}, ".jpg": {}, ".jpeg": {}, ".gif": {}, ".webp": {},
 	".opus": {}, ".wav": {}, ".mp3": {}, ".m4a": {},
+	".html": {}, ".htm": {},
 }
 
 // ExternalOpenService guards ExternalFileOpener with Mind confinement checks.
