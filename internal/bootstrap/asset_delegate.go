@@ -258,6 +258,24 @@ func (d *assetDelegate) syncPruner(active *mind.Mind, buffers assets.ActiveBuffe
 	}()
 }
 
+func (d *assetDelegate) pausePruner() {
+	d.prunerMu.Lock()
+	p := d.pruner
+	d.prunerMu.Unlock()
+	if p != nil {
+		p.Pause()
+	}
+}
+
+func (d *assetDelegate) resumePruner() {
+	d.prunerMu.Lock()
+	p := d.pruner
+	d.prunerMu.Unlock()
+	if p != nil {
+		p.Resume()
+	}
+}
+
 func (d *assetDelegate) stopPruner() {
 	d.prunerMu.Lock()
 	cancel := d.prunerCancel

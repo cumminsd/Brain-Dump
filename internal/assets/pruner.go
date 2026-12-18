@@ -10,6 +10,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/darin/braindump/internal/index"
@@ -137,6 +138,24 @@ type Pruner struct {
 	graceWindow    time.Duration
 	trashRetention time.Duration
 	mu             sync.Mutex
+	paused         atomic.Bool
+}
+
+// Pause blocks subsequent PruneOnce runs (and waits for any in-flight run to finish).
+func (p *Pruner) Pause() {
+	p.paused.Store(true)
+	p.mu.Lock()
+	p.mu.Unlock()
+}
+
+// Resume re-enables PruneOnce runs after Pause.
+func (p *Pruner) Resume() {
+	p.paused.Store(false)
+}
+
+// IsPaused reports whether the Pruner is currently paused.
+func (p *Pruner) IsPaused() bool {
+	return p.paused.Load()
 }
 
 // SetIndexQuerier injects an optional SQLite index querier so PruneOnce avoids full-Mind markdown scans.
@@ -215,6 +234,9 @@ func (p *Pruner) PruneOnce(ctx context.Context) (PruneResult, error) {
 
 	p.mu.Lock()
 	defer p.mu.Unlock()
+	if p.paused.Load() {
+		return PruneResult{}, nil
+	}
 
 	var entries []ports.FileEntry
 	var candidates []ports.FileEntry

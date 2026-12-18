@@ -781,3 +781,56 @@ func (g *gatedSequentialEmbedder) EmbedSequential(ctx context.Context, text stri
 	}
 	return []float32{1, 0, 0}, nil
 }
+
+func TestSyncEmbeddingsWithProgress_FlushesCompletedFilesOnCancel(t *testing.T) {
+	t.Parallel()
+	bg := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	for i := 0; i < 6; i++ {
+		path := fmt.Sprintf("notes/n%02d.md", i)
+		if err := fs.WriteFileAtomic(bg, path, []byte(fmt.Sprintf("# Note %d\n\nContent %d.\n", i, i)), ports.WriteScopeUser); err != nil {
+			t.Fatal(err)
+		}
+	}
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 8, 15, 30, 0, 0, time.UTC))
+	bus := testkit.NewInMemoryEventBus()
+	store, err := index.OpenStore(bg, filepath.Join(t.TempDir(), "index.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer store.Close()
+
+	idx, err := index.NewIndexer(index.IndexerDeps{Store: store, MindFS: fs, EventBus: bus, Clock: clock})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := idx.IndexAll(bg); err != nil {
+		t.Fatal(err)
+	}
+
+	syncCtx, cancel := context.WithCancel(bg)
+	defer cancel()
+
+	var embedded int32
+	emb := &gatedSequentialEmbedder{
+		onEmbed: func(text string) {
+			n := atomic.AddInt32(&embedded, 1)
+			if n >= 3 {
+				cancel()
+			}
+		},
+	}
+
+	_, err = idx.SyncEmbeddingsWithProgress(syncCtx, emb, nil)
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+
+	var count int
+	if qErr := store.DB().QueryRowContext(bg, `SELECT COUNT(DISTINCT path) FROM file_embeddings`).Scan(&count); qErr != nil {
+		t.Fatal(qErr)
+	}
+	if count == 0 {
+		t.Fatal("expected already-embedded files to be flushed to file_embeddings on cancellation instead of discarded")
+	}
+}

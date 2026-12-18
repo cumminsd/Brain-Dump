@@ -657,4 +657,267 @@ func TestSearchDelegate_ResumeIndexingResumesPausedSemanticSyncWithoutRemoteChan
 	}
 }
 
+func TestSearchDelegate_PauseIndexingDoesNotEmitIndexedState(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	if err := fs.WriteFileAtomic(ctx, "note1.md", []byte("# Note 1\n\nAlpha content.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  "",
+		Manifest: mind.Manifest{MindID: "mind_pause_keeps_indexing_state"},
+		FS:       fs,
+	}
+
+	bus := testkit.NewInMemoryEventBus()
+	var mu sync.Mutex
+	var states []string
+	unsub := bus.Subscribe("semantic:index", func(payload any) {
+		if mp, ok := payload.(map[string]any); ok {
+			if st, ok := mp["state"].(string); ok {
+				mu.Lock()
+				states = append(states, st)
+				mu.Unlock()
+			}
+		}
+	})
+	defer unsub()
+
+	d := newSearchDelegate(system.NewRealClock(), bus, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer d.closeAll()
+
+	prov := &ctxAwareBlockingEmbeddingProvider{
+		entered: make(chan struct{}),
+	}
+	d.setEmbeddingProvider(prov, m)
+
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial background embedding to enter Embed")
+	}
+
+	d.pauseIndexing(m.Manifest.MindID)
+
+	mu.Lock()
+	pausedStates := append([]string(nil), states...)
+	mu.Unlock()
+	for _, st := range pausedStates {
+		if st == "indexed" {
+			t.Fatalf("expected pauseIndexing not to emit \"indexed\" state while paused, got %v", pausedStates)
+		}
+	}
+	if st := d.getSemanticSearchStatus(); !st.Indexing {
+		t.Fatalf("expected GetSemanticSearchStatus().Indexing == true while paused, got %+v", st)
+	}
+
+	d.resumeIndexing(ctx, m, false)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		d.syncMu.Lock()
+		running := d.syncRunning[m.Manifest.MindID]
+		d.syncMu.Unlock()
+		if running == nil {
+			break
+		}
+		<-running
+	}
+
+	mu.Lock()
+	finalStates := append([]string(nil), states...)
+	mu.Unlock()
+	if len(finalStates) == 0 || finalStates[len(finalStates)-1] != "indexed" {
+		t.Fatalf("expected final state \"indexed\" after resume completes, got %v", finalStates)
+	}
+}
+
+func TestSearchDelegate_ResyncsWhenTriggeredWhileRunningWithRefreshFalse(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	if err := fs.WriteFileAtomic(ctx, "note1.md", []byte("# Note 1\n\nAlpha content.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  "",
+		Manifest: mind.Manifest{MindID: "mind_resync_while_running"},
+		FS:       fs,
+	}
+
+	d := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer d.closeAll()
+
+	prov := &ctxAwareBlockingEmbeddingProvider{
+		entered: make(chan struct{}),
+	}
+	d.setEmbeddingProvider(prov, m)
+
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial background embedding to enter Embed")
+	}
+
+	d.triggerBackgroundEmbeddingSyncWithOptions(m, false)
+	d.syncMu.Lock()
+	resync := d.syncResync[m.Manifest.MindID]
+	d.syncMu.Unlock()
+	if !resync {
+		t.Fatal("expected syncResync to be set when triggerBackgroundEmbeddingSyncWithOptions(..., false) is called while already running")
+	}
+}
+
+func TestSearchDelegate_ResumeIndexingSkipsClosedMind(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	if err := fs.WriteFileAtomic(ctx, "note1.md", []byte("# Note 1\n\nAlpha content.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  "",
+		Manifest: mind.Manifest{MindID: "mind_closed_no_resurrect"},
+		FS:       fs,
+	}
+
+	d := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer d.closeAll()
+
+	d.pauseIndexing(m.Manifest.MindID)
+	d.closeIndexer(m.Manifest.MindID)
+	d.resumeIndexing(ctx, m, true)
+
+	if idx := d.getCachedIndexer(m.Manifest.MindID); idx != nil {
+		t.Fatal("expected resumeIndexing not to resurrect indexer for a closed Mind")
+	}
+}
+
+func TestSearchDelegate_TriggerWhileSyncPausedDefersUntilResume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	if err := fs.WriteFileAtomic(ctx, "note1.md", []byte("# Note 1\n\nAlpha content.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  "",
+		Manifest: mind.Manifest{MindID: "mind_trigger_while_paused"},
+		FS:       fs,
+	}
+
+	bus := testkit.NewInMemoryEventBus()
+	var mu sync.Mutex
+	var states []string
+	unsub := bus.Subscribe("semantic:index", func(payload any) {
+		if mp, ok := payload.(map[string]any); ok {
+			if st, ok := mp["state"].(string); ok {
+				mu.Lock()
+				states = append(states, st)
+				mu.Unlock()
+			}
+		}
+	})
+	defer unsub()
+
+	d := newSearchDelegate(system.NewRealClock(), bus, slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer d.closeAll()
+
+	prov := &ctxAwareBlockingEmbeddingProvider{
+		entered: make(chan struct{}),
+	}
+	d.setEmbeddingProvider(prov, m)
+
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial background embedding to enter Embed")
+	}
+
+	d.pauseIndexing(m.Manifest.MindID)
+
+	if ch := d.triggerBackgroundEmbeddingSyncWithOptions(m, false); ch != nil {
+		t.Fatal("expected triggerBackgroundEmbeddingSyncWithOptions to return nil while syncPaused is true")
+	}
+	d.syncMu.Lock()
+	runningWhilePaused := d.syncRunning[m.Manifest.MindID]
+	d.syncMu.Unlock()
+	if runningWhilePaused != nil {
+		t.Fatal("expected no background embedding sync to run while syncPaused is true")
+	}
+
+	d.resumeIndexing(ctx, m, false)
+	deadline := time.Now().Add(3 * time.Second)
+	for time.Now().Before(deadline) {
+		d.syncMu.Lock()
+		running := d.syncRunning[m.Manifest.MindID]
+		d.syncMu.Unlock()
+		if running == nil {
+			break
+		}
+		<-running
+	}
+
+	mu.Lock()
+	finalStates := append([]string(nil), states...)
+	mu.Unlock()
+	if len(finalStates) == 0 || finalStates[len(finalStates)-1] != "indexed" {
+		t.Fatalf("expected final state \"indexed\" after resume completes, got %v", finalStates)
+	}
+}
+
+func TestSearchDelegate_SyncWatcherPauseDoesNotCancelEmbedding(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	fs := testkit.NewInMemoryMindFS()
+	if err := fs.WriteFileAtomic(ctx, "note1.md", []byte("# Note 1\n\nAlpha content.\n"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	m := &mind.Mind{
+		RootDir:  "",
+		Manifest: mind.Manifest{MindID: "mind_sync_watcher_no_cancel"},
+		FS:       fs,
+	}
+
+	d := newSearchDelegate(system.NewRealClock(), testkit.NewInMemoryEventBus(), slog.New(slog.NewTextHandler(&bytes.Buffer{}, nil)))
+	defer d.closeAll()
+
+	prov := &ctxAwareBlockingEmbeddingProvider{
+		entered: make(chan struct{}),
+	}
+	d.setEmbeddingProvider(prov, m)
+
+	select {
+	case <-prov.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for initial background embedding to enter Embed")
+	}
+
+	d.syncMu.Lock()
+	initialRun := d.syncRunning[m.Manifest.MindID]
+	d.syncMu.Unlock()
+	if initialRun == nil {
+		t.Fatal("expected initial background embedding run to be active")
+	}
+
+	// Pausing/resuming for a sync tick with no remote changes must not cancel the in-flight embedding run.
+	d.pauseWatcherForSync(m.Manifest.MindID)
+	d.syncMu.Lock()
+	stillSameRun := d.syncRunning[m.Manifest.MindID]
+	d.syncMu.Unlock()
+	if stillSameRun != initialRun {
+		t.Fatal("expected pauseWatcherForSync not to cancel or replace the in-flight embedding run")
+	}
+	d.resumeWatcherForSync(ctx, m, false)
+
+	// Resuming with remote changes should mark syncResync without killing the current run.
+	d.resumeWatcherForSync(ctx, m, true)
+	d.syncMu.Lock()
+	resyncSet := d.syncResync[m.Manifest.MindID]
+	d.syncMu.Unlock()
+	if !resyncSet {
+		t.Fatal("expected resumeWatcherForSync(..., true) to set syncResync while embedding is running")
+	}
+}
+
 var _ ports.MindFS = (ports.MindFS)(nil)

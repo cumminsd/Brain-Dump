@@ -42,6 +42,8 @@ type searchDelegate struct {
 	initCalls         map[string]*indexerInitCall
 	epoch             uint64
 	closeGen          map[string]uint64
+	indexingPaused    map[string]bool
+	closedMinds       map[string]bool
 	embeddingProvider semantic.EmbeddingProvider
 	modelsDir         string
 	modelCatalog      []semantic.ModelSpec
@@ -90,6 +92,9 @@ func (d *searchDelegate) warmupIndexer(active *mind.Mind) {
 	}
 	mindID := active.Manifest.MindID
 	d.mu.Lock()
+	if d.closedMinds != nil {
+		delete(d.closedMinds, mindID)
+	}
 	_, cached := d.indexers[mindID]
 	_, inFlight := d.initCalls[mindID]
 	if cached || inFlight {
@@ -140,6 +145,9 @@ func (d *searchDelegate) ensureIndexer(ctx context.Context, active *mind.Mind) (
 	if d.closeGen == nil {
 		d.closeGen = make(map[string]uint64)
 	}
+	if d.closedMinds != nil {
+		delete(d.closedMinds, mindID)
+	}
 	if existing, ok := d.indexers[mindID]; ok {
 		d.mu.Unlock()
 		return existing, nil
@@ -186,6 +194,9 @@ func (d *searchDelegate) ensureIndexer(ctx context.Context, active *mind.Mind) (
 		if w, wErr := d.startMindWatcher(active.RootDir, idx); wErr != nil {
 			d.logger.Warn("filesystem watcher unavailable for mind", "mindId", mindID, "error", wErr)
 		} else {
+			if d.indexingPaused[mindID] {
+				w.Pause()
+			}
 			d.watchers[mindID] = w
 		}
 	}
@@ -289,10 +300,27 @@ func (d *searchDelegate) pauseIndexing(mindID string) {
 	d.syncMu.Unlock()
 	d.stopBackgroundEmbeddingSync(mindID)
 	d.mu.Lock()
+	if d.indexingPaused == nil {
+		d.indexingPaused = make(map[string]bool)
+	}
+	d.indexingPaused[mindID] = true
+	if cancel := d.warmupCancels[mindID]; cancel != nil {
+		cancel()
+	}
+	inFlight := d.initCalls[mindID]
 	w := d.watchers[mindID]
 	d.mu.Unlock()
 	if w != nil {
 		w.Pause()
+	}
+	if inFlight != nil {
+		<-inFlight.done
+		d.mu.Lock()
+		w2 := d.watchers[mindID]
+		d.mu.Unlock()
+		if w2 != nil {
+			w2.Pause()
+		}
 	}
 }
 
@@ -302,9 +330,17 @@ func (d *searchDelegate) resumeIndexing(ctx context.Context, active *mind.Mind, 
 	}
 	mindID := active.Manifest.MindID
 	d.mu.Lock()
+	delete(d.indexingPaused, mindID)
+	isClosed := d.closedMinds[mindID]
 	w := d.watchers[mindID]
 	hasCachedIdx := d.indexers[mindID] != nil
 	d.mu.Unlock()
+	if isClosed {
+		d.syncMu.Lock()
+		delete(d.syncPaused, mindID)
+		d.syncMu.Unlock()
+		return
+	}
 	if w != nil {
 		w.Resume()
 	}
@@ -332,11 +368,70 @@ func (d *searchDelegate) resumeIndexing(ctx context.Context, active *mind.Mind, 
 	d.triggerBackgroundEmbeddingSync(active)
 }
 
+func (d *searchDelegate) pauseWatcherForSync(mindID string) {
+	if mindID == "" {
+		return
+	}
+	d.mu.Lock()
+	if d.indexingPaused == nil {
+		d.indexingPaused = make(map[string]bool)
+	}
+	d.indexingPaused[mindID] = true
+	w := d.watchers[mindID]
+	d.mu.Unlock()
+	if w != nil {
+		w.Pause()
+	}
+}
+
+func (d *searchDelegate) resumeWatcherForSync(ctx context.Context, active *mind.Mind, changed bool) {
+	if active == nil {
+		return
+	}
+	mindID := active.Manifest.MindID
+	d.mu.Lock()
+	delete(d.indexingPaused, mindID)
+	isClosed := d.closedMinds[mindID]
+	w := d.watchers[mindID]
+	hasCachedIdx := d.indexers[mindID] != nil
+	d.mu.Unlock()
+	if isClosed {
+		return
+	}
+	if w != nil {
+		w.Resume()
+	}
+	if !changed {
+		return
+	}
+	if hasCachedIdx {
+		if idx, err := d.ensureIndexer(ctx, active); err == nil {
+			if _, idxErr := idx.IndexAll(ctx); idxErr != nil && !errors.Is(idxErr, context.Canceled) && d.logger != nil {
+				d.logger.Warn("post-sync batched IndexAll failed", "mindId", mindID, "error", idxErr)
+			}
+		}
+		d.triggerBackgroundEmbeddingSyncWithOptions(active, false)
+		return
+	}
+	d.triggerBackgroundEmbeddingSync(active)
+}
+
 func (d *searchDelegate) closeIndexer(mindID string) {
+	d.syncMu.Lock()
+	delete(d.syncPaused, mindID)
+	d.syncMu.Unlock()
 	d.stopBackgroundEmbeddingSync(mindID)
 	d.mu.Lock()
 	if d.closeGen == nil {
 		d.closeGen = make(map[string]uint64)
+	}
+	if d.closedMinds == nil {
+		d.closedMinds = make(map[string]bool)
+	}
+	d.closedMinds[mindID] = true
+	delete(d.indexingPaused, mindID)
+	if cancel := d.warmupCancels[mindID]; cancel != nil {
+		cancel()
 	}
 	d.closeGen[mindID]++
 	idx, ok := d.indexers[mindID]
@@ -450,6 +545,9 @@ func (d *searchDelegate) indexFiles(ctx context.Context, active *mind.Mind, relP
 			d.logger.Warn("incremental IndexFile failed", "mindId", active.Manifest.MindID, "path", p, "error", idxErr)
 		}
 	}
+	if len(seen) > 0 {
+		d.triggerBackgroundEmbeddingSyncWithOptions(active, false)
+	}
 }
 
 func (d *searchDelegate) removeFiles(ctx context.Context, active *mind.Mind, relPaths ...string) {
@@ -535,6 +633,10 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 	mindID := active.Manifest.MindID
 
 	d.syncMu.Lock()
+	if d.syncPaused[mindID] {
+		d.syncMu.Unlock()
+		return nil
+	}
 	if d.syncRunning == nil {
 		d.syncRunning = make(map[string]chan struct{})
 		d.syncEmbedding = make(map[string]bool)
@@ -545,12 +647,10 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 		d.syncEmbedding = make(map[string]bool)
 	}
 	if ch, ok := d.syncRunning[mindID]; ok {
-		if refreshIfCached {
-			if d.syncResync == nil {
-				d.syncResync = make(map[string]bool)
-			}
-			d.syncResync[mindID] = true
+		if d.syncResync == nil {
+			d.syncResync = make(map[string]bool)
 		}
+		d.syncResync[mindID] = true
 		d.syncMu.Unlock()
 		return ch
 	}
@@ -570,6 +670,7 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 		defer func() {
 			cancel()
 			d.syncMu.Lock()
+			isPaused := d.syncPaused[mindID]
 			if d.syncRunning != nil && d.syncRunning[mindID] == done {
 				delete(d.syncRunning, mindID)
 				delete(d.syncEmbedding, mindID)
@@ -583,7 +684,7 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 			if currentEmb != nil {
 				if syncFailed {
 					d.emitSemanticIndexError(currentEmb.ModelID(), syncErrMsg)
-				} else {
+				} else if !isPaused {
 					d.emitSemanticIndexState("indexed", currentEmb.ModelID())
 				}
 			} else {
@@ -596,6 +697,9 @@ func (d *searchDelegate) triggerBackgroundEmbeddingSyncWithOptions(active *mind.
 			wasCached := d.getCachedIndexer(mindID) != nil
 			idx, err := d.ensureIndexer(syncCtx, active)
 			if err != nil {
+				if errors.Is(err, context.Canceled) {
+					return
+				}
 				d.logger.Warn("background semantic indexer init failed", "mindId", mindID, "modelId", modelID, "error", err)
 				syncFailed = true
 				syncErrMsg = err.Error()
@@ -732,7 +836,7 @@ func (d *searchDelegate) getSemanticSearchStatus() SemanticSearchStatus {
 		})
 	}
 	d.syncMu.Lock()
-	indexing := len(d.syncEmbedding) > 0
+	indexing := len(d.syncEmbedding) > 0 || len(d.syncPaused) > 0
 	d.syncMu.Unlock()
 
 	return SemanticSearchStatus{

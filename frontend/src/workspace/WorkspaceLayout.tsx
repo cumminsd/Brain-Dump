@@ -672,6 +672,22 @@ export function WorkspaceLayout({
     }, 300);
   };
 
+  // Register beforeunload/unmount flush before the debounce effect so its cleanup runs first on unmount.
+  useEffect(() => {
+    const onBeforeUnload = () => {
+      if (pendingSaveTimerRef.current !== null) {
+        flushPendingSessionSave();
+      }
+    };
+    window.addEventListener("beforeunload", onBeforeUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onBeforeUnload);
+      if (pendingSaveTimerRef.current !== null) {
+        flushPendingSessionSave();
+      }
+    };
+  }, [flushPendingSessionSave]);
+
   // Debounced (300ms) session persistence whenever tabs or tool panel state changes.
   useEffect(() => {
     const saveFn = gateway?.saveWorkspaceSession;
@@ -696,21 +712,6 @@ export function WorkspaceLayout({
       }
     };
   }, [gateway, mindPath, tabState, toolPanel, windowId]);
-
-  useEffect(() => {
-    const onBeforeUnload = () => {
-      if (pendingSaveTimerRef.current !== null) {
-        flushPendingSessionSave();
-      }
-    };
-    window.addEventListener("beforeunload", onBeforeUnload);
-    return () => {
-      window.removeEventListener("beforeunload", onBeforeUnload);
-      if (pendingSaveTimerRef.current !== null) {
-        flushPendingSessionSave();
-      }
-    };
-  }, [flushPendingSessionSave]);
 
   const activePane = tabState.panes[tabState.activePaneId];
   const activeTab = activePane?.tabs.find((t) => t.isActive) ?? null;

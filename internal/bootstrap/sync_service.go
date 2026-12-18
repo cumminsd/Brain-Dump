@@ -799,10 +799,12 @@ func (s *WorkspaceService) syncMind(
 	}
 
 	pendingDeletes := s.loadPendingDeletes(syncCtx, active)
-	s.search.pauseIndexing(active.Manifest.MindID)
+	s.assets.pausePruner()
+	s.search.pauseWatcherForSync(active.Manifest.MindID)
 	var syncChanged bool
 	defer func() {
-		s.search.resumeIndexing(context.WithoutCancel(ctx), active, syncChanged)
+		s.search.resumeWatcherForSync(context.WithoutCancel(ctx), active, syncChanged)
+		s.assets.resumePruner()
 	}()
 
 	var res sync.SyncResult
@@ -883,6 +885,9 @@ func (s *WorkspaceService) syncMindAsync(ctx context.Context, target *mind.Mind)
 		defer cancel()
 		if res, syncErr := s.syncMind(syncCtx, target, nil, nil); syncErr != nil {
 			s.logger.Warn("background pre-switch sync failed", "mindId", target.Manifest.MindID, "error", syncErr)
+			if active := s.mindSvc.ActiveMind(); active == nil || active.Manifest.MindID != target.Manifest.MindID {
+				return
+			}
 			st := sync.State(res.Status.State)
 			if st == "" {
 				st = sync.StateOffline

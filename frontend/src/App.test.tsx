@@ -3322,7 +3322,7 @@ describe("Brain Dump Workspace Shell", () => {
           resolveSave = res;
         }),
     );
-    let currentDiskContent = "# Note A\nRemote change from earlier\n";
+    const currentDiskContent = "# Note A\nRemote change from earlier\n";
     const readNote = vi.fn().mockImplementation(async (relPath: string) => ({
       relPath,
       title: "a",

@@ -90,7 +90,13 @@ export function useNoteBuffers({
           failedNotesRef.current.delete(relPath);
           loadedNotesRef.current[relPath] = true;
           setLoadedNotes((prev) => ({ ...prev, [relPath]: true }));
-          setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
+          if (
+            pendingSavesRef.current[relPath] === undefined &&
+            inFlightSavesRef.current[relPath] === undefined &&
+            saveTimersRef.current[relPath] === undefined
+          ) {
+            setNoteBuffers((prev) => ({ ...prev, [relPath]: doc.content }));
+          }
         })
         .catch((err: unknown) => {
           if (isVirtualPathRef.current?.(relPath)) {
@@ -137,18 +143,35 @@ export function useNoteBuffers({
             if (inFlightSavesRef.current[relPath] === formatted) {
               delete inFlightSavesRef.current[relPath];
             }
-            setSaveState("saved");
+            if (Object.keys(inFlightSavesRef.current).length > 0) {
+              setSaveState("saving");
+            } else if (
+              Object.keys(pendingSavesRef.current).length > 0 ||
+              Object.keys(saveTimersRef.current).length > 0
+            ) {
+              setSaveState("unsaved");
+            } else {
+              setSaveState("saved");
+            }
             if (relPath.startsWith("events/")) {
               onEventSavedRef.current?.(relPath);
               if (readNote) {
                 const openNotes = Object.keys(loadedNotesRef.current).filter(
-                  (p) => !p.startsWith("events/") && pendingSavesRef.current[p] === undefined,
+                  (p) =>
+                    !p.startsWith("events/") &&
+                    pendingSavesRef.current[p] === undefined &&
+                    inFlightSavesRef.current[p] === undefined &&
+                    saveTimersRef.current[p] === undefined,
                 );
                 await Promise.all(
                   openNotes.map(async (notePath) => {
                     try {
                       const updatedDoc = await readNote(notePath);
-                      if (pendingSavesRef.current[notePath] === undefined) {
+                      if (
+                        pendingSavesRef.current[notePath] === undefined &&
+                        inFlightSavesRef.current[notePath] === undefined &&
+                        saveTimersRef.current[notePath] === undefined
+                      ) {
                         setNoteBuffers((prev) => ({ ...prev, [notePath]: updatedDoc.content }));
                       }
                     } catch (err: unknown) {

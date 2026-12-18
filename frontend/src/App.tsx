@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { createRoot } from "react-dom/client";
 import { MarkdownLiveEditor } from "./editor";
+import { formatAllMarkdownTables } from "./editor/markdownTable";
 import { renameTranscriptSpeaker, upsertEventSummary } from "./editor/eventRecordings";
 import { PrintDocumentModal, type PrintDocumentTarget } from "./features/print";
 import { MindHealthModal, type MindHealthFix, type MindHealthReport } from "./features/MindHealthModal";
@@ -577,6 +578,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         ev.state === "disabled" ||
         ev.state === "error"
       ) {
+        semanticEventSeenRef.current = true;
         setSemanticIndexState(ev.state);
         if (ev.state === "indexing" && typeof ev.total === "number" && ev.total > 0) {
           setSemanticIndexProgress({
@@ -594,6 +596,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   }, [workspaceGateway]);
 
   useEffect(() => {
+    semanticEventSeenRef.current = false;
+    setSemanticIndexProgress(null);
     if (!workspaceGateway?.getSemanticSearchStatus) return;
     let cancelled = false;
     workspaceGateway
@@ -601,9 +605,11 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       .then((status) => {
         if (!cancelled) {
           setSemanticStatus(status);
-          setSemanticIndexState(
-            !status.activeModelId ? "disabled" : status.indexing ? "indexing" : "indexed",
-          );
+          if (!semanticEventSeenRef.current) {
+            setSemanticIndexState(
+              !status.activeModelId ? "disabled" : status.indexing ? "indexing" : "indexed",
+            );
+          }
         }
       })
       .catch((err: unknown) => {
@@ -813,6 +819,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const loadingDailyRef = useRef<Set<string>>(new Set());
   const tabScrollTopRef = useRef<Record<string, number>>({});
   const eventCardCacheRef = useRef<Record<string, DailyEventEntry>>({});
+  const refreshSeqRef = useRef(0);
+  const syncInFlightRef = useRef(false);
+  const syncEventSeenRef = useRef(false);
+  const semanticEventSeenRef = useRef(false);
+  const activeMindIdRef = useRef<string | undefined>(undefined);
+  activeMindIdRef.current = workspace?.activeMind?.mindId;
   const todosRef = useRef(todos);
   todosRef.current = todos;
   const todosBySourcePath = useMemo(() => {
@@ -854,6 +866,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     if (!workspaceGateway) {
       return;
     }
+    const seq = ++refreshSeqRef.current;
+    const expectedMindId = activeMindIdRef.current;
     try {
       const openDailyDates = openTabUrisRef.current
         .filter((uri) => uri.startsWith("daily://"))
@@ -872,6 +886,9 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           }),
         ),
       ]);
+      if (seq !== refreshSeqRef.current || activeMindIdRef.current !== expectedMindId) {
+        return;
+      }
       setWorkspace((prev) => (prev ? { ...prev, files: files ?? [] } : prev));
       setVirtualNotes(vNotes ?? []);
       setTodos(todoList ?? []);
@@ -899,9 +916,10 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   }, [workspaceGateway]);
 
   const runSyncPass = useCallback(async () => {
-    if (!workspaceGateway?.triggerSync) {
+    if (!workspaceGateway?.triggerSync || syncInFlightRef.current) {
       return;
     }
+    syncInFlightRef.current = true;
     try {
       const pendingEntries = Object.entries(pendingSavesRef.current);
       if (pendingEntries.length > 0 && workspaceGateway.saveNote) {
@@ -914,9 +932,17 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         await Promise.all(
           pendingEntries.map(async ([p, content]) => {
             if (content !== undefined) {
-              await workspaceGateway.saveNote(p, content);
-              if (pendingSavesRef.current[p] === content) {
-                delete pendingSavesRef.current[p];
+              const formatted = formatAllMarkdownTables(content);
+              inFlightSavesRef.current[p] = formatted;
+              try {
+                await workspaceGateway.saveNote(p, formatted);
+                if (pendingSavesRef.current[p] === content) {
+                  delete pendingSavesRef.current[p];
+                }
+              } finally {
+                if (inFlightSavesRef.current[p] === formatted) {
+                  delete inFlightSavesRef.current[p];
+                }
               }
             }
           }),
@@ -987,6 +1013,8 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         errorMessage: msg,
       });
       setError(msg);
+    } finally {
+      syncInFlightRef.current = false;
     }
   }, [refreshWorkspaceFilesAndTodos, workspaceGateway]);
 
@@ -1286,8 +1314,11 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       return;
     }
     return workspaceGateway.subscribeSyncStatus((ev) => {
+      syncEventSeenRef.current = true;
       setSyncStatus(mapBackendSyncStatus(ev));
       if (ev.state === "synced") {
+        setSyncConflicts([]);
+        eventCardCacheRef.current = {};
         setDailyNotesByDate({});
         void refreshWorkspaceFilesAndTodos();
       }
@@ -1308,6 +1339,11 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       return;
     }
     return workspaceGateway.subscribeIndexDelta((ev) => {
+      if (ev?.path && ev.path.startsWith("events/")) {
+        delete eventCardCacheRef.current[ev.path];
+      } else {
+        eventCardCacheRef.current = {};
+      }
       setDailyNotesByDate({});
       void refreshWorkspaceFilesAndTodos();
       for (const uri of openTabUrisRef.current) {
@@ -1321,6 +1357,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
 
   useEffect(() => {
     const mindId = workspace?.activeMind?.mindId;
+    syncEventSeenRef.current = false;
     if (!workspaceGateway?.getSyncSettings || !mindId) {
       setSyncStatus({ state: "disabled", label: "Local Only" });
       setSyncConflicts([]);
@@ -1332,10 +1369,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       .then((cfg) => {
         if (!active) return;
         setSyncSettings(cfg);
-        if (!cfg.provider) {
-          setSyncStatus({ state: "disabled", label: "Local Only" });
-        } else {
-          setSyncStatus({ state: "synced", label: "Sync Ready" });
+        if (!syncEventSeenRef.current) {
+          if (!cfg.provider) {
+            setSyncStatus({ state: "disabled", label: "Local Only" });
+          } else {
+            setSyncStatus({ state: "synced", label: "Sync Ready" });
+          }
         }
       })
       .catch((err: unknown) => {
@@ -2047,6 +2086,9 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       }
       if (noteBuffersRef.current[ev.relPath] === ev.content) {
         return;
+      }
+      if (ev.relPath.startsWith("events/")) {
+        delete eventCardCacheRef.current[ev.relPath];
       }
       setLoadedNotes((prev) => ({ ...prev, [ev.relPath]: true }));
       setNoteBuffers((prev) => ({ ...prev, [ev.relPath]: ev.content }));
@@ -3387,7 +3429,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         pluginRailPanels={pluginRailPanels}
         renderTabContent={renderTabContent}
         statusBar={{
-          saveState: !health?.ready ? "saving" : saveState,
+          saveState: health !== null && !health.ready ? "saving" : saveState,
           onPluginError: (itemId, err) =>
             setError(`Plugin "${itemId}" failed: ${formatUserError(err)}`),
           walActive: true,

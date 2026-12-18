@@ -116,4 +116,40 @@ describe("useNoteBuffers", () => {
       ].join("\n"),
     );
   });
+
+  it("does not overwrite active or in-flight edits when ensureNoteLoaded or event-save reload resolves", async () => {
+    let resolveNoteRead!: (doc: { relPath: string; title: string; content: string; isEvent: boolean }) => void;
+    const readNote = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolveNoteRead = resolve;
+        }),
+    );
+    const saveNote = vi.fn().mockResolvedValue(undefined);
+    const { result } = renderHook(() =>
+      useNoteBuffers({
+        readNote,
+        saveNote,
+        onError: vi.fn(),
+      }),
+    );
+
+    act(() => {
+      result.current.ensureNoteLoaded("notes/a.md");
+    });
+    act(() => {
+      result.current.handleNoteChange("notes/a.md", "# A\n\nUser typed first");
+    });
+
+    await act(async () => {
+      resolveNoteRead({
+        relPath: "notes/a.md",
+        title: "a",
+        content: "# A\n\nStale disk content",
+        isEvent: false,
+      });
+    });
+
+    expect(result.current.noteBuffers["notes/a.md"]).toBe("# A\n\nUser typed first");
+  });
 });

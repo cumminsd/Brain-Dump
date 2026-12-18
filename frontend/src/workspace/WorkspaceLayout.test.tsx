@@ -2008,4 +2008,48 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
       expect(onMergeFile).toHaveBeenCalledWith("brad.md", "people/brad.md");
     });
   });
+
+  it("flushes pending debounced workspace session save on unmount", () => {
+    const saveWorkspaceSession = vi.fn().mockResolvedValue(undefined);
+    const { unmount } = render(
+      <WorkspaceLayout
+        mindName="Test Mind"
+        mindPath="/minds/unmount-flush"
+        files={[{ path: "a.md", name: "a.md" }]}
+        initialPanes={[
+          {
+            paneId: "pane-main",
+            tabs: [
+              {
+                tabId: "t1",
+                uri: "a.md",
+                title: "A",
+                pinned: false,
+                isActive: true,
+                cursor: { line: 1, column: 1 },
+                scrollTop: 0,
+                foldedRanges: [],
+                viewer: {},
+              },
+            ],
+          },
+        ]}
+        gateway={{
+          saveWorkspaceSession,
+        } as never}
+        statusBar={{
+          saveState: "saved",
+          walActive: true,
+          syncStatus: { state: "synced", label: "Synced" },
+          openTodoCount: 0,
+          assetTrashSummary: "Assets: Clean",
+          formatStatus: { ok: true, message: "Format OK" },
+        }}
+      />,
+    );
+
+    expect(saveWorkspaceSession).not.toHaveBeenCalled();
+    unmount();
+    expect(saveWorkspaceSession).toHaveBeenCalledTimes(1);
+  });
 });

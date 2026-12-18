@@ -145,6 +145,14 @@ type WorkspaceService struct {
 	trashMu             stdsync.Mutex
 	trashServices       map[string]*trash.Service
 	bgSyncWg            stdsync.WaitGroup
+	activityMu          stdsync.Mutex
+	activitySeq         uint64
+	activeActivities    []activityEntry
+}
+
+type activityEntry struct {
+	id      uint64
+	message string
 }
 
 // TrashItemDTO represents a soft-deleted file recoverable from .braindump/trash/.
@@ -300,6 +308,11 @@ func (s *WorkspaceService) BeginDelayedActivity(message string, delay time.Durat
 	stopped := false
 	shown := false
 	started := time.Now()
+	s.activityMu.Lock()
+	s.activitySeq++
+	id := s.activitySeq
+	s.activityMu.Unlock()
+
 	timer := time.AfterFunc(delay, func() {
 		mu.Lock()
 		if stopped {
@@ -311,6 +324,9 @@ func (s *WorkspaceService) BeginDelayedActivity(message string, delay time.Durat
 		if s.logger != nil {
 			s.logger.Info("background wait started", "message", message)
 		}
+		s.activityMu.Lock()
+		s.activeActivities = append(s.activeActivities, activityEntry{id: id, message: message})
+		s.activityMu.Unlock()
 		s.bus.Emit("app:activity", map[string]any{
 			"active":  true,
 			"message": message,
@@ -326,10 +342,29 @@ func (s *WorkspaceService) BeginDelayedActivity(message string, delay time.Durat
 			if s.logger != nil {
 				s.logger.Info("background wait completed", "message", message, "durationMs", time.Since(started).Milliseconds())
 			}
-			s.bus.Emit("app:activity", map[string]any{
-				"active":  false,
-				"message": "",
-			})
+			s.activityMu.Lock()
+			for i := len(s.activeActivities) - 1; i >= 0; i-- {
+				if s.activeActivities[i].id == id {
+					s.activeActivities = append(s.activeActivities[:i], s.activeActivities[i+1:]...)
+					break
+				}
+			}
+			var remainingMsg string
+			if n := len(s.activeActivities); n > 0 {
+				remainingMsg = s.activeActivities[n-1].message
+			}
+			s.activityMu.Unlock()
+			if remainingMsg != "" {
+				s.bus.Emit("app:activity", map[string]any{
+					"active":  true,
+					"message": remainingMsg,
+				})
+			} else {
+				s.bus.Emit("app:activity", map[string]any{
+					"active":  false,
+					"message": "",
+				})
+			}
 		}
 	}
 }
@@ -519,7 +554,11 @@ func (s *WorkspaceService) DeleteMind(ctx context.Context, mindID string) (Works
 	if err := s.mindSvc.DeleteMindByID(ctx, trimmedID); err != nil {
 		return WorkspaceState{}, err
 	}
+	s.assets.stopPruner()
 	s.search.closeIndexer(trimmedID)
+	// Wait for any in-flight syncMindAsync on trimmedID to finish before deleting its root directory.
+	unlock := s.lockMindSync(trimmedID)
+	unlock()
 	s.deleteMindSyncLock(trimmedID)
 	if targetRoot != "" {
 		if rmErr := os.RemoveAll(targetRoot); rmErr != nil {

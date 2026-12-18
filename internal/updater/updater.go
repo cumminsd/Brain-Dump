@@ -209,7 +209,10 @@ func (s *Service) CurrentStatus() StatusEvent {
 func (s *Service) CheckForUpdate(ctx context.Context) (*AvailableUpdate, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.checkForUpdateLocked(ctx)
+}
 
+func (s *Service) checkForUpdateLocked(ctx context.Context) (*AvailableUpdate, error) {
 	s.setStatusLocked(StatusEvent{
 		State:          StateChecking,
 		CurrentVersion: s.currentSemVer.String(),
@@ -292,14 +295,17 @@ func (s *Service) StageUpdate(ctx context.Context) (string, error) {
 // CheckAndStage performs CheckForUpdate and immediately stages the binary if a newer release is available.
 // If already up to date, returns ("", nil).
 func (s *Service) CheckAndStage(ctx context.Context) (string, error) {
-	avail, err := s.CheckForUpdate(ctx)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+
+	avail, err := s.checkForUpdateLocked(ctx)
 	if err != nil {
 		return "", err
 	}
 	if avail == nil {
 		return "", nil
 	}
-	return s.StageUpdate(ctx)
+	return s.stageAvailableLocked(ctx)
 }
 
 // ApplyUpdate re-verifies the staged binary on disk and invokes BinaryApplier.

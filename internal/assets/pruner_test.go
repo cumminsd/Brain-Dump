@@ -575,3 +575,53 @@ func TestPruner_LogsErrorsWithStructuredSlog(t *testing.T) {
 		t.Fatalf("expected structured slog error, got: %s", logOut.String())
 	}
 }
+
+func TestPruner_PauseBlocksPruneOnceUntilResume(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	clock := testkit.NewFixedClock(time.Date(2026, 12, 1, 9, 0, 0, 0, time.UTC))
+	baseFS := testkit.NewInMemoryMindFSWithClock(clock)
+
+	if err := baseFS.WriteFileAtomic(ctx, "assets/images/orphan.png", []byte("png"), ports.WriteScopeUser); err != nil {
+		t.Fatal(err)
+	}
+	clock.Advance(45 * time.Minute)
+
+	pruner, err := NewPruner(PrunerDeps{
+		FS:       baseFS,
+		Clock:    clock,
+		Buffers:  &fakeBufferProvider{},
+		Recorder: &fakeRecordingProvider{},
+		EventBus: testkit.NewInMemoryEventBus(),
+	})
+	if err != nil {
+		t.Fatalf("NewPruner: %v", err)
+	}
+
+	pruner.Pause()
+	if !pruner.IsPaused() {
+		t.Fatal("expected IsPaused() == true after Pause()")
+	}
+	resPaused, err := pruner.PruneOnce(ctx)
+	if err != nil {
+		t.Fatalf("PruneOnce while paused: %v", err)
+	}
+	if len(resPaused.Trashed) != 0 {
+		t.Fatalf("expected 0 trashed assets while paused, got %+v", resPaused.Trashed)
+	}
+	if _, err := baseFS.ReadFile(ctx, "assets/images/orphan.png"); err != nil {
+		t.Fatalf("expected orphan.png to remain untouched while paused: %v", err)
+	}
+
+	pruner.Resume()
+	if pruner.IsPaused() {
+		t.Fatal("expected IsPaused() == false after Resume()")
+	}
+	resResumed, err := pruner.PruneOnce(ctx)
+	if err != nil {
+		t.Fatalf("PruneOnce after resume: %v", err)
+	}
+	if len(resResumed.Trashed) != 1 {
+		t.Fatalf("expected 1 trashed asset after resume, got %+v", resResumed.Trashed)
+	}
+}

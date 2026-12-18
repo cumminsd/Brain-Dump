@@ -218,6 +218,12 @@ func (s *WorkspaceService) StopRecording(ctx context.Context) (recorder.Recordin
 		"sizeBytes", res.SizeBytes,
 		"sampleCount", res.SampleCount,
 	)
+	if active := s.mindSvc.ActiveMind(); active != nil {
+		if res.AssetPath != "" {
+			s.search.indexFiles(ctx, active, res.AssetPath)
+		}
+		s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
+	}
 	return res, nil
 }
 
@@ -266,6 +272,8 @@ func (s *WorkspaceService) TranscribeRecording(ctx context.Context, audioRelPath
 		"segments", len(res.Segments),
 		"durationMs", s.clock.Now().Sub(started).Milliseconds(),
 	)
+	s.search.indexFiles(ctx, active, eventRelPath)
+	s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	return res, nil
 }
 

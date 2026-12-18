@@ -2621,13 +2621,13 @@ func TestWorkspaceService_SetMindsDirMoveAndLocate(t *testing.T) {
 		DefaultMindsDir: defaultDir,
 		LogLevel:        "info",
 	}, bootstrap.Dependencies{
-		Clock:          testkit.NewFixedClock(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)),
-		SecretStore:    testkit.NewFakeSecretStore(nil),
-		EventBus:       testkit.NewInMemoryEventBus(),
-		BrowserOpener:  testkit.NewFakeBrowserOpener(),
-		MindFSFactory:  localfs.NewSandboxedMindFS,
-		MindScaffolder: mind.NewOSDirScaffolder(),
-		MindRegistry:   reg,
+		Clock:              testkit.NewFixedClock(time.Date(2026, 12, 9, 10, 0, 0, 0, time.UTC)),
+		SecretStore:        testkit.NewFakeSecretStore(nil),
+		EventBus:           testkit.NewInMemoryEventBus(),
+		BrowserOpener:      testkit.NewFakeBrowserOpener(),
+		MindFSFactory:      localfs.NewSandboxedMindFS,
+		MindScaffolder:     mind.NewOSDirScaffolder(),
+		MindRegistry:       reg,
 		GlobalSessionStore: session.NewInMemoryGlobalSessionStore(),
 		WindowDriver: session.NewFakeNativeWindowDriver([]session.DisplayBounds{
 			{ID: "primary", X: 0, Y: 0, Width: 1920, Height: 1080, IsPrimary: true},
@@ -3195,5 +3195,52 @@ func TestWorkspaceService_CreateStandaloneTodoAndUpdateProperties(t *testing.T) 
 	}
 	if len(list) != 1 || list[0].Priority != "low" || list[0].Category != "home" || list[0].DueDate != "" {
 		t.Fatalf("expected persisted todo updates in ListTodos, got %+v", list)
+	}
+}
+
+func TestWorkspaceService_BeginDelayedActivityRefCounted(t *testing.T) {
+	t.Parallel()
+	c := newTestWorkspaceContainer(t)
+	ws := c.WorkspaceService
+
+	var mu sync.Mutex
+	var events []map[string]any
+	unsub := c.EventBus.Subscribe("app:activity", func(payload any) {
+		if m, ok := payload.(map[string]any); ok {
+			mu.Lock()
+			events = append(events, m)
+			mu.Unlock()
+		}
+	})
+	defer unsub()
+
+	stop1 := ws.BeginDelayedActivity("Op 1", 5*time.Millisecond)
+	stop2 := ws.BeginDelayedActivity("Op 2", 5*time.Millisecond)
+
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		mu.Lock()
+		n := len(events)
+		mu.Unlock()
+		if n >= 2 {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+
+	stop1()
+	mu.Lock()
+	afterStop1 := append([]map[string]any(nil), events...)
+	mu.Unlock()
+	if len(afterStop1) == 0 || afterStop1[len(afterStop1)-1]["active"] != true {
+		t.Fatalf("expected activity to remain active while Op 2 is still running, got %+v", afterStop1)
+	}
+
+	stop2()
+	mu.Lock()
+	afterStop2 := append([]map[string]any(nil), events...)
+	mu.Unlock()
+	if len(afterStop2) == 0 || afterStop2[len(afterStop2)-1]["active"] != false {
+		t.Fatalf("expected activity to become inactive after both ops stop, got %+v", afterStop2)
 	}
 }

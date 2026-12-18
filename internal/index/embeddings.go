@@ -8,6 +8,8 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/darin/braindump/internal/semantic"
 )
@@ -72,6 +74,15 @@ func (idx *Indexer) SyncEmbeddings(ctx context.Context, provider semantic.Embedd
 func (idx *Indexer) SyncEmbeddingsWithProgress(
 	ctx context.Context,
 	provider semantic.EmbeddingProvider,
+	onProgress func(completed, total int),
+) (int, error) {
+	return idx.syncEmbeddingsWithProgressThreshold(ctx, provider, 2*time.Second, onProgress)
+}
+
+func (idx *Indexer) syncEmbeddingsWithProgressThreshold(
+	ctx context.Context,
+	provider semantic.EmbeddingProvider,
+	slowFileThreshold time.Duration,
 	onProgress func(completed, total int),
 ) (int, error) {
 	if provider == nil {
@@ -143,9 +154,16 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 	workers := 1
 	if seq, ok := provider.(sequentialEmbedder); ok {
 		embedFn = seq.EmbedSequential
-		workers = 2
-		if runtime.GOMAXPROCS(0) < 2 {
-			workers = 1
+		procs := runtime.GOMAXPROCS(0)
+		workers = procs / 2
+		if workers < 2 {
+			workers = 2
+		}
+		if workers > 6 {
+			workers = 6
+		}
+		if procs < workers {
+			workers = procs
 		}
 		if len(stale) < workers {
 			workers = len(stale)
@@ -187,8 +205,26 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 						setErr(workerCtx.Err())
 						return
 					}
+					var stage atomic.Int32 // 0 = read, 1 = embed
+					var slowTimer *time.Timer
+					if slowFileThreshold > 0 {
+						filePath := f.path
+						slowTimer = time.AfterFunc(slowFileThreshold, func() {
+							stageName := "read"
+							if stage.Load() == 1 {
+								stageName = "embed"
+							}
+							idx.logger().Warn("embedding sync slow file", "path", filePath, "modelId", modelID, "stage", stageName, "elapsed", slowFileThreshold)
+						})
+					}
+					stopSlowTimer := func() {
+						if slowTimer != nil {
+							slowTimer.Stop()
+						}
+					}
 					raw, readErr := idx.mindFS.ReadFile(workerCtx, f.path)
 					if readErr != nil {
+						stopSlowTimer()
 						if workerCtx.Err() != nil {
 							setErr(workerCtx.Err())
 							return
@@ -202,6 +238,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 						}
 						continue
 					}
+					stage.Store(1)
 					chunks := semantic.ChunkMarkdown(f.path, string(raw), 800)
 					const maxEmbeddingChunksPerFile = 16
 					if len(chunks) > maxEmbeddingChunksPerFile {
@@ -215,6 +252,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 						}
 						vec, embErr := embedFn(workerCtx, input)
 						if embErr != nil {
+							stopSlowTimer()
 							setErr(embErr)
 							return
 						}
@@ -228,6 +266,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 							vector:     semantic.EncodeVector(vec),
 						})
 					}
+					stopSlowTimer()
 					select {
 					case results <- encodedFile{path: f.path, sha256: f.sha256, chunks: encoded}:
 					case <-workerCtx.Done():
@@ -245,7 +284,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 		close(results)
 	}()
 
-	const commitBatchSize = 25
+	const commitBatchSize = 5
 	batch := make([]encodedFile, 0, commitBatchSize)
 	updatedFiles := 0
 	processedFiles := 0
@@ -257,16 +296,19 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 		idx.store.writeMu.Lock()
 		defer idx.store.writeMu.Unlock()
 
-		tx, txErr := idx.store.db.BeginTx(ctx, nil)
+		// Persist already-computed embeddings even if ctx was canceled (e.g. paused for sync)
+		// so resume continues from the committed progress instead of repeating work.
+		writeCtx := context.WithoutCancel(ctx)
+		tx, txErr := idx.store.db.BeginTx(writeCtx, nil)
 		if txErr != nil {
 			return txErr
 		}
-		delStmt, err := tx.PrepareContext(ctx, `DELETE FROM file_embeddings WHERE path = ?`)
+		delStmt, err := tx.PrepareContext(writeCtx, `DELETE FROM file_embeddings WHERE path = ?`)
 		if err != nil {
 			_ = tx.Rollback()
 			return err
 		}
-		insStmt, err := tx.PrepareContext(ctx, `INSERT INTO file_embeddings(path, chunk_index, sha256, model_id, snippet, vector) VALUES (?, ?, ?, ?, ?, ?)`)
+		insStmt, err := tx.PrepareContext(writeCtx, `INSERT INTO file_embeddings(path, chunk_index, sha256, model_id, snippet, vector) VALUES (?, ?, ?, ?, ?, ?)`)
 		if err != nil {
 			_ = delStmt.Close()
 			_ = tx.Rollback()
@@ -278,7 +320,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 				continue
 			}
 			batchUpdated++
-			if _, delErr := delStmt.ExecContext(ctx, ef.path); delErr != nil {
+			if _, delErr := delStmt.ExecContext(writeCtx, ef.path); delErr != nil {
 				_ = delStmt.Close()
 				_ = insStmt.Close()
 				_ = tx.Rollback()
@@ -286,7 +328,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 			}
 			if len(ef.chunks) == 0 {
 				// Record a sentinel row for empty/whitespace-only files so they are not repeatedly re-scanned as stale.
-				if _, insErr := insStmt.ExecContext(ctx, ef.path, -1, ef.sha256, modelID, "", []byte{}); insErr != nil {
+				if _, insErr := insStmt.ExecContext(writeCtx, ef.path, -1, ef.sha256, modelID, "", []byte{}); insErr != nil {
 					_ = delStmt.Close()
 					_ = insStmt.Close()
 					_ = tx.Rollback()
@@ -295,7 +337,7 @@ func (idx *Indexer) SyncEmbeddingsWithProgress(
 				continue
 			}
 			for _, ec := range ef.chunks {
-				if _, insErr := insStmt.ExecContext(ctx, ef.path, ec.chunkIndex, ef.sha256, modelID, ec.snippet, ec.vector); insErr != nil {
+				if _, insErr := insStmt.ExecContext(writeCtx, ef.path, ec.chunkIndex, ef.sha256, modelID, ec.snippet, ec.vector); insErr != nil {
 					_ = delStmt.Close()
 					_ = insStmt.Close()
 					_ = tx.Rollback()
