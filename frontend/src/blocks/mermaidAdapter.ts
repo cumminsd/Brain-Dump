@@ -43,6 +43,7 @@ export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMe
             ].join(" "),
           }),
       securityLevel: "strict",
+      suppressErrorRendering: true,
     });
     initializedLight = isLight;
   };
@@ -66,8 +67,18 @@ export function createMermaidAdapter(load: () => Promise<MermaidModule> = loadMe
       if (initializedLight !== isLight) {
         initForTheme(m, isLight);
       }
-      const { svg } = await m.render(id, definition);
-      return { svg };
+      try {
+        const { svg } = await m.render(id, definition);
+        return { svg };
+      } finally {
+        if (typeof document !== "undefined") {
+          // Mermaid can append a temporary render/error container (`d${id}`) directly to document.body.
+          const stray = document.getElementById(`d${id}`);
+          if (stray && stray.parentElement === document.body) {
+            stray.remove();
+          }
+        }
+      }
     },
   };
 }

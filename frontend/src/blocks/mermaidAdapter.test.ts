@@ -70,8 +70,24 @@ describe("createMermaidAdapter", () => {
     expect(mermaid.initialize).toHaveBeenCalledWith(
       expect.objectContaining({
         securityLevel: "strict",
+        suppressErrorRendering: true,
       }),
     );
+  });
+
+  it("cleans up stray Mermaid d<id> containers appended to document.body on render or error", async () => {
+    const mermaid = {
+      initialize: vi.fn(),
+      render: vi.fn().mockImplementation(async (id: string) => {
+        const stray = document.createElement("div");
+        stray.id = `d${id}`;
+        document.body.appendChild(stray);
+        throw new Error("Syntax error in text");
+      }),
+    };
+    const adapter = createMermaidAdapter((async () => mermaid) as never);
+    await expect(adapter.render("mermaid123", "bad")).rejects.toThrow("Syntax error in text");
+    expect(document.getElementById("dmermaid123")).toBeNull();
   });
 
   it("preserves safe Mermaid <style> rules while stripping @import and url()", async () => {
