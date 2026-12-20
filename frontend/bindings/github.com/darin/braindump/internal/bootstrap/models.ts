@@ -47,6 +47,18 @@ export interface BacklinkDTO {
 }
 
 /**
+ * EventCardDTO represents a compiled Event card for footer previews and Daily Notes.
+ */
+export interface EventCardDTO {
+    "id": string;
+    "path": string;
+    "title": string;
+    "category"?: string;
+    "createdAt": string;
+    "body": string;
+}
+
+/**
  * ExplorerFile represents a file or directory entry returned to the frontend explorer.
  */
 export interface ExplorerFile {
@@ -56,6 +68,8 @@ export interface ExplorerFile {
     "isProtectedEvents"?: boolean;
     "title"?: string;
     "category"?: string;
+    "eventDate"?: string;
+    "eventTime"?: string;
     "aliases"?: string[] | null;
 }
 

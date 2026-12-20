@@ -8,13 +8,3 @@ export interface FrontmatterEntry {
     "key": string;
     "value": string;
 }
-
-/**
- * ParsedFrontmatterEntries holds parsed key/value entries and the Markdown body.
- */
-export interface ParsedFrontmatterEntries {
-    "entries": FrontmatterEntry[] | null;
-    "body": string;
-    "hasFrontmatter": boolean;
-    "todosExcluded": boolean;
-}

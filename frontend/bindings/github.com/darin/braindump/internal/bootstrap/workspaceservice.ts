@@ -88,13 +88,6 @@ export function ApplyFrontmatter(markdown: string, entries: mdmeta$0.Frontmatter
 }
 
 /**
- * ApplyRawFrontmatter replaces leading YAML frontmatter with raw YAML text and returns updated Markdown.
- */
-export function ApplyRawFrontmatter(markdown: string, rawYAML: string): $CancellablePromise<string> {
-    return $Call.ByID(824957856, markdown, rawYAML);
-}
-
-/**
  * Close stops any active recording, closes plugin and index runtimes, and then runs
  * best-effort bounded remote sync on shutdown so slow network sync never starves local teardown.
  */
@@ -237,10 +230,10 @@ export function GetDailyNote(dateYYYYMMDD: string): $CancellablePromise<events$0
 }
 
 /**
- * GetEventRecordingMetadata extracts audio paths, speakers, and transcript body from Event Markdown.
+ * GetEventCard compiles an Event card from either liveMarkdown (when non-empty) or disk.
  */
-export function GetEventRecordingMetadata(markdown: string): $CancellablePromise<events$0.EventRecordingMetadata> {
-    return $Call.ByID(2385247138, markdown);
+export function GetEventCard(eventPath: string, liveMarkdown: string): $CancellablePromise<$models.EventCardDTO> {
+    return $Call.ByID(2824807594, eventPath, liveMarkdown);
 }
 
 /**
@@ -391,25 +384,11 @@ export function MoveFile(oldPath: string, newPath: string): $CancellablePromise<
 }
 
 /**
- * NormalizeEventCategory normalizes an Event category ID to the canonical taxonomy.
- */
-export function NormalizeEventCategory(raw: string): $CancellablePromise<string> {
-    return $Call.ByID(3625762901, raw);
-}
-
-/**
  * OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application
  * (or a machine-local custom application configured in Preferences).
  */
 export function OpenAssetInExternalApp(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(3268148319, relPath);
-}
-
-/**
- * ParseFrontmatter extracts structured YAML frontmatter entries from Markdown.
- */
-export function ParseFrontmatter(markdown: string): $CancellablePromise<mdmeta$0.ParsedFrontmatterEntries> {
-    return $Call.ByID(3472072639, markdown);
 }
 
 /**
@@ -619,7 +598,7 @@ export function SelectWhisperModel(modelID: string): $CancellablePromise<$models
 
 /**
  * SetDirtyBuffer records or clears an unsaved editor buffer for the active Mind so
- * orphan asset pruning protects assets referenced by in-progress edits.
+ * orphan asset pruning protects assets referenced by in-progress edits and WAL protects against crashes.
  */
 export function SetDirtyBuffer(relPath: string, content: string, dirty: boolean): $CancellablePromise<void> {
     return $Call.ByID(3303459146, relPath, content, dirty);

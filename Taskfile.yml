@@ -82,6 +82,11 @@ tasks:
       - go vet -tags=load ./tests/load/...
       - cd frontend && npm run lint && npm run typecheck
 
+  audit:
+    desc: Check frontend dependencies for known security vulnerabilities
+    cmds:
+      - npm --prefix frontend audit --audit-level=moderate
+
   whisper:build:
     desc: Clone (if missing) and compile static whisper.cpp libraries for CGo embedding
     cmds:

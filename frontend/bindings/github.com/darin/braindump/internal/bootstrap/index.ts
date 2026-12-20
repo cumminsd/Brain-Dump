@@ -13,6 +13,7 @@ export {
 export type {
     AISettingsDTO,
     BacklinkDTO,
+    EventCardDTO,
     ExplorerFile,
     HealthReport,
     HistorySnapshotDTO,
