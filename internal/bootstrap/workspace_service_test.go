@@ -2902,7 +2902,8 @@ func TestWorkspaceService_AppSettingsUnifiedStorageAndNoAbsoluteWhisperPaths(t *
 		t.Fatalf("unexpected savedPrefs: %+v", savedPrefs)
 	}
 
-	if _, err := ws.SaveLastPDFExportDir(ctx, "/tmp/exports"); err != nil {
+	exportDir := t.TempDir()
+	if _, err := ws.SaveLastPDFExportDir(ctx, exportDir); err != nil {
 		t.Fatalf("SaveLastPDFExportDir failed: %v", err)
 	}
 
@@ -2930,7 +2931,7 @@ func TestWorkspaceService_AppSettingsUnifiedStorageAndNoAbsoluteWhisperPaths(t *
 	if err != nil {
 		t.Fatalf("GetAppSettings failed: %v", err)
 	}
-	if appCfg.WhisperModelID != "base.en" || appCfg.LastPDFExportDir != "/tmp/exports" || appCfg.Preferences == nil {
+	if appCfg.WhisperModelID != "base.en" || appCfg.LastPDFExportDir != exportDir || appCfg.Preferences == nil {
 		t.Fatalf("unexpected GetAppSettings: %+v", appCfg)
 	}
 

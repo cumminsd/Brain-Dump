@@ -460,7 +460,14 @@ func BuildContainer(ctx context.Context, cfg config.AppConfig, deps Dependencies
 	if deps.WatcherFactory != nil {
 		workspaceSvc.search.watcherFactory = deps.WatcherFactory
 	}
-	workspaceSvc.SetAppSettingsStore(config.NewAppSettingsStore(cfg.AppDataDir))
+	settingsDir := cfg.AppDataDir
+	if strings.TrimSpace(cfg.DefaultMindsDir) != "" {
+		settingsDir = filepath.Join(cfg.DefaultMindsDir, ".braindump")
+		if migErr := config.MigrateSettingsIfMissing(cfg.AppDataDir, settingsDir); migErr != nil && logger != nil {
+			logger.Warn("failed migrating settings.json into Minds .braindump directory", "from", cfg.AppDataDir, "to", settingsDir, "error", migErr)
+		}
+	}
+	workspaceSvc.SetAppSettingsStore(config.NewAppSettingsStore(settingsDir))
 	workspaceSvc.ConfigureSemanticModels(filepath.Join(cfg.AppDataDir, "models"), newTrustedHTTPClient(5*time.Minute), nil)
 
 	var updaterSvc *updater.Service

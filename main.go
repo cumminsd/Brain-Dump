@@ -598,7 +598,11 @@ func main() {
 		os.Exit(1)
 	}
 
-	mindRegistry, err := mind.NewFileRegistryStore(cfg.AppDataDir)
+	mindsSystemDir := filepath.Join(cfg.DefaultMindsDir, ".braindump")
+	if migErr := mind.MigrateRegistryIfMissing(cfg.AppDataDir, mindsSystemDir); migErr != nil {
+		logger.Warn("Mind registry migration warning", "from", cfg.AppDataDir, "to", mindsSystemDir, "error", migErr)
+	}
+	mindRegistry, err := mind.NewConsolidatedFileRegistryStore(mindsSystemDir, cfg.DefaultMindsDir)
 	if err != nil {
 		logger.Error("Mind registry initialization failed", "error", err)
 		os.Exit(1)
@@ -780,7 +784,7 @@ func main() {
 				mainWin.Focus()
 			}
 			cleanupStartupArtifacts(cfg.AppDataDir, bootstrap.AppVersion, logger)
-			if embModel := loadLocalEmbeddingModel(cfg.AppDataDir, logger); embModel != nil {
+			if embModel := loadLocalEmbeddingModel(cfg.AppDataDir, mindsSystemDir, logger); embModel != nil {
 				container.WorkspaceService.SetEmbeddingProvider(embModel)
 			}
 			if container.UpdaterService != nil {
@@ -910,9 +914,12 @@ func startTrackedUpdateCheck(
 	}()
 }
 
-func loadLocalEmbeddingModel(appDataDir string, logger *slog.Logger) semantic.EmbeddingProvider {
+func loadLocalEmbeddingModel(appDataDir, settingsDir string, logger *slog.Logger) semantic.EmbeddingProvider {
 	modelsDir := filepath.Join(appDataDir, "models")
-	store := config.NewAppSettingsStore(appDataDir)
+	if err := config.MigrateSettingsIfMissing(appDataDir, settingsDir); err != nil && logger != nil {
+		logger.Warn("failed migrating settings.json into Minds .braindump directory", "from", appDataDir, "to", settingsDir, "error", err)
+	}
+	store := config.NewAppSettingsStore(settingsDir)
 	if settings, err := store.MigrateLegacyActiveModels(modelsDir); err == nil {
 		chosen := strings.TrimSpace(settings.SemanticModelID)
 		if chosen != "" {
@@ -925,7 +932,7 @@ func loadLocalEmbeddingModel(appDataDir string, logger *slog.Logger) semantic.Em
 				}
 				logger.Warn("failed loading active local embedding model", "modelDir", candidate, "error", loadErr)
 			}
-		} else if _, statErr := os.Stat(filepath.Join(appDataDir, config.SettingsFileName)); statErr == nil {
+		} else if _, statErr := os.Stat(filepath.Join(settingsDir, config.SettingsFileName)); statErr == nil {
 			// settings.json exists and SemanticModelID is explicitly empty (disabled).
 			return nil
 		}

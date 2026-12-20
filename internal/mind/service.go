@@ -620,6 +620,9 @@ func (s *Service) ListMinds(ctx context.Context) ([]MindSummary, error) {
 	}
 	for _, dir := range subdirs {
 		cleanDir := filepath.Clean(dir)
+		if strings.HasPrefix(filepath.Base(cleanDir), ".") {
+			continue
+		}
 		if _, exists := byRoot[cleanDir]; exists {
 			continue
 		}

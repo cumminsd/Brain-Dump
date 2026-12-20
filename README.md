@@ -6,13 +6,13 @@ Most note apps give you a blank slate and leave you to build a second brain out 
 
 Everything stays on your machine as plain Markdown files inside isolated **Minds**, wrapped in an IDE-style multi-pane, multi-window editor with built-in cloud sync, meeting audio recording, and bring-your-own-model AI.
 
-> Looking for the full engineering spec and architecture? See [plans/PROJECT_PLAN.md](plans/PROJECT_PLAN.md).
+> Looking for the full engineering spec and architecture? See [plans/PROJECT_PLAN.md](plans/PROJECT_PLAN.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
 
 ## How Brain Dump Thinks About Notes
 
-- **Minds**: Isolated local workspaces on disk (like *Work* or *Personal*), each with its own full-text search index, todo categories, and independent sync & encryption settings.
+- **Minds**: Isolated local workspaces on disk (like *Work* or *Personal*), each with its own full-text search index, todo categories, and independent sync & encryption settings. All Minds plus global `settings.json` and `minds-registry.json` are consolidated under `<DefaultMindsDir>/` (with shared config in `<DefaultMindsDir>/.braindump/` using portable relative paths) so backing up one folder captures your entire workspace, while machine-local/regenerable files (`secrets.json`, `ui-session.json`, `models/`, `logs/`, `updates/`) stay in `<AppDataDir>/`.
 - **Events (`events/`)**: Meetings, phone calls, and quick logs live as timestamped Markdown files (`events/YYYY-MM-DDTHH-mm-ss.md`) in a guarded `events/` folder. Link a Note from an Event, and Brain Dump automatically maintains an `Events` section at the bottom of that Note (newest first) and updates it live across open panes.
 - **Virtual Daily Notes**: Read-only daily timelines built automatically from that day's Events (oldest at the top to newest at the bottom). No manual copy-pasting or daily note maintenance.
 - **Notes**: Portable Markdown files organized in whatever folders make sense to you (with **Virtual Notes** for unresolved links that stay in memory until you add content, plus **Merge Note Into** and **Mind Health** checks for duplicate names or unresolved links). Move or rename a Note or folder and Brain Dump rewrites every incoming link across your Mind automatically.
@@ -38,7 +38,7 @@ Everything stays on your machine as plain Markdown files inside isolated **Minds
 - **Quick Capture & Templates**: Create Notes or Events from `templates/` or hit `Ctrl/Cmd+Alt+Space` anywhere on your desktop to log a quick Event or Todo.
 
 ### Sync, Audio Recording & AI
-- **Per-Mind Sync & E2EE**: Sync each Mind independently via **AWS S3**, **Google Cloud Storage**, **Azure Blob Storage**, or **GitHub**, with optional client-side encryption and side-by-side conflict resolution.
+- **Per-Mind Sync & E2EE**: Sync each Mind independently via **AWS S3**, **Google Cloud Storage**, **Azure Blob Storage**, or **GitHub**, with optional client-side encryption and side-by-side conflict resolution. *(Do not place your Minds folder inside third-party live-sync folders like OneDrive, Dropbox, iCloud, or Google Drive — use Brain Dump's built-in sync instead to avoid database and settings conflicts.)*
 - **Meeting Recorder & Transcription**: Record both **microphone and system audio** on Linux, Windows, and macOS, and transcribe locally with `whisper.cpp` or a cloud STT provider.
 - **Bring Your Own AI**: Connect OpenAI, Anthropic, Gemini, or local Ollama for rewrites, summaries, meeting distillation, and cited research.
 - **Obsidian Vault Importer**: Non-destructive dry-run wizard to migrate existing Obsidian vaults, daily logs, tasks, and attachments into Brain Dump.

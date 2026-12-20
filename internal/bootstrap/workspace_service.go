@@ -819,13 +819,18 @@ func (s *WorkspaceService) ensureAppSettingsStore() *config.AppSettingsStore {
 	return store
 }
 
-// GetAppSettings returns device-local settings stored in <AppDataDir>/settings.json.
+// GetAppSettings returns global settings stored in <MindsRoot>/.braindump/settings.json
+// with nonexistent host-specific paths cleared back to defaults.
 func (s *WorkspaceService) GetAppSettings(_ context.Context) (config.AppSettings, error) {
 	store := s.ensureAppSettingsStore()
 	if store == nil {
 		return config.AppSettings{}, nil
 	}
-	return store.Load()
+	loaded, err := store.Load()
+	if err != nil {
+		return config.AppSettings{}, err
+	}
+	return config.SanitizeAppSettingsHostPaths(loaded), nil
 }
 
 // SaveUIPreferences persists global UI preferences into <AppDataDir>/settings.json.

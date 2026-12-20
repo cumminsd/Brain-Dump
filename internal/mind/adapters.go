@@ -57,22 +57,67 @@ func (OSDirScaffolder) ListSubdirs(parentDir string) ([]string, error) {
 	return out, nil
 }
 
-// FileRegistryStore persists minds-registry.json atomically inside AppDataDir.
+// FileRegistryStore persists minds-registry.json atomically.
 type FileRegistryStore struct {
-	mu       sync.Mutex
-	filePath string
+	mu           sync.Mutex
+	filePath     string
+	baseMindsDir string
 }
 
 func NewFileRegistryStore(appDataDir string) (RegistryStore, error) {
-	if strings.TrimSpace(appDataDir) == "" {
-		return nil, errors.New("appDataDir must not be empty")
+	return NewConsolidatedFileRegistryStore(appDataDir, "")
+}
+
+// NewConsolidatedFileRegistryStore persists minds-registry.json inside registryDir and
+// normalizes Mind RootDir paths inside baseMindsDir as relative paths for portable backups.
+func NewConsolidatedFileRegistryStore(registryDir, baseMindsDir string) (RegistryStore, error) {
+	if strings.TrimSpace(registryDir) == "" {
+		return nil, errors.New("registryDir must not be empty")
 	}
-	if err := os.MkdirAll(appDataDir, 0o750); err != nil {
+	if err := os.MkdirAll(registryDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create registry directory: %w", err)
 	}
+	cleanBase := strings.TrimSpace(baseMindsDir)
+	if cleanBase != "" {
+		cleanBase = filepath.Clean(cleanBase)
+	}
 	return &FileRegistryStore{
-		filePath: filepath.Join(appDataDir, "minds-registry.json"),
+		filePath:     filepath.Join(registryDir, "minds-registry.json"),
+		baseMindsDir: cleanBase,
 	}, nil
+}
+
+// MigrateRegistryIfMissing copies <legacyDir>/minds-registry.json into <targetDir>/minds-registry.json
+// when the target file does not exist yet.
+func MigrateRegistryIfMissing(legacyDir, targetDir string) error {
+	cleanLegacy := strings.TrimSpace(legacyDir)
+	cleanTarget := strings.TrimSpace(targetDir)
+	if cleanLegacy == "" || cleanTarget == "" || filepath.Clean(cleanLegacy) == filepath.Clean(cleanTarget) {
+		return nil
+	}
+	targetPath := filepath.Join(cleanTarget, "minds-registry.json")
+	if _, err := os.Stat(targetPath); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	legacyPath := filepath.Join(cleanLegacy, "minds-registry.json")
+	if _, err := os.Stat(legacyPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	legacyStore, err := NewFileRegistryStore(cleanLegacy)
+	if err != nil {
+		return err
+	}
+	snap, err := legacyStore.Load(context.Background())
+	if err != nil {
+		return err
+	}
+	targetStore, err := NewFileRegistryStore(cleanTarget)
+	if err != nil {
+		return err
+	}
+	return targetStore.Save(context.Background(), snap)
 }
 
 func (s *FileRegistryStore) Load(_ context.Context) (RegistrySnapshot, error) {
@@ -90,6 +135,12 @@ func (s *FileRegistryStore) Load(_ context.Context) (RegistrySnapshot, error) {
 	if err := json.Unmarshal(raw, &snap); err != nil {
 		return RegistrySnapshot{}, fmt.Errorf("corrupt Mind registry: %w", err)
 	}
+	if s.baseMindsDir != "" {
+		snap.ActiveRootDir = resolveFromBaseDir(s.baseMindsDir, snap.ActiveRootDir)
+		for i := range snap.Minds {
+			snap.Minds[i].RootDir = resolveFromBaseDir(s.baseMindsDir, snap.Minds[i].RootDir)
+		}
+	}
 	return snap, nil
 }
 
@@ -97,7 +148,19 @@ func (s *FileRegistryStore) Save(_ context.Context, snap RegistrySnapshot) error
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
-	encoded, err := json.MarshalIndent(snap, "", "  ")
+	toSave := snap
+	if s.baseMindsDir != "" {
+		toSave.ActiveRootDir = relativizeToBaseDir(s.baseMindsDir, snap.ActiveRootDir)
+		if len(snap.Minds) > 0 {
+			toSave.Minds = make([]RegistryEntry, len(snap.Minds))
+			copy(toSave.Minds, snap.Minds)
+			for i := range toSave.Minds {
+				toSave.Minds[i].RootDir = relativizeToBaseDir(s.baseMindsDir, toSave.Minds[i].RootDir)
+			}
+		}
+	}
+
+	encoded, err := json.MarshalIndent(toSave, "", "  ")
 	if err != nil {
 		return err
 	}
@@ -123,4 +186,25 @@ func (s *FileRegistryStore) Save(_ context.Context, snap RegistrySnapshot) error
 		return err
 	}
 	return fsutil.RenameWithRetry(tmp, s.filePath)
+}
+
+func relativizeToBaseDir(baseDir, p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" || baseDir == "" {
+		return trimmed
+	}
+	clean := filepath.Clean(trimmed)
+	rel, err := filepath.Rel(baseDir, clean)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return clean
+	}
+	return rel
+}
+
+func resolveFromBaseDir(baseDir, p string) string {
+	trimmed := strings.TrimSpace(p)
+	if trimmed == "" || baseDir == "" || filepath.IsAbs(trimmed) {
+		return trimmed
+	}
+	return filepath.Clean(filepath.Join(baseDir, trimmed))
 }

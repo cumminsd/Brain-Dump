@@ -106,3 +106,45 @@ flowchart LR
   - `WorkspaceService.SetDirtyBuffer` validates buffer size (`maxDirtyBufferBytes = 16 MiB`) and path guards (rejecting `assets/` and non-existent `events/`), updates dirty-buffer tracking for asset pruning, and records unsaved edits to `.braindump/wal/` via `wal.Journal.RecordBuffer`.
   - `WorkspaceService.SaveNote` records a pre-save WAL buffer, performs `WriteFileAtomic`, and clears the journal entry via `wal.Journal.AckSaved`.
 - **Follow-Up Items:** Pre-existing refactoring and edge-case items noted during the 360° review are tracked in [`docs/reviews/360-go-migration-followup.md`](reviews/360-go-migration-followup.md).
+
+---
+
+## 6. Consolidated Storage Layout & Host Portability
+
+Brain Dump separates **portable workspace state** (Minds, settings, and the Mind registry) from **machine-local / regenerable state** so backing up `<DefaultMindsDir>/` captures everything needed to restore your workspace on another machine or drive.
+
+```mermaid
+flowchart TD
+    subgraph MINDS["&lt;DefaultMindsDir&gt;/ (Back Up This Folder)"]
+        M1["&lt;MindName&gt;/ (.md, events/, assets/, .braindump/)"]
+        SYS[".braindump/"]
+        SET["settings.json<br/>(AppSettingsStore)"]
+        REG["minds-registry.json<br/>(relative paths inside DefaultMindsDir)"]
+        SYS --> SET
+        SYS --> REG
+    end
+
+    subgraph APPDATA["&lt;AppDataDir&gt;/ (Machine-Local &amp; Regenerable)"]
+        SEC["secrets.json (OS keychain-sealed)"]
+        UIS["ui-session.json (window layouts)"]
+        MOD["models/ (embedding &amp; Whisper weights)"]
+        LOG["logs/ (braindump.log)"]
+        UPD["updates/ (staged release artifacts)"]
+    end
+
+    APPDATA -.->|"One-time startup migration<br/>if missing at target"| SYS
+```
+
+- **Consolidated Configuration (`<DefaultMindsDir>/.braindump/`):**
+  - [`config.AppSettingsStore`](../internal/config/settings.go) persists `settings.json` and [`mind.NewConsolidatedFileRegistryStore`](../internal/mind/adapters.go) persists `minds-registry.json` inside `<DefaultMindsDir>/.braindump/`.
+  - [`mind.Service.ListMinds`](../internal/mind/service.go) skips dot-prefixed subdirectories (including `.braindump`), so `<DefaultMindsDir>/.braindump` is never treated as a Mind.
+- **Portable Relative Registry Paths ([`internal/mind/adapters.go`](../internal/mind/adapters.go)):**
+  - When initialized with `baseMindsDir` (`cfg.DefaultMindsDir`), `FileRegistryStore.Save` normalizes `ActiveRootDir` and each `RegistryEntry.RootDir` inside `<DefaultMindsDir>` to relative paths (`relativizeToBaseDir`), and `FileRegistryStore.Load` resolves them back to absolute paths (`resolveFromBaseDir`). Minds located outside `<DefaultMindsDir>` retain absolute paths.
+- **Host-Specific Path Sanitization ([`internal/config/settings.go`](../internal/config/settings.go)):**
+  - [`config.SanitizeAppSettingsHostPaths`](../internal/config/settings.go) (invoked by [`WorkspaceService.GetAppSettings`](../internal/bootstrap/workspace_service.go)) clears `LastPDFExportDir` if the directory does not exist on the current host and filters `Preferences.ExternalAppOverrides` to entries whose executable path exists on disk or resolves via `exec.LookPath`.
+- **Machine-Local & Regenerable Files (`<AppDataDir>/`):**
+  - `secrets.json` (keychain-sealed secrets), `ui-session.json` (window geometries/session state), `models/` (downloaded model weights), `logs/`, and `updates/` remain in `<AppDataDir>/`.
+- **One-Time Startup Migration:**
+  - On startup, [`mind.MigrateRegistryIfMissing`](../internal/mind/adapters.go) (called in [`main.go`](../main.go)) and [`config.MigrateSettingsIfMissing`](../internal/config/settings.go) (called in [`internal/bootstrap/container.go`](../internal/bootstrap/container.go) and `loadLocalEmbeddingModel` in [`main.go`](../main.go)) copy `minds-registry.json` and `settings.json` from `<AppDataDir>/` to `<DefaultMindsDir>/.braindump/` when the target file does not yet exist.
+- **Do Not Use Third-Party Live-Sync Folders:**
+  - Users are warned in [`SyncSettingsModal.tsx`](../frontend/src/features/SyncSettingsModal.tsx) (`data-testid="sync-live-sync-warning"`) and documentation **not** to place `<DefaultMindsDir>/` inside third-party live-sync folders (OneDrive, Dropbox, iCloud, Google Drive). Live-sync tools can corrupt SQLite caches and cause conflicting `settings.json` / `minds-registry.json` writes; use Brain Dump's built-in per-Mind sync instead.

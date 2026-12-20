@@ -99,3 +99,57 @@ func TestAppSettingsStore_MigratesLegacyActiveTxtFiles(t *testing.T) {
 		t.Fatalf("expected legacy %s to be removed after migration, err=%v", whActive, err)
 	}
 }
+
+func TestMigrateSettingsIfMissing_AndSanitizeHostPaths(t *testing.T) {
+	t.Parallel()
+	legacyDir := t.TempDir()
+	targetDir := t.TempDir()
+	validDir := t.TempDir()
+	validExe := filepath.Join(t.TempDir(), "custom-viewer")
+	if err := os.WriteFile(validExe, []byte("#!/bin/sh\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+
+	legacyStore := NewAppSettingsStore(legacyDir)
+	if _, err := legacyStore.Update(func(s *AppSettings) {
+		s.SemanticModelID = "bge-small-en-v1.5"
+		s.LastPDFExportDir = "/nonexistent/legacy/pdf/dir"
+		s.Preferences = &UIPreferences{
+			ExternalAppOverrides: map[string]string{
+				"images": validExe,
+				"pdfs":   "/nonexistent/legacy/pdf-viewer",
+			},
+		}
+	}); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := MigrateSettingsIfMissing(legacyDir, targetDir); err != nil {
+		t.Fatalf("MigrateSettingsIfMissing: %v", err)
+	}
+	targetStore := NewAppSettingsStore(targetDir)
+	loaded, err := targetStore.Load()
+	if err != nil {
+		t.Fatalf("Load migrated target: %v", err)
+	}
+	if loaded.SemanticModelID != "bge-small-en-v1.5" {
+		t.Fatalf("expected migrated SemanticModelID, got %+v", loaded)
+	}
+
+	sanitized := SanitizeAppSettingsHostPaths(loaded)
+	if sanitized.LastPDFExportDir != "" {
+		t.Fatalf("expected nonexistent LastPDFExportDir cleared, got %q", sanitized.LastPDFExportDir)
+	}
+	if sanitized.Preferences.ExternalAppOverrides["images"] != validExe {
+		t.Fatalf("expected existing override kept, got %+v", sanitized.Preferences.ExternalAppOverrides)
+	}
+	if _, ok := sanitized.Preferences.ExternalAppOverrides["pdfs"]; ok {
+		t.Fatalf("expected nonexistent override removed, got %+v", sanitized.Preferences.ExternalAppOverrides)
+	}
+
+	// Valid LastPDFExportDir is preserved.
+	loaded.LastPDFExportDir = validDir
+	if got := SanitizeAppSettingsHostPaths(loaded); got.LastPDFExportDir != validDir {
+		t.Fatalf("expected valid LastPDFExportDir %q preserved, got %q", validDir, got.LastPDFExportDir)
+	}
+}

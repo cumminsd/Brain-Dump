@@ -420,6 +420,17 @@ export function SyncSettingsPanel({
               <option value="azure">Azure Blob</option>
               <option value="git">GitHub</option>
             </select>
+            <div
+              data-testid="sync-live-sync-warning"
+              style={{
+                fontSize: "11px",
+                lineHeight: "1.4",
+                color: "var(--bd-text-muted, #abb2bf)",
+                marginTop: "2px",
+              }}
+            >
+              Do not place your Minds folder inside third-party live-sync folders (OneDrive, Dropbox, iCloud, Google Drive) — use Brain Dump&apos;s built-in sync above to avoid database and settings conflicts.
+            </div>
           </div>
 
           {meta ? (

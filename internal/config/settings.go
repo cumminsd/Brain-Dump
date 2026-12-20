@@ -5,9 +5,12 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"sync"
+
+	"github.com/darin/braindump/internal/fsutil"
 )
 
 // SettingsFileName is the unified device-local settings file inside AppDataDir.
@@ -182,9 +185,68 @@ func (s *AppSettingsStore) saveLocked(cfg AppSettings) error {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("close temp settings file: %w", err)
 	}
-	if err := os.Rename(tmpPath, s.path); err != nil {
+	if err := fsutil.RenameWithRetry(tmpPath, s.path); err != nil {
 		_ = os.Remove(tmpPath)
 		return fmt.Errorf("replace %s: %w", s.path, err)
 	}
 	return nil
+}
+
+// MigrateSettingsIfMissing copies <legacyDir>/settings.json into <targetDir>/settings.json
+// when the target file does not exist yet.
+func MigrateSettingsIfMissing(legacyDir, targetDir string) error {
+	cleanLegacy := strings.TrimSpace(legacyDir)
+	cleanTarget := strings.TrimSpace(targetDir)
+	if cleanLegacy == "" || cleanTarget == "" || filepath.Clean(cleanLegacy) == filepath.Clean(cleanTarget) {
+		return nil
+	}
+	targetPath := filepath.Join(cleanTarget, SettingsFileName)
+	if _, err := os.Stat(targetPath); err == nil {
+		return nil
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	legacyPath := filepath.Join(cleanLegacy, SettingsFileName)
+	if _, err := os.Stat(legacyPath); errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	loaded, err := NewAppSettingsStore(cleanLegacy).Load()
+	if err != nil {
+		return err
+	}
+	return NewAppSettingsStore(cleanTarget).saveLocked(loaded)
+}
+
+// SanitizeAppSettingsHostPaths clears machine-specific paths that do not exist on the
+// current host so restored backups fall back gracefully to defaults.
+func SanitizeAppSettingsHostPaths(s AppSettings) AppSettings {
+	if cleanDir := strings.TrimSpace(s.LastPDFExportDir); cleanDir != "" {
+		if st, err := os.Stat(cleanDir); err != nil || !st.IsDir() {
+			s.LastPDFExportDir = ""
+		}
+	}
+	if s.Preferences != nil && len(s.Preferences.ExternalAppOverrides) > 0 {
+		filtered := make(map[string]string, len(s.Preferences.ExternalAppOverrides))
+		for k, appPath := range s.Preferences.ExternalAppOverrides {
+			trimmed := strings.TrimSpace(appPath)
+			if trimmed == "" {
+				continue
+			}
+			if _, err := os.Stat(trimmed); err == nil {
+				filtered[k] = trimmed
+				continue
+			}
+			if _, err := exec.LookPath(trimmed); err == nil {
+				filtered[k] = trimmed
+			}
+		}
+		prefsCopy := *s.Preferences
+		if len(filtered) == 0 {
+			prefsCopy.ExternalAppOverrides = nil
+		} else {
+			prefsCopy.ExternalAppOverrides = filtered
+		}
+		s.Preferences = &prefsCopy
+	}
+	return s
 }
