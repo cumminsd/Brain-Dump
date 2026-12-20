@@ -16,6 +16,9 @@ import * as session$0 from "../session/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
 import * as sync$0 from "../sync/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
+import * as todos$0 from "../todos/models.js";
 
 /**
  * AISettingsDTO stores non-secret AI/STT/audio configuration for a Mind.
@@ -139,6 +142,39 @@ export interface NoteDocument {
     "content": string;
     "isEvent": boolean;
     "isVirtual"?: boolean;
+}
+
+/**
+ * QueryBlockResult contains the parsed spec and matching todos or notes for a query block.
+ */
+export interface QueryBlockResult {
+    "spec": QueryBlockSpec;
+    "todos": todos$0.Todo[] | null;
+    "notes": QueryNoteResult[] | null;
+}
+
+/**
+ * QueryBlockSpec represents the parsed DSL options from a `query` or `tasks` fenced code block.
+ */
+export interface QueryBlockSpec {
+    "from": string;
+    "status": string;
+    "category"?: string;
+    "priority"?: string;
+    "folder"?: string;
+    "search"?: string;
+    "limit": number;
+    "title"?: string;
+}
+
+/**
+ * QueryNoteResult represents a note or event item returned by ExecuteQueryBlock.
+ */
+export interface QueryNoteResult {
+    "path": string;
+    "title": string;
+    "snippet"?: string;
+    "matchType"?: string;
 }
 
 /**

@@ -152,4 +152,60 @@ describe("useNoteBuffers", () => {
 
     expect(result.current.noteBuffers["notes/a.md"]).toBe("# A\n\nUser typed first");
   });
+
+  it("debounces 150ms WAL setDirtyBuffer calls and cancels them on reset or unmount", async () => {
+    vi.useFakeTimers();
+    const saveNote = vi.fn().mockResolvedValue(undefined);
+    const setDirtyBuffer = vi.fn().mockRejectedValue(new Error("wal disk full"));
+    const onError = vi.fn();
+    const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+
+    const { result, unmount } = renderHook(() =>
+      useNoteBuffers({
+        readNote: vi.fn(),
+        saveNote,
+        setDirtyBuffer,
+        onError,
+      }),
+    );
+
+    act(() => {
+      result.current.handleNoteChange("notes/a.md", "draft 1");
+      result.current.handleNoteChange("notes/a.md", "draft 2");
+    });
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(150);
+    });
+    expect(setDirtyBuffer).toHaveBeenCalledTimes(1);
+    expect(setDirtyBuffer).toHaveBeenCalledWith("notes/a.md", "draft 2", true);
+    expect(onError).not.toHaveBeenCalled();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(350);
+    });
+    expect(saveNote).toHaveBeenCalledTimes(1);
+
+    // Resetting buffers cancels pending WAL timer.
+    act(() => {
+      result.current.handleNoteChange("notes/b.md", "draft b");
+      result.current.resetNoteBuffers();
+    });
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(setDirtyBuffer).toHaveBeenCalledTimes(1);
+
+    // Unmount cancels pending WAL timer.
+    act(() => {
+      result.current.handleNoteChange("notes/c.md", "draft c");
+    });
+    unmount();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(200);
+    });
+    expect(setDirtyBuffer).toHaveBeenCalledTimes(1);
+
+    errSpy.mockRestore();
+  });
 });

@@ -43,6 +43,15 @@ export interface EventRecord {
 }
 
 /**
+ * EventRecordingMetadata summarizes audio attachments and transcript data for an Event note.
+ */
+export interface EventRecordingMetadata {
+    "audioPaths": string[] | null;
+    "transcriptSpeakers": string[] | null;
+    "transcriptText": string;
+}
+
+/**
  * RescheduleResult describes an atomic Event timestamp reschedule.
  */
 export interface RescheduleResult {

@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -22,6 +24,7 @@ import (
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/durability/history"
 	"github.com/darin/braindump/internal/durability/trash"
+	"github.com/darin/braindump/internal/durability/wal"
 	"github.com/darin/braindump/internal/events"
 	"github.com/darin/braindump/internal/health"
 	"github.com/darin/braindump/internal/index"
@@ -59,6 +62,8 @@ type ExplorerFile struct {
 	IsProtectedEvents bool     `json:"isProtectedEvents,omitempty"`
 	Title             string   `json:"title,omitempty"`
 	Category          string   `json:"category,omitempty"`
+	EventDate         string   `json:"eventDate,omitempty"`
+	EventTime         string   `json:"eventTime,omitempty"`
 	Aliases           []string `json:"aliases,omitempty"`
 }
 
@@ -148,6 +153,8 @@ type WorkspaceService struct {
 	activityMu          stdsync.Mutex
 	activitySeq         uint64
 	activeActivities    []activityEntry
+	walMu               stdsync.Mutex
+	walJournals         map[string]*wal.Journal
 }
 
 type activityEntry struct {
@@ -644,13 +651,26 @@ func (s *WorkspaceService) listFilesForMind(ctx context.Context, active *mind.Mi
 				}
 			}
 		}
+		var eventDate string
+		var eventTime string
+		if strings.HasPrefix(clean, "events/") && strings.HasSuffix(strings.ToLower(clean), ".md") {
+			if ts, ok := mdmeta.ParseEventTimestampFromPath(clean); ok {
+				eventDate = ts.Format("2006-01-02")
+				eventTime = ts.Format("15:04")
+			}
+			if category != "" {
+				category = mdmeta.NormalizeEventCategory(category)
+			}
+		}
 		out = append(out, ExplorerFile{
-			Path:     clean,
-			Name:     path.Base(clean),
-			IsDir:    false,
-			Title:    title,
-			Category: category,
-			Aliases:  aliases,
+			Path:      clean,
+			Name:      path.Base(clean),
+			IsDir:     false,
+			Title:     title,
+			Category:  category,
+			EventDate: eventDate,
+			EventTime: eventTime,
+			Aliases:   aliases,
 		})
 	}
 	if dirs, dirErr := active.FS.ListDirs(ctx); dirErr == nil {
@@ -939,8 +959,10 @@ func (s *WorkspaceService) ImportLocalFiles(ctx context.Context, paths []string)
 	return s.assets.importLocalFiles(ctx, active, paths)
 }
 
+const maxDirtyBufferBytes = 16 * 1024 * 1024
+
 // SetDirtyBuffer records or clears an unsaved editor buffer for the active Mind so
-// orphan asset pruning protects assets referenced by in-progress edits.
+// orphan asset pruning protects assets referenced by in-progress edits and WAL protects against crashes.
 func (s *WorkspaceService) SetDirtyBuffer(ctx context.Context, relPath string, content string, dirty bool) error {
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
@@ -950,7 +972,29 @@ func (s *WorkspaceService) SetDirtyBuffer(ctx context.Context, relPath string, c
 	if err != nil {
 		return err
 	}
+	if strings.HasPrefix(clean, "assets/") {
+		return errors.New("assets/ cannot be edited as markdown buffers")
+	}
+	if dirty {
+		if len(content) > maxDirtyBufferBytes {
+			return fmt.Errorf("dirty buffer exceeds maximum allowed size (%d bytes)", maxDirtyBufferBytes)
+		}
+		if strings.HasPrefix(clean, "events/") {
+			if _, statErr := active.FS.ReadFile(ctx, clean); statErr != nil {
+				return errors.New("events must be created via QuickCapture or CreateEvent")
+			}
+		}
+	}
 	s.assets.setDirtyBuffer(active.Manifest.MindID, clean, content, dirty)
+	if dirty {
+		if journal, walErr := s.ensureWALJournal(active); walErr == nil {
+			if _, recErr := journal.RecordBuffer(ctx, clean, []byte(content)); recErr != nil {
+				s.logger.Warn("WAL record dirty buffer failed", "mindId", active.Manifest.MindID, "path", clean, "error", recErr)
+			}
+		} else {
+			s.logger.Warn("WAL init failed for dirty buffer", "mindId", active.Manifest.MindID, "error", walErr)
+		}
+	}
 	return nil
 }
 
@@ -1159,9 +1203,25 @@ func (s *WorkspaceService) SaveNote(ctx context.Context, relPath string, content
 		}
 		scope = ports.WriteScopeEventEngine
 	}
-	if err := active.FS.WriteFileAtomic(ctx, clean, []byte(content), scope); err != nil {
+	payload := []byte(content)
+	var walJournal *wal.Journal
+	if journal, walErr := s.ensureWALJournal(active); walErr == nil {
+		walJournal = journal
+		if _, recErr := walJournal.RecordBuffer(ctx, clean, payload); recErr != nil {
+			s.logger.Warn("WAL pre-save record failed", "mindId", active.Manifest.MindID, "path", clean, "error", recErr)
+		}
+	} else {
+		s.logger.Warn("WAL init failed before save", "mindId", active.Manifest.MindID, "error", walErr)
+	}
+	if err := active.FS.WriteFileAtomic(ctx, clean, payload, scope); err != nil {
 		s.logger.Error("save note write failed", "mindId", active.Manifest.MindID, "path", clean, "error", err)
 		return err
+	}
+	if walJournal != nil {
+		sum := sha256.Sum256(payload)
+		if _, ackErr := walJournal.AckSaved(ctx, clean, hex.EncodeToString(sum[:])); ackErr != nil {
+			s.logger.Warn("WAL ack after save failed", "mindId", active.Manifest.MindID, "path", clean, "error", ackErr)
+		}
 	}
 	if histSvc, histErr := s.ensureHistoryService(active); histErr == nil {
 		if _, _, snapErr := histSvc.CaptureSnapshot(ctx, clean, []byte(content)); snapErr != nil {
@@ -1974,6 +2034,23 @@ func (s *WorkspaceService) ExecuteObsidianMigration(ctx context.Context, sourceD
 	return s.migration.execute(ctx, sourceDir, mindName, scratchDecisions, s.createMindRecord)
 }
 
+func (s *WorkspaceService) ensureWALJournal(active *mind.Mind) (*wal.Journal, error) {
+	s.walMu.Lock()
+	defer s.walMu.Unlock()
+	if s.walJournals == nil {
+		s.walJournals = make(map[string]*wal.Journal)
+	}
+	if j, ok := s.walJournals[active.Manifest.MindID]; ok {
+		return j, nil
+	}
+	j, err := wal.NewJournal(active.FS, s.clock)
+	if err != nil {
+		return nil, err
+	}
+	s.walJournals[active.Manifest.MindID] = j
+	return j, nil
+}
+
 func (s *WorkspaceService) ensureHistoryService(active *mind.Mind) (*history.Service, error) {
 	s.historyMu.Lock()
 	defer s.historyMu.Unlock()
@@ -1989,6 +2066,10 @@ func (s *WorkspaceService) ensureHistoryService(active *mind.Mind) (*history.Ser
 }
 
 func (s *WorkspaceService) closeAllHistoryServices() error {
+	s.walMu.Lock()
+	clear(s.walJournals)
+	s.walMu.Unlock()
+
 	s.historyMu.Lock()
 	services := make([]*history.Service, 0, len(s.historyServices))
 	for id, svc := range s.historyServices {

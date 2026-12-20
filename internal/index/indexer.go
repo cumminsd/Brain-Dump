@@ -822,6 +822,44 @@ ORDER BY l.line_number ASC, l.id ASC`
 	return out, rows.Err()
 }
 
+// GetOutgoingLinkTargets returns distinct non-embed target paths linked from any of sourcePaths.
+func (idx *Indexer) GetOutgoingLinkTargets(ctx context.Context, sourcePaths []string) ([]string, error) {
+	if len(sourcePaths) == 0 {
+		return nil, nil
+	}
+	args := make([]any, 0, len(sourcePaths))
+	for _, p := range sourcePaths {
+		norm, err := normalizeQueryTarget(p)
+		if err != nil {
+			continue
+		}
+		args = append(args, norm)
+	}
+	if len(args) == 0 {
+		return nil, nil
+	}
+	placeholders := strings.Repeat("?,", len(args))
+	placeholders = placeholders[:len(placeholders)-1]
+	q := `SELECT DISTINCT target_path FROM links WHERE is_embed = 0 AND source_path IN (` + placeholders + `)`
+	rows, err := idx.store.db.QueryContext(ctx, q, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	var targets []string
+	for rows.Next() {
+		var t string
+		if scanErr := rows.Scan(&t); scanErr != nil {
+			return nil, scanErr
+		}
+		if t != "" {
+			targets = append(targets, t)
+		}
+	}
+	return targets, rows.Err()
+}
+
 func (idx *Indexer) GetIncomingLinks(ctx context.Context, targetPath string) ([]LinkRecord, error) {
 	norm, err := normalizeQueryTarget(targetPath)
 	if err != nil {

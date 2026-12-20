@@ -248,6 +248,45 @@ export interface WorkspaceGateway {
     dueDate: string,
   ) => Promise<BackendTodo>;
   searchNotes(query: string): Promise<LeftPanelSearchHit[]>;
+  executeQueryBlock?: (
+    code: string,
+    language: string,
+  ) => Promise<{
+    spec: {
+      from: "notes" | "todos" | "events" | "all";
+      status: "open" | "completed" | "all";
+      category?: string;
+      priority?: string;
+      folder?: string;
+      search?: string;
+      limit: number;
+      title?: string;
+    };
+    todos: BackendTodo[];
+    notes: Array<{ path: string; title: string; snippet?: string; matchType?: string }>;
+  }>;
+  applyFrontmatter?: (
+    markdown: string,
+    entries: Array<{ key: string; value: string }>,
+  ) => Promise<string>;
+  renameTranscriptSpeaker?: (
+    markdown: string,
+    oldName: string,
+    newName: string,
+  ) => Promise<string>;
+  upsertEventSummary?: (markdown: string, summaryText: string) => Promise<string>;
+  getEventCard?: (
+    eventPath: string,
+    liveMarkdown?: string,
+  ) => Promise<{
+    id: string;
+    path: string;
+    title: string;
+    category?: string;
+    createdAt: string;
+    body: string;
+  }>;
+  setDirtyBuffer?: (relPath: string, content: string, dirty: boolean) => Promise<void>;
   rescheduleEvent?: (
     oldEventPath: string,
     newOccurredAtISO: string,
@@ -530,6 +569,27 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [historyByUri, setHistoryByUri] = useState<Record<string, FileHistorySnapshot[]>>({});
   const [trashOpen, setTrashOpen] = useState(false);
   const [trashItems, setTrashItems] = useState<TrashItemEntry[]>([]);
+  const queryRefreshListenersRef = useRef<Set<() => void>>(new Set());
+  const queryRefreshTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const scheduleQueryRefresh = useCallback(() => {
+    if (queryRefreshTimerRef.current) {
+      clearTimeout(queryRefreshTimerRef.current);
+    }
+    queryRefreshTimerRef.current = setTimeout(() => {
+      queryRefreshTimerRef.current = null;
+      for (const listener of queryRefreshListenersRef.current) {
+        listener();
+      }
+    }, 300);
+  }, []);
+  useEffect(() => {
+    return () => {
+      if (queryRefreshTimerRef.current) {
+        clearTimeout(queryRefreshTimerRef.current);
+        queryRefreshTimerRef.current = null;
+      }
+    };
+  }, []);
   const [trashLoading, setTrashLoading] = useState(false);
   const [mindHealthOpen, setMindHealthOpen] = useState(false);
   const [mindHealthReport, setMindHealthReport] = useState<MindHealthReport | null>(null);
@@ -809,6 +869,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   } = useNoteBuffers({
     readNote: workspaceGateway?.readNote,
     saveNote: workspaceGateway?.saveNote,
+    setDirtyBuffer: workspaceGateway?.setDirtyBuffer,
     onError: setError,
     onEventSaved: () => setDailyNotesByDate({}),
     onAfterSave: () => afterSaveRef.current?.(),
@@ -1346,6 +1407,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       }
       setDailyNotesByDate({});
       void refreshWorkspaceFilesAndTodos();
+      scheduleQueryRefresh();
       for (const uri of openTabUrisRef.current) {
         void refreshBacklinksRef.current?.(uri);
       }
@@ -1587,12 +1649,37 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
   const loadEventCard = useCallback(
     async (eventPath: string): Promise<DailyEventEntry | null> => {
       const liveContent = noteBuffersRef.current[eventPath];
-      let content = typeof liveContent === "string" ? liveContent : undefined;
-      if (content === undefined) {
+      const hasLive = typeof liveContent === "string";
+      if (!hasLive) {
         const cached = eventCardCacheRef.current[eventPath];
         if (cached) {
           return cached;
         }
+      }
+      if (workspaceGateway?.getEventCard) {
+        try {
+          const card = await workspaceGateway.getEventCard(eventPath, hasLive ? liveContent : "");
+          const eventTodos = todosBySourcePathRef.current.get(eventPath);
+          const entry: DailyEventEntry = {
+            id: card.id || eventPath,
+            path: card.path || eventPath,
+            title: card.title || eventPath,
+            category: card.category,
+            createdAt: card.createdAt,
+            body: card.body,
+            todos: eventTodos && eventTodos.length > 0 ? eventTodos : undefined,
+          };
+          if (!hasLive) {
+            eventCardCacheRef.current[eventPath] = entry;
+          }
+          return entry;
+        } catch (err: unknown) {
+          console.error(`Failed to load event card for ${eventPath}:`, err);
+          return null;
+        }
+      }
+      let content = hasLive ? liveContent : undefined;
+      if (content === undefined) {
         if (!workspaceGateway) {
           return null;
         }
@@ -1623,7 +1710,9 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         body,
         todos: eventTodos && eventTodos.length > 0 ? eventTodos : undefined,
       };
-      eventCardCacheRef.current[eventPath] = entry;
+      if (!hasLive) {
+        eventCardCacheRef.current[eventPath] = entry;
+      }
       return entry;
     },
     [workspaceGateway],
@@ -1975,18 +2064,25 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       reg.registerCodeBlockRenderer(lang, base.resolveRenderer(lang));
     }
     const queryProvider: QueryDataProvider = {
-      listFiles: () => workspaceGateway.listFiles(),
-      listTodos: async (filterMode) => {
-        const rows = await workspaceGateway.listTodos(filterMode);
-        return rows.map(mapBackendTodoToItem);
+      executeQuery: async (code, language) => {
+        if (!workspaceGateway.executeQueryBlock) {
+          throw new Error("Live query provider is not connected.");
+        }
+        const res = await workspaceGateway.executeQueryBlock(code, language);
+        return {
+          spec: res.spec,
+          todos: (res.todos ?? []).map(mapBackendTodoToItem),
+          notes: res.notes ?? [],
+        };
       },
-      searchNotes: (q) => workspaceGateway.searchNotes(q),
-      readNote: (relPath) => workspaceGateway.readNote(relPath),
-      resolveWikiLink: workspaceGateway.resolveWikiLink
-        ? (target) => workspaceGateway.resolveWikiLink!(target)
-        : undefined,
       toggleTodo: (todoId, completed) => handleToggleTodo(todoId, completed),
       openUri: (uri, title) => queueOpenUri(uri, title),
+      subscribeRefresh: (listener) => {
+        queryRefreshListenersRef.current.add(listener);
+        return () => {
+          queryRefreshListenersRef.current.delete(listener);
+        };
+      },
     };
     const QueryRenderer = (props: CodeBlockRendererProps) => (
       <QueryBlock {...props} provider={queryProvider} />
@@ -2147,6 +2243,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       });
       setDailyNotesByDate({});
       void refreshWorkspaceFilesAndTodos();
+      scheduleQueryRefresh();
       const otherLoaded = Object.keys(loadedNotesRef.current).filter(
         (p) => p !== oldPath && p !== newPath && pendingSavesRef.current[p] === undefined,
       );
@@ -2219,7 +2316,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
         }),
       );
     },
-    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+    [refreshWorkspaceFilesAndTodos, scheduleQueryRefresh, workspaceGateway],
   );
 
   const handleCreateFolder = useCallback(
@@ -2230,7 +2327,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       await workspaceGateway.createFolder(relDir);
       await refreshWorkspaceFilesAndTodos();
     },
-    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+    [refreshWorkspaceFilesAndTodos, scheduleQueryRefresh, workspaceGateway],
   );
 
   const handleDeleteFolder = useCallback(
@@ -2258,7 +2355,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       setDailyNotesByDate({});
       await refreshWorkspaceFilesAndTodos();
     },
-    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+    [refreshWorkspaceFilesAndTodos, scheduleQueryRefresh, workspaceGateway],
   );
 
   const handleMergeNotes = useCallback(
@@ -2269,7 +2366,7 @@ function base64ToArrayBuffer(b64: string): ArrayBuffer {
       await workspaceGateway.mergeNotes(sourcePath, targetPath);
       await refreshWorkspaceFilesAndTodos();
     },
-    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+    [refreshWorkspaceFilesAndTodos, scheduleQueryRefresh, workspaceGateway],
   );
 
 /** Prepends `!` to dropped `[[asset]]` links when a renderer exists for the file type. */
@@ -2435,7 +2532,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         mode: detectDocumentKind(imported.relPath) !== "unsupported" ? ("embed" as const) : ("link" as const),
       };
     },
-    [refreshWorkspaceFilesAndTodos, workspaceGateway],
+    [refreshWorkspaceFilesAndTodos, scheduleQueryRefresh, workspaceGateway],
   );
 
   const handleClipboardError = useCallback((err: unknown) => {
@@ -2622,10 +2719,21 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         throw new Error("AI summarize returned an empty summary");
       }
       const current =
+        noteBuffersRef.current[eventPath] ??
         noteBuffers[eventPath] ??
         (workspaceGateway.readNote ? (await workspaceGateway.readNote(eventPath)).content : "");
-      const nextMarkdown = upsertEventSummary(current, summary);
-      if (nextMarkdown !== current) {
+      let nextMarkdown = workspaceGateway.upsertEventSummary
+        ? await workspaceGateway.upsertEventSummary(current, summary)
+        : upsertEventSummary(current, summary);
+      const latestAfterAwait = noteBuffersRef.current[eventPath];
+      if (
+        workspaceGateway.upsertEventSummary &&
+        typeof latestAfterAwait === "string" &&
+        latestAfterAwait !== current
+      ) {
+        nextMarkdown = await workspaceGateway.upsertEventSummary(latestAfterAwait, summary);
+      }
+      if (nextMarkdown !== (latestAfterAwait ?? current)) {
         handleNoteChange(eventPath, nextMarkdown);
       }
     },
@@ -2872,10 +2980,36 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           onRenameTranscriptSpeaker={
             isEventTab
               ? (oldName, newName) => {
-                  const nextMarkdown = renameTranscriptSpeaker(value, oldName, newName);
-                  if (nextMarkdown !== value) {
-                    handleNoteChange(tab.uri, nextMarkdown);
-                  }
+                  const applyRename = async () => {
+                    try {
+                      let nextMarkdown = workspaceGateway?.renameTranscriptSpeaker
+                        ? await workspaceGateway.renameTranscriptSpeaker(value, oldName, newName)
+                        : renameTranscriptSpeaker(value, oldName, newName);
+                      const latestAfterAwait = noteBuffersRef.current[tab.uri];
+                      if (
+                        workspaceGateway?.renameTranscriptSpeaker &&
+                        typeof latestAfterAwait === "string" &&
+                        latestAfterAwait !== value
+                      ) {
+                        nextMarkdown = await workspaceGateway.renameTranscriptSpeaker(
+                          latestAfterAwait,
+                          oldName,
+                          newName,
+                        );
+                      }
+                      if (nextMarkdown !== (latestAfterAwait ?? value)) {
+                        handleNoteChange(tab.uri, nextMarkdown);
+                      }
+                    } catch (err: unknown) {
+                      console.error(`Failed to rename transcript speaker for ${tab.uri}:`, err);
+                      setError(
+                        err instanceof Error
+                          ? err.message
+                          : `Failed to rename transcript speaker for ${tab.uri}`,
+                      );
+                    }
+                  };
+                  void applyRename();
                 }
               : undefined
           }
@@ -2883,29 +3017,50 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           onChangeEventCategory={
             isEventTab && eventFm
               ? (nextCategory) => {
-                  const nextEntries = eventFm.entries.filter((e) => e.key.toLowerCase() !== "category");
-                  const createdIdx = nextEntries.findIndex((e) => e.key.toLowerCase() === "created_at");
-                  const catEntry = { key: "category", value: nextCategory };
-                  if (createdIdx >= 0) {
-                    nextEntries.splice(createdIdx + 1, 0, catEntry);
-                  } else {
-                    nextEntries.push(catEntry);
-                  }
-                  const nextMarkdown = applyFrontmatter(value, nextEntries);
-                  delete eventCardCacheRef.current[tab.uri];
-                  handleNoteChange(tab.uri, nextMarkdown);
-                  if (workspaceGateway?.saveNote) {
-                    void workspaceGateway
-                      .saveNote(tab.uri, nextMarkdown)
-                      .then(() => {
+                  const applyCategory = async () => {
+                    try {
+                      const buildEntries = (md: string) => {
+                        const baseEntries = (
+                          md === value ? eventFm.entries : parseFrontmatter(md).entries
+                        ).filter((e) => e.key.toLowerCase() !== "category");
+                        const createdIdx = baseEntries.findIndex(
+                          (e) => e.key.toLowerCase() === "created_at",
+                        );
+                        const catEntry = { key: "category", value: nextCategory };
+                        if (createdIdx >= 0) {
+                          baseEntries.splice(createdIdx + 1, 0, catEntry);
+                        } else {
+                          baseEntries.push(catEntry);
+                        }
+                        return baseEntries;
+                      };
+                      let nextMarkdown = workspaceGateway?.applyFrontmatter
+                        ? await workspaceGateway.applyFrontmatter(value, buildEntries(value))
+                        : applyFrontmatter(value, buildEntries(value));
+                      const latestAfterAwait = noteBuffersRef.current[tab.uri];
+                      if (
+                        workspaceGateway?.applyFrontmatter &&
+                        typeof latestAfterAwait === "string" &&
+                        latestAfterAwait !== value
+                      ) {
+                        nextMarkdown = await workspaceGateway.applyFrontmatter(
+                          latestAfterAwait,
+                          buildEntries(latestAfterAwait),
+                        );
+                      }
+                      delete eventCardCacheRef.current[tab.uri];
+                      handleNoteChange(tab.uri, nextMarkdown);
+                      if (workspaceGateway?.saveNote) {
+                        await workspaceGateway.saveNote(tab.uri, nextMarkdown);
                         setDailyNotesByDate({});
-                        return refreshWorkspaceFilesAndTodos();
-                      })
-                      .catch((err: unknown) => {
-                        console.error(`Failed to save event category for ${tab.uri}:`, err);
-                        setError(err instanceof Error ? err.message : `Failed to save ${tab.uri}`);
-                      });
-                  }
+                        await refreshWorkspaceFilesAndTodos();
+                      }
+                    } catch (err: unknown) {
+                      console.error(`Failed to save event category for ${tab.uri}:`, err);
+                      setError(err instanceof Error ? err.message : `Failed to save ${tab.uri}`);
+                    }
+                  };
+                  void applyCategory();
                 }
               : undefined
           }

@@ -59,17 +59,12 @@ export {
 export {
   QueryBlock,
   type QueryBlockProps,
+  type QueryBlockResult,
+  type QueryBlockSpec,
   type QueryDataProvider,
-  type QueryFileItem,
   type QueryNoteResult,
   type QueryTodoItem,
 } from "./QueryBlock";
-export {
-  parseQueryBlockSpec,
-  type ParsedQuerySpec,
-  type QueryFrom,
-  type QueryTodoStatus,
-} from "./queryParser";
 export {
   VegaBlock,
   type VegaBlockProps,

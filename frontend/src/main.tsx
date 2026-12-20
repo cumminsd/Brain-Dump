@@ -100,6 +100,18 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   createStandaloneTodo: (text, category, priority, dueDate) =>
     Call.ByName(`${WORKSPACE_SVC}.CreateStandaloneTodo`, text, category, priority, dueDate),
   searchNotes: (query) => Call.ByName(`${WORKSPACE_SVC}.SearchNotes`, query),
+  executeQueryBlock: (code, language) =>
+    Call.ByName(`${WORKSPACE_SVC}.ExecuteQueryBlock`, code, language),
+  applyFrontmatter: (markdown, entries) =>
+    Call.ByName(`${WORKSPACE_SVC}.ApplyFrontmatter`, markdown, entries),
+  renameTranscriptSpeaker: (markdown, oldName, newName) =>
+    Call.ByName(`${WORKSPACE_SVC}.RenameTranscriptSpeaker`, markdown, oldName, newName),
+  upsertEventSummary: (markdown, summaryText) =>
+    Call.ByName(`${WORKSPACE_SVC}.UpsertEventSummary`, markdown, summaryText),
+  getEventCard: (eventPath, liveMarkdown = "") =>
+    Call.ByName(`${WORKSPACE_SVC}.GetEventCard`, eventPath, liveMarkdown),
+  setDirtyBuffer: (relPath, content, dirty) =>
+    Call.ByName(`${WORKSPACE_SVC}.SetDirtyBuffer`, relPath, content, dirty),
   getBacklinks: (relPath) => Call.ByName(`${WORKSPACE_SVC}.GetBacklinks`, relPath),
   listFileHistory: (relPath) => Call.ByName(`${WORKSPACE_SVC}.ListFileHistory`, relPath),
   restoreFileHistory: (relPath, snapshotID) =>

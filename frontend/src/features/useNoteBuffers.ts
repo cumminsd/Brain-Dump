@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { formatAllMarkdownTables } from "../editor/markdownTable";
 
+const WAL_DEBOUNCE_MS = 150;
+
 export interface UseNoteBuffersOptions {
   readNote?: (relPath: string) => Promise<{ content: string }>;
   saveNote?: (relPath: string, content: string) => Promise<void>;
+  setDirtyBuffer?: (relPath: string, content: string, dirty: boolean) => Promise<void>;
   onError: (msg: string | null) => void;
   onEventSaved?: (relPath: string) => void;
   onAfterSave?: (relPath: string) => Promise<void> | void;
@@ -14,6 +17,7 @@ export interface UseNoteBuffersOptions {
 export function useNoteBuffers({
   readNote,
   saveNote,
+  setDirtyBuffer,
   onError,
   onEventSaved,
   onAfterSave,
@@ -34,6 +38,7 @@ export function useNoteBuffers({
   const pendingSavesRef = useRef<Record<string, string>>({});
   const inFlightSavesRef = useRef<Record<string, string>>({});
   const saveTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
+  const walTimersRef = useRef<Record<string, ReturnType<typeof setTimeout>>>({});
 
   const onErrorRef = useRef(onError);
   onErrorRef.current = onError;
@@ -44,6 +49,10 @@ export function useNoteBuffers({
 
   useEffect(() => {
     const flushPendingSaves = () => {
+      for (const timer of Object.values(walTimersRef.current)) {
+        clearTimeout(timer);
+      }
+      walTimersRef.current = {};
       const timers = saveTimersRef.current;
       for (const timer of Object.values(timers)) {
         clearTimeout(timer);
@@ -132,7 +141,22 @@ export function useNoteBuffers({
       if (saveTimersRef.current[relPath]) {
         clearTimeout(saveTimersRef.current[relPath]);
       }
+      if (setDirtyBuffer) {
+        if (walTimersRef.current[relPath]) {
+          clearTimeout(walTimersRef.current[relPath]);
+        }
+        walTimersRef.current[relPath] = setTimeout(() => {
+          delete walTimersRef.current[relPath];
+          void setDirtyBuffer(relPath, next, true).catch((err: unknown) => {
+            console.error(`WAL dirty buffer sync failed for ${relPath}:`, err);
+          });
+        }, WAL_DEBOUNCE_MS);
+      }
       saveTimersRef.current[relPath] = setTimeout(() => {
+        if (walTimersRef.current[relPath]) {
+          clearTimeout(walTimersRef.current[relPath]);
+          delete walTimersRef.current[relPath];
+        }
         delete saveTimersRef.current[relPath];
         delete pendingSavesRef.current[relPath];
         const formatted = formatAllMarkdownTables(next);
@@ -207,10 +231,14 @@ export function useNoteBuffers({
           });
       }, 500);
     },
-    [readNote, saveNote],
+    [readNote, saveNote, setDirtyBuffer],
   );
 
   const resetNoteBuffers = useCallback(() => {
+    for (const timer of Object.values(walTimersRef.current)) {
+      clearTimeout(timer);
+    }
+    walTimersRef.current = {};
     for (const timer of Object.values(saveTimersRef.current)) {
       clearTimeout(timer);
     }

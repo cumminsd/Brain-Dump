@@ -30,6 +30,9 @@ import * as events$0 from "../events/models.js";
 import * as health$0 from "../health/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
+import * as mdmeta$0 from "../mdmeta/models.js";
+// eslint-disable-next-line @typescript-eslint/ban-ts-comment
+// @ts-ignore: Unused imports
 import * as plugins$0 from "../plugins/models.js";
 // eslint-disable-next-line @typescript-eslint/ban-ts-comment
 // @ts-ignore: Unused imports
@@ -75,6 +78,20 @@ export function AISummarize(text: string, extractTodos: boolean): $CancellablePr
  */
 export function ActiveRecordingPaths(): $CancellablePromise<string[] | null> {
     return $Call.ByID(1353127587);
+}
+
+/**
+ * ApplyFrontmatter replaces leading YAML frontmatter with the provided entries and returns updated Markdown.
+ */
+export function ApplyFrontmatter(markdown: string, entries: mdmeta$0.FrontmatterEntry[] | null): $CancellablePromise<string> {
+    return $Call.ByID(2286403418, markdown, entries);
+}
+
+/**
+ * ApplyRawFrontmatter replaces leading YAML frontmatter with raw YAML text and returns updated Markdown.
+ */
+export function ApplyRawFrontmatter(markdown: string, rawYAML: string): $CancellablePromise<string> {
+    return $Call.ByID(824957856, markdown, rawYAML);
 }
 
 /**
@@ -178,6 +195,13 @@ export function ExecuteObsidianMigration(sourceDir: string, mindName: string, sc
 }
 
 /**
+ * ExecuteQueryBlock parses and executes a `query` or `tasks` block against the active Mind.
+ */
+export function ExecuteQueryBlock(code: string, language: string): $CancellablePromise<$models.QueryBlockResult> {
+    return $Call.ByID(2983768178, code, language);
+}
+
+/**
  * GetAISettings returns non-secret AI/STT settings for the active Mind.
  */
 export function GetAISettings(): $CancellablePromise<$models.AISettingsDTO> {
@@ -210,6 +234,13 @@ export function GetBacklinks(relPath: string): $CancellablePromise<$models.Backl
  */
 export function GetDailyNote(dateYYYYMMDD: string): $CancellablePromise<events$0.DailyNote> {
     return $Call.ByID(2762428189, dateYYYYMMDD);
+}
+
+/**
+ * GetEventRecordingMetadata extracts audio paths, speakers, and transcript body from Event Markdown.
+ */
+export function GetEventRecordingMetadata(markdown: string): $CancellablePromise<events$0.EventRecordingMetadata> {
+    return $Call.ByID(2385247138, markdown);
 }
 
 /**
@@ -360,11 +391,25 @@ export function MoveFile(oldPath: string, newPath: string): $CancellablePromise<
 }
 
 /**
+ * NormalizeEventCategory normalizes an Event category ID to the canonical taxonomy.
+ */
+export function NormalizeEventCategory(raw: string): $CancellablePromise<string> {
+    return $Call.ByID(3625762901, raw);
+}
+
+/**
  * OpenAssetInExternalApp opens an allowlisted Mind asset in the OS default application
  * (or a machine-local custom application configured in Preferences).
  */
 export function OpenAssetInExternalApp(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(3268148319, relPath);
+}
+
+/**
+ * ParseFrontmatter extracts structured YAML frontmatter entries from Markdown.
+ */
+export function ParseFrontmatter(markdown: string): $CancellablePromise<mdmeta$0.ParsedFrontmatterEntries> {
+    return $Call.ByID(3472072639, markdown);
 }
 
 /**
@@ -435,6 +480,13 @@ export function RenameMind(mindID: string, newName: string): $CancellablePromise
  */
 export function RenameNote(oldPath: string, newPath: string): $CancellablePromise<void> {
     return $Call.ByID(381714958, oldPath, newPath);
+}
+
+/**
+ * RenameTranscriptSpeaker renames a speaker label across transcript lines in Event Markdown.
+ */
+export function RenameTranscriptSpeaker(markdown: string, oldName: string, newName: string): $CancellablePromise<string> {
+    return $Call.ByID(1368025305, markdown, oldName, newName);
 }
 
 /**
@@ -641,6 +693,13 @@ export function TriggerSync(): $CancellablePromise<$models.SyncRunResultDTO> {
  */
 export function UpdateTodoProperties(relPath: string, lineNumber: number, lineFingerprint: string, setProps: { [_ in string]?: string } | null, removeKeys: string[] | null): $CancellablePromise<todos$0.Todo> {
     return $Call.ByID(2914613984, relPath, lineNumber, lineFingerprint, setProps, removeKeys);
+}
+
+/**
+ * UpsertEventSummary inserts or updates the `## Summary` section in Event Markdown.
+ */
+export function UpsertEventSummary(markdown: string, summaryText: string): $CancellablePromise<string> {
+    return $Call.ByID(2733354951, markdown, summaryText);
 }
 
 /**

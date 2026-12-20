@@ -5,5 +5,6 @@ export type {
     DailyNote,
     DailyNoteCard,
     EventRecord,
+    EventRecordingMetadata,
     RescheduleResult
 } from "./models.js";

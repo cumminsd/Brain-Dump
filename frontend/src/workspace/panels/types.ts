@@ -5,6 +5,8 @@ export interface ExplorerItem {
   isProtectedEvents?: boolean;
   title?: string;
   category?: string;
+  eventDate?: string;
+  eventTime?: string;
   aliases?: string[];
 }
 

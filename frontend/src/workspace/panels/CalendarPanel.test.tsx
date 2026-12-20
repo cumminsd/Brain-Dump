@@ -87,4 +87,27 @@ describe("CalendarPanel", () => {
     );
     expect(icon).toHaveStyle({ color: "var(--bd-link-color, #61afef)" });
   });
+
+  it("prefers backend-provided eventDate and eventTime over filename regex", () => {
+    render(
+      <CalendarPanel
+        todayDate="2026-12-07"
+        timeFormat="24h"
+        files={[
+          {
+            path: "events/custom-slug.md",
+            name: "custom-slug.md",
+            title: "Backend Dated Event",
+            eventDate: "2026-12-07",
+            eventTime: "16:45",
+          },
+        ]}
+        onOpenUri={vi.fn()}
+        onOpenItemContextMenu={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Backend Dated Event")).toBeInTheDocument();
+    expect(screen.getByText("16:45")).toBeInTheDocument();
+  });
 });

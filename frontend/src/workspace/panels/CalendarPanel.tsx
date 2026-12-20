@@ -53,10 +53,20 @@ export function localIsoDate(now: Date): string {
 function parseEventFileMetadata(item: ExplorerItem): CalendarEventEntry | null {
   if (item.isDir) return null;
   const clean = normalizeDisplayPath(item.path);
+  const fallbackTitle = item.name.replace(/\.md$/i, "");
+  if (item.eventDate && item.eventTime) {
+    return {
+      date: item.eventDate,
+      time: item.eventTime,
+      title: item.title?.trim() || fallbackTitle,
+      category: item.category,
+      name: clean.split("/").pop() || item.name,
+      path: clean,
+    };
+  }
   const match = EVENT_PATH_RE.exec(clean);
   if (!match) return null;
   const [, date, hh, mm] = match;
-  const fallbackTitle = item.name.replace(/\.md$/i, "");
   return {
     date,
     time: `${hh}:${mm}`,

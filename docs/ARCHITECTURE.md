@@ -1,6 +1,6 @@
 # Brain Dump — Storage, Indexing & Search Architecture
 
-> **Current Version:** `0.4.12` (see [`VERSION`](../VERSION))  
+> **Current Version:** `0.4.16` (see [`VERSION`](../VERSION))  
 > **Authoritative Spec:** [`plans/PROJECT_PLAN.md`](../plans/PROJECT_PLAN.md)
 
 ## 1. Core Invariant: Markdown Files Are the Source of Truth
@@ -79,3 +79,30 @@ flowchart TD
 5. **Chunking Aligned with Markdown Structure:** [`semantic.ChunkMarkdown`](../internal/semantic/chunker.go) splits Notes and Events by headings (`##`) and paragraphs while skipping YAML frontmatter, fenced code blocks, and `## Events` / legacy `<!-- braindump:events:start -->` footers so repeated event summaries don't skew note similarity.
 6. **Hybrid Ranking (FTS5 + Cosine Similarity):** Combines exact keyword/FTS5 matches with semantic similarity in pure Go via Reciprocal Rank Fusion (RRF) so exact names/identifiers rank at the top while conceptual queries surface relevant notes without exact keyword overlap.
 7. **Explicit Provider Injection:** Injects the embedding provider from the composition root (`main.go` + `internal/bootstrap/container.go`)—never branching on environment inside domain logic, and keeping FTS5 lexical search working cleanly if no local model is present.
+
+---
+
+## 5. Go-Backed Metadata, Query Blocks & WAL Buffer Durability
+
+Core Markdown metadata, query execution, Event card compilation, and buffer crash-journaling live in Go domain packages and are exposed to the React frontend over Wails IPC via [`WorkspaceService`](../internal/bootstrap/workspace_service.go):
+
+```mermaid
+flowchart LR
+    UI["Frontend<br/>(QueryBlock, CalendarPanel,<br/>useNoteBuffers, Event/FM UI)"] -->|"Wails v3 IPC"| WS["WorkspaceService<br/>(internal/bootstrap)"]
+    WS -->|"ParseQueryBlockSpec<br/>ExecuteQueryBlock"| QB["query_block.go<br/>+ index.Indexer"]
+    WS -->|"GetEventCard<br/>ApplyFrontmatter<br/>Transcript/Summary"| META["internal/mdmeta<br/>+ internal/events"]
+    WS -->|"SetDirtyBuffer<br/>SaveNote"| WAL["internal/durability/wal<br/>(.braindump/wal/)"]
+```
+
+- **Canonical Event Metadata & Frontmatter ([`internal/mdmeta/`](../internal/mdmeta/)):**
+  - [`categories.go`](../internal/mdmeta/categories.go) defines the canonical `EventCategories` list and `NormalizeEventCategory` (defaulting unknown/empty values to `"other"`).
+  - [`frontmatter_entries.go`](../internal/mdmeta/frontmatter_entries.go) implements `ParseFrontmatterEntries`, `ApplyFrontmatterEntries`, and `ApplyRawFrontmatterYAML`, exposed via `WorkspaceService.ApplyFrontmatter` in [`markdown_transforms.go`](../internal/bootstrap/markdown_transforms.go).
+- **Event Recordings, Transcripts & Cards ([`internal/events/recordings.go`](../internal/events/recordings.go), [`markdown_transforms.go`](../internal/bootstrap/markdown_transforms.go)):**
+  - `ParseEventAudioPaths`, `ExtractTranscriptSpeakers`, `RenameTranscriptSpeaker`, `ExtractEventTranscript`, and `UpsertEventSummary` handle Event audio/transcript parsing and mutations in Go.
+  - `WorkspaceService.GetEventCard` compiles `EventCardDTO` from live editor Markdown or disk, and `listFilesForMind` populates `ExplorerFile.EventDate`, `ExplorerFile.EventTime`, and normalized `Category` for calendar and explorer views.
+- **Query & Tasks Blocks ([`internal/bootstrap/query_block.go`](../internal/bootstrap/query_block.go)):**
+  - `WorkspaceService.ExecuteQueryBlock` parses `query` / `tasks` fenced code blocks (`ParseQueryBlockSpec`) and executes todo or note/event queries in Go (using `ListTodos`, `searchNotes`, and `index.Indexer.GetOutgoingLinkTargets` / `ListIndexedFiles`).
+- **WAL Buffer Journaling (`SetDirtyBuffer` & `SaveNote`):**
+  - `WorkspaceService.SetDirtyBuffer` validates buffer size (`maxDirtyBufferBytes = 16 MiB`) and path guards (rejecting `assets/` and non-existent `events/`), updates dirty-buffer tracking for asset pruning, and records unsaved edits to `.braindump/wal/` via `wal.Journal.RecordBuffer`.
+  - `WorkspaceService.SaveNote` records a pre-save WAL buffer, performs `WriteFileAtomic`, and clears the journal entry via `wal.Journal.AckSaved`.
+- **Follow-Up Items:** Pre-existing refactoring and edge-case items noted during the 360° review are tracked in [`docs/reviews/360-go-migration-followup.md`](reviews/360-go-migration-followup.md).
