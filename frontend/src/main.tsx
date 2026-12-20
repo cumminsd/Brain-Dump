@@ -184,6 +184,23 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
       }
     };
   },
+  getStartupWarnings: () => Call.ByName(`${WORKSPACE_SVC}.GetStartupWarnings`),
+  subscribeStartupWarnings: (handler) => {
+    const cancel = Events.On("startup:warnings", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(
+          ev.data as {
+            issues: Array<{ code: string; title: string; message: string; path?: string }>;
+          },
+        );
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
   subscribeIndexDelta: (handler) => {
     const cancel = Events.On("index.delta", (ev: { data?: unknown }) => {
       if (ev?.data && typeof ev.data === "object") {

@@ -349,6 +349,14 @@ export interface WorkspaceGateway {
   subscribeAppActivity?: (
     handler: (ev: { active: boolean; message: string }) => void,
   ) => () => void;
+  getStartupWarnings?: () => Promise<{
+    issues: Array<{ code: string; title: string; message: string; path?: string }>;
+  }>;
+  subscribeStartupWarnings?: (
+    handler: (report: {
+      issues: Array<{ code: string; title: string; message: string; path?: string }>;
+    }) => void,
+  ) => () => void;
   subscribeIndexDelta?: (
     handler: (delta: { path?: string; action?: string }) => void,
   ) => () => void;
@@ -623,6 +631,9 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [sttStatus, setSttStatus] = useState<STTStatus | null>(null);
   const [aiSettings, setAiSettings] = useState<AISettings | null>(null);
   const [audioSettings, setAudioSettings] = useState<AudioProcessingSettings | null>(null);
+  const [startupWarnings, setStartupWarnings] = useState<
+    Array<{ code: string; title: string; message: string; path?: string }>
+  >([]);
   const [semanticIndexState, setSemanticIndexState] = useState<"disabled" | "indexing" | "indexed" | "error">("disabled");
   const [semanticIndexProgress, setSemanticIndexProgress] = useState<{
     completed: number;
@@ -1393,6 +1404,31 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     return workspaceGateway.subscribeAppActivity((ev) => {
       setBackgroundActivity(ev.active && ev.message ? ev.message : null);
     });
+  }, [workspaceGateway]);
+
+  useEffect(() => {
+    let cancelled = false;
+    if (workspaceGateway?.getStartupWarnings) {
+      void workspaceGateway
+        .getStartupWarnings()
+        .then((report) => {
+          if (!cancelled && report?.issues?.length) {
+            setStartupWarnings(report.issues);
+          }
+        })
+        .catch(() => {
+          // Non-fatal: startup warnings are advisory only.
+        });
+    }
+    const unsub = workspaceGateway?.subscribeStartupWarnings?.((report) => {
+      if (!cancelled && report?.issues?.length) {
+        setStartupWarnings(report.issues);
+      }
+    });
+    return () => {
+      cancelled = true;
+      unsub?.();
+    };
   }, [workspaceGateway]);
 
   useEffect(() => {
@@ -3336,6 +3372,61 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           <span>{backgroundActivity}</span>
         </div>
       )}
+      {startupWarnings.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="startup-warnings-banner"
+          style={{
+            position: "fixed",
+            right: "16px",
+            bottom: backgroundActivity ? "92px" : "36px",
+            zIndex: 960,
+            background: "var(--bd-warning-bg, #2c251d)",
+            border: "1px solid var(--bd-warning-border, #5c4729)",
+            borderRadius: "8px",
+            padding: "12px 14px",
+            color: "var(--bd-warning-text, #e5c07b)",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+            fontSize: "var(--bd-font-size-system, 13px)",
+            maxWidth: "440px",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+            <strong>Startup Check Warnings ({startupWarnings.length})</strong>
+            <button
+              type="button"
+              onClick={() => setStartupWarnings([])}
+              style={{
+                background: "transparent",
+                color: "var(--bd-warning-text, #e5c07b)",
+                border: "1px solid var(--bd-warning-border, #5c4729)",
+                borderRadius: "4px",
+                padding: "2px 8px",
+                cursor: "pointer",
+                fontSize: "12px",
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+          <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "6px" }}>
+            {startupWarnings.map((w, idx) => (
+              <li key={`${w.code}:${w.path ?? idx}`} style={{ lineHeight: 1.4 }}>
+                <div>
+                  <strong>{w.title}:</strong> {w.message}
+                </div>
+                {w.path && (
+                  <div style={{ fontSize: "11px", opacity: 0.85, wordBreak: "break-all" }}>{w.path}</div>
+                )}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
       {error && (
             <div
               role="alert"
@@ -3715,6 +3806,61 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             }}
           />
           <span>{backgroundActivity}</span>
+        </div>
+      )}
+      {startupWarnings.length > 0 && (
+        <div
+          role="status"
+          aria-live="polite"
+          data-testid="startup-warnings-banner"
+          style={{
+            position: "fixed",
+            right: "16px",
+            bottom: backgroundActivity ? "92px" : "36px",
+            zIndex: 960,
+            background: "var(--bd-warning-bg, #2c251d)",
+            border: "1px solid var(--bd-warning-border, #5c4729)",
+            borderRadius: "8px",
+            padding: "12px 14px",
+            color: "var(--bd-warning-text, #e5c07b)",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+            fontSize: "var(--bd-font-size-system, 13px)",
+            maxWidth: "440px",
+          }}
+        >
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "12px" }}>
+            <strong>Startup Check Warnings ({startupWarnings.length})</strong>
+            <button
+              type="button"
+              onClick={() => setStartupWarnings([])}
+              style={{
+                background: "transparent",
+                color: "var(--bd-warning-text, #e5c07b)",
+                border: "1px solid var(--bd-warning-border, #5c4729)",
+                borderRadius: "4px",
+                padding: "2px 8px",
+                cursor: "pointer",
+                fontSize: "12px",
+              }}
+            >
+              Dismiss
+            </button>
+          </div>
+          <ul style={{ margin: 0, paddingLeft: "18px", display: "flex", flexDirection: "column", gap: "6px" }}>
+            {startupWarnings.map((w, idx) => (
+              <li key={`${w.code}:${w.path ?? idx}`} style={{ lineHeight: 1.4 }}>
+                <div>
+                  <strong>{w.title}:</strong> {w.message}
+                </div>
+                {w.path && (
+                  <div style={{ fontSize: "11px", opacity: 0.85, wordBreak: "break-all" }}>{w.path}</div>
+                )}
+              </li>
+            ))}
+          </ul>
         </div>
       )}
       {error && (

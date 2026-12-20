@@ -787,6 +787,7 @@ func main() {
 			if embModel := loadLocalEmbeddingModel(cfg.AppDataDir, mindsSystemDir, logger); embModel != nil {
 				container.WorkspaceService.SetEmbeddingProvider(embModel)
 			}
+			container.WorkspaceService.RunStartupChecksAsync(ctx, cfg.AppDataDir)
 			if container.UpdaterService != nil {
 				startPeriodicUpdateChecks(ctx, &updateWG, defaultUpdateCheckInterval, logger, func(checkCtx context.Context) error {
 					_, err := container.UpdaterService.CheckAndStage(checkCtx)

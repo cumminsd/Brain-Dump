@@ -3314,6 +3314,67 @@ describe("Brain Dump Workspace Shell", () => {
     });
   });
 
+  it("displays a dismissible warning banner when startup validity checks report issues", async () => {
+    let emitWarnings: ((report: { issues: Array<{ code: string; title: string; message: string; path?: string }> }) => void) | null =
+      null;
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-20T16:25:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true },
+        minds: [{ mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      getStartupWarnings: vi.fn().mockResolvedValue({ issues: [] }),
+      subscribeStartupWarnings: vi.fn((handler) => {
+        emitWarnings = handler;
+        return () => {
+          emitWarnings = null;
+        };
+      }),
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+    await waitFor(() => expect(emitWarnings).not.toBeNull());
+
+    emitWarnings!({
+      issues: [
+        {
+          code: "corrupted_settings",
+          title: "Corrupted settings.json",
+          message: "Settings file could not be parsed.",
+          path: "/tmp/Minds/.braindump/settings.json",
+        },
+      ],
+    });
+
+    const banner = await screen.findByTestId("startup-warnings-banner");
+    expect(banner).toHaveTextContent("Corrupted settings.json");
+    expect(banner).toHaveTextContent("Settings file could not be parsed.");
+    expect(banner).toHaveTextContent("/tmp/Minds/.braindump/settings.json");
+
+    fireEvent.click(within(banner).getByRole("button", { name: /dismiss/i }));
+    await waitFor(() => {
+      expect(screen.queryByTestId("startup-warnings-banner")).not.toBeInTheDocument();
+    });
+  });
+
   it("does not overwrite unsaved or in-flight-saving editor text when a sync pass completes", async () => {
     let resolveSave!: () => void;
     const saveNote = vi.fn().mockImplementation(

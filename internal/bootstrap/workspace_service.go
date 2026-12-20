@@ -148,6 +148,8 @@ type WorkspaceService struct {
 	historyMu           stdsync.Mutex
 	historyServices     map[string]*history.Service
 	trashMu             stdsync.Mutex
+	startupMu           stdsync.Mutex
+	startupReport       StartupValidationReport
 	trashServices       map[string]*trash.Service
 	bgSyncWg            stdsync.WaitGroup
 	activityMu          stdsync.Mutex
@@ -1360,6 +1362,62 @@ func (s *WorkspaceService) RunMindHealthChecks(ctx context.Context) (health.Repo
 		return health.Report{}, err
 	}
 	return health.NewDefaultRunner().Run(ctx, healthIndexAdapter{idx: idx})
+}
+
+// GetStartupWarnings returns the most recent background startup validity report.
+func (s *WorkspaceService) GetStartupWarnings(_ context.Context) (StartupValidationReport, error) {
+	s.startupMu.Lock()
+	defer s.startupMu.Unlock()
+	if s.startupReport.Issues == nil {
+		return StartupValidationReport{Issues: []StartupIssue{}}, nil
+	}
+	copied := make([]StartupIssue, len(s.startupReport.Issues))
+	copy(copied, s.startupReport.Issues)
+	return StartupValidationReport{Issues: copied}, nil
+}
+
+// RunStartupChecksAsync executes startup validity checks in the background without blocking startup,
+// caches any warnings, logs them, and emits TopicStartupWarnings if issues are detected.
+func (s *WorkspaceService) RunStartupChecksAsync(ctx context.Context, appDataDir string) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	go func() {
+		var activeRoot string
+		var idxStore *index.Store
+		if active := s.mindSvc.ActiveMind(); active != nil {
+			activeRoot = active.RootDir
+			if idx, err := s.search.ensureIndexer(ctx, active); err == nil && idx != nil {
+				idxStore = idx.Store()
+			}
+		}
+		report := RunStartupValidityChecks(ctx, StartupCheckInput{
+			AppDataDir:        appDataDir,
+			DefaultMindsDir:   s.defaultMindsDir,
+			ActiveMindRootDir: activeRoot,
+			IndexStore:        idxStore,
+		})
+
+		s.startupMu.Lock()
+		s.startupReport = report
+		s.startupMu.Unlock()
+
+		if len(report.Issues) > 0 {
+			for _, issue := range report.Issues {
+				if s.logger != nil {
+					s.logger.Warn("startup validity issue detected",
+						"code", issue.Code,
+						"title", issue.Title,
+						"path", issue.Path,
+						"message", issue.Message,
+					)
+				}
+			}
+			if s.bus != nil {
+				s.bus.Emit(TopicStartupWarnings, report)
+			}
+		}
+	}()
 }
 
 type healthIndexAdapter struct {

@@ -191,6 +191,21 @@ func (s *Store) Close() error {
 	return s.db.Close()
 }
 
+// QuickCheck runs SQLite's fast structural integrity check on the open database.
+func (s *Store) QuickCheck(ctx context.Context) error {
+	if s == nil || s.db == nil {
+		return errors.New("index store is not open")
+	}
+	var result string
+	if err := s.db.QueryRowContext(ctx, `PRAGMA quick_check(1)`).Scan(&result); err != nil {
+		return fmt.Errorf("sqlite quick_check: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("sqlite quick_check failed: %s", result)
+	}
+	return nil
+}
+
 func (s *Store) withWriteTx(ctx context.Context, fn func(tx *sql.Tx) error) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
