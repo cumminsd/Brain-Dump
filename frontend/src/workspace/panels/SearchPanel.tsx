@@ -96,9 +96,16 @@ export function SearchPanel({
     await runSearch(searchQuery);
   };
 
+  const statusMessage = isSearching
+    ? "Searching..."
+    : hasSearched && searchHits.length === 0
+      ? "No results found."
+      : "";
+
   return (
-    <div>
-      <form onSubmit={handleSearchSubmit} style={{ display: "flex", gap: "4px", marginBottom: "8px" }}>
+    <div style={{ display: "flex", flexDirection: "column", height: "100%", minHeight: 0 }}>
+      <div data-testid="search-panel-header" style={{ flexShrink: 0, paddingRight: "16px" }}>
+        <form onSubmit={handleSearchSubmit} style={{ display: "flex", gap: "4px", marginBottom: "8px" }}>
         <input
           aria-label="Search notes"
           type="text"
@@ -182,16 +189,30 @@ export function SearchPanel({
           ) : null}
         </div>
       )}
-      {isSearching && (
-        <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)", padding: "4px 2px" }}>
-          Searching...
-        </div>
-      )}
-      {!isSearching && hasSearched && searchHits.length === 0 && (
-        <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #7f848e)", padding: "4px 2px" }}>
-          No results found.
-        </div>
-      )}
+      <div
+        data-testid="search-status-slot"
+        style={{
+          minHeight: "22px",
+          lineHeight: "14px",
+          padding: "4px 2px",
+          fontSize: "11px",
+          color: "var(--bd-text-muted, #7f848e)",
+          boxSizing: "border-box",
+        }}
+      >
+        {statusMessage}
+      </div>
+      </div>
+      <div
+        data-testid="search-results-scroll"
+        style={{
+          flex: 1,
+          minHeight: 0,
+          overflowY: "auto",
+          paddingRight: "16px",
+          paddingBottom: "10px",
+        }}
+      >
       <ul style={{ listStyle: "none", padding: 0, margin: 0 }}>
         {searchHits.map((hit) => {
           const normalizedPath = normalizeDisplayPath(hit.path);
@@ -243,6 +264,7 @@ export function SearchPanel({
           );
         })}
       </ul>
+      </div>
     </div>
   );
 }

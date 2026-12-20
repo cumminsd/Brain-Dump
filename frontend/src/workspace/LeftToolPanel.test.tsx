@@ -888,4 +888,45 @@ describe("LeftToolPanel — 44px Activity Rail & Collapsible Resizable Drawer", 
     const todosBtn = screen.getByRole("button", { name: "Todos" });
     expect(todosBtn).toHaveStyle({ color: "var(--bd-danger-border, #e06c75)" });
   });
+
+  it("highlights the Search rail icon in yellow while semantic indexing is in progress", () => {
+    const baseState = {
+      activeTool: "explorer" as const,
+      expanded: true,
+      drawerWidth: 260,
+      expandedFolders: [],
+      todoFilterState: {},
+      backlinksDrawerOpen: false,
+      historyDrawerOpen: false,
+    };
+
+    const { rerender } = render(
+      <LeftToolPanel
+        mindName="Test Mind"
+        state={baseState}
+        files={[]}
+        semanticIndexState="indexing"
+        onOpenUri={vi.fn()}
+        onChange={vi.fn()}
+      />,
+    );
+
+    const searchBtn = screen.getByRole("button", { name: "Search" });
+    expect(searchBtn).toHaveStyle({ color: "var(--bd-warning-text, #e5c07b)" });
+
+    rerender(
+      <LeftToolPanel
+        mindName="Test Mind"
+        state={baseState}
+        files={[]}
+        semanticIndexState="indexed"
+        onOpenUri={vi.fn()}
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Search" })).not.toHaveStyle({
+      color: "var(--bd-warning-text, #e5c07b)",
+    });
+  });
 });

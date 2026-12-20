@@ -76,4 +76,35 @@ describe("SearchPanel", () => {
 
     expect(await screen.findByText("Exact match")).toBeInTheDocument();
   });
+
+  it("keeps the search header stationary outside the scrollable results container and reserves a stable status slot", async () => {
+    let resolveSearch!: (hits: Array<{ path: string; title: string; lineNumber: number; snippet: string }>) => void;
+    const onSearch = vi.fn().mockImplementation(
+      () => new Promise((resolve) => {
+        resolveSearch = resolve;
+      }),
+    );
+
+    render(<SearchPanel onSearch={onSearch} />);
+
+    const header = screen.getByTestId("search-panel-header");
+    const scrollContainer = screen.getByTestId("search-results-scroll");
+    const statusSlot = screen.getByTestId("search-status-slot");
+
+    expect(header).not.toContainElement(scrollContainer);
+    expect(scrollContainer).not.toContainElement(header);
+    expect(scrollContainer).toHaveStyle({ overflowY: "auto" });
+    expect(statusSlot).toBeInTheDocument();
+    expect(statusSlot.textContent).toBe("");
+
+    const input = screen.getByLabelText("Search notes");
+    fireEvent.change(input, { target: { value: "notes" } });
+    fireEvent.submit(input.closest("form")!);
+
+    expect(screen.getByTestId("search-status-slot")).toHaveTextContent("Searching...");
+
+    resolveSearch([{ path: "notes/a.md", title: "A", lineNumber: 1, snippet: "hit" }]);
+    await waitFor(() => expect(screen.getByText("notes/a.md")).toBeInTheDocument());
+    expect(screen.getByTestId("search-status-slot").textContent).toBe("");
+  });
 });

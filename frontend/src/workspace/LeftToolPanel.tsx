@@ -396,7 +396,11 @@ export function LeftToolPanel({
                 type="button"
                 aria-label={tool.label}
                 aria-pressed={isActive}
-                title={tool.label}
+                title={
+                  tool.id === "search" && semanticIndexState === "indexing"
+                    ? "Search (Indexing semantic search...)"
+                    : tool.label
+                }
                 onClick={() => handleToolClick(tool.id)}
                 style={{
                   width: "100%",
@@ -409,9 +413,11 @@ export function LeftToolPanel({
                       ? "var(--bd-danger-text, #e06c75)"
                       : tool.id === "todos" && hasHighPriorityTodos
                         ? "var(--bd-danger-border, #e06c75)"
-                        : isActive
-                          ? "var(--bd-text-strong, #ffffff)"
-                          : "var(--bd-text-muted, #9da5b4)",
+                        : tool.id === "search" && semanticIndexState === "indexing"
+                          ? "var(--bd-warning-text, #e5c07b)"
+                          : isActive
+                            ? "var(--bd-text-strong, #ffffff)"
+                            : "var(--bd-text-muted, #9da5b4)",
                   cursor: "pointer",
                   fontSize: "16px",
                 }}
@@ -531,11 +537,23 @@ export function LeftToolPanel({
                 flex: 1,
                 minHeight: 0,
                 overflowY:
-                  state.activeTool === "todos" || state.activeTool === "calendar" ? "hidden" : "auto",
+                  state.activeTool === "todos" ||
+                  state.activeTool === "calendar" ||
+                  state.activeTool === "search"
+                    ? "hidden"
+                    : "auto",
                 paddingRight:
-                  state.activeTool === "todos" || state.activeTool === "calendar" ? 0 : "16px",
+                  state.activeTool === "todos" ||
+                  state.activeTool === "calendar" ||
+                  state.activeTool === "search"
+                    ? 0
+                    : "16px",
                 paddingBottom:
-                  state.activeTool === "todos" || state.activeTool === "calendar" ? 0 : "10px",
+                  state.activeTool === "todos" ||
+                  state.activeTool === "calendar" ||
+                  state.activeTool === "search"
+                    ? 0
+                    : "10px",
                 display: "flex",
                 flexDirection: "column",
               }}
