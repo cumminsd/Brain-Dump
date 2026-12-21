@@ -1396,6 +1396,7 @@ func (s *WorkspaceService) RunStartupChecksAsync(ctx context.Context, appDataDir
 			DefaultMindsDir:   s.defaultMindsDir,
 			ActiveMindRootDir: activeRoot,
 			IndexStore:        idxStore,
+			SecretStore:       s.secrets,
 		})
 
 		s.startupMu.Lock()

@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/darin/braindump/internal/adapters/system"
 	"github.com/darin/braindump/internal/bootstrap"
 	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mind"
@@ -59,8 +60,21 @@ func TestRunStartupValidityChecks_CleanAndDetectsIssues(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(sysDir, "minds-registry.json"), regBytes, 0o600); err != nil {
 		t.Fatalf("write minds-registry.json: %v", err)
 	}
-	if err := os.WriteFile(filepath.Join(appDataDir, "secrets.json"), []byte(`{}`), 0o600); err != nil {
-		t.Fatalf("write secrets.json: %v", err)
+	// Encrypted secrets.json via LocalVaultSecretStoreWithCipher.
+	cipherKey := make([]byte, 32)
+	for i := range cipherKey {
+		cipherKey[i] = byte(i + 1)
+	}
+	secretCipher, err := system.NewAESGCMCipher(cipherKey)
+	if err != nil {
+		t.Fatalf("NewAESGCMCipher: %v", err)
+	}
+	secretStore, err := system.NewLocalVaultSecretStoreWithCipher(appDataDir, secretCipher)
+	if err != nil {
+		t.Fatalf("NewLocalVaultSecretStoreWithCipher: %v", err)
+	}
+	if err := secretStore.SetSecret(ctx, "test-key", "test-value"); err != nil {
+		t.Fatalf("SetSecret: %v", err)
 	}
 	if err := os.WriteFile(filepath.Join(appDataDir, "ui-session.json"), []byte(`{}`), 0o600); err != nil {
 		t.Fatalf("write ui-session.json: %v", err)
@@ -77,6 +91,7 @@ func TestRunStartupValidityChecks_CleanAndDetectsIssues(t *testing.T) {
 		DefaultMindsDir:   mindsDir,
 		ActiveMindRootDir: validMindDir,
 		IndexStore:        store,
+		SecretStore:       secretStore,
 	})
 	if len(cleanReport.Issues) != 0 {
 		t.Fatalf("expected 0 issues for clean layout, got %+v", cleanReport.Issues)
@@ -117,6 +132,7 @@ func TestRunStartupValidityChecks_CleanAndDetectsIssues(t *testing.T) {
 		DefaultMindsDir:   mindsDir,
 		ActiveMindRootDir: validMindDir,
 		IndexStore:        store,
+		SecretStore:       secretStore,
 	})
 
 	wantCodes := map[string]bool{

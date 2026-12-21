@@ -3,6 +3,7 @@ package bootstrap
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 	"github.com/darin/braindump/internal/config"
 	"github.com/darin/braindump/internal/index"
 	"github.com/darin/braindump/internal/mind"
+	"github.com/darin/braindump/internal/ports"
 )
 
 const TopicStartupWarnings = "startup:warnings"
@@ -37,6 +39,7 @@ type StartupCheckInput struct {
 	DefaultMindsDir   string
 	ActiveMindRootDir string
 	IndexStore        *index.Store
+	SecretStore       ports.SecretStore
 }
 
 // RunStartupValidityChecks inspects consolidated config, Mind directories, local AppData JSON files,
@@ -61,7 +64,7 @@ func RunStartupValidityChecks(ctx context.Context, input StartupCheckInput) Star
 		checkMindsDirAndConfig(ctx, mindsDir, appDataDir, addIssue)
 	}
 	if appDataDir != "" {
-		checkJSONFileValid(filepath.Join(appDataDir, "secrets.json"), "corrupted_secrets", "Corrupted secrets file", addIssue)
+		checkSecretStoreValid(ctx, input.SecretStore, filepath.Join(appDataDir, "secrets.json"), addIssue)
 		checkJSONFileValid(filepath.Join(appDataDir, "ui-session.json"), "corrupted_ui_session", "Corrupted UI session file", addIssue)
 	}
 	if activeRoot != "" {
@@ -207,6 +210,25 @@ func checkMindsDirAndConfig(ctx context.Context, mindsDir, appDataDir string, ad
 			})
 		}
 	}
+}
+
+func checkSecretStoreValid(ctx context.Context, store ports.SecretStore, secretsPath string, addIssue func(StartupIssue)) {
+	if store == nil {
+		return
+	}
+	if _, err := os.Stat(secretsPath); os.IsNotExist(err) {
+		return
+	}
+	_, err := store.GetSecret(ctx, "__startup_health_probe__")
+	if err == nil || errors.Is(err, ports.ErrSecretNotFound) {
+		return
+	}
+	addIssue(StartupIssue{
+		Code:    "corrupted_secrets",
+		Title:   "Corrupted secrets file",
+		Message: fmt.Sprintf("Secrets store could not be decrypted or parsed (%v).", err),
+		Path:    secretsPath,
+	})
 }
 
 func checkJSONFileValid(filePath, code, title string, addIssue func(StartupIssue)) {
