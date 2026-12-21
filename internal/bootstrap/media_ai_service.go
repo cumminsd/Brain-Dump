@@ -2,6 +2,8 @@ package bootstrap
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -41,6 +43,7 @@ type AIProviderFactory func(ctx context.Context, cfg AISettingsDTO, secrets port
 
 // AISettingsDTO stores non-secret AI/STT/audio configuration for a Mind.
 type AISettingsDTO struct {
+	AIProfileID             string `json:"aiProfileId,omitempty"`
 	Provider                string `json:"provider"`
 	Endpoint                string `json:"endpoint"`
 	Model                   string `json:"model"`
@@ -55,6 +58,18 @@ type AISettingsDTO struct {
 
 func aiAPIKeySecretKey(mindID, provider string) string {
 	return "braindump/mind/" + mindID + "/ai/" + strings.ToLower(strings.TrimSpace(provider)) + "/api_key"
+}
+
+func aiProfileAPIKeySecretKey(profileID string) string {
+	return "braindump/ai/profile/" + strings.TrimSpace(profileID) + "/api_key"
+}
+
+func newAIProfileID() string {
+	var buf [6]byte
+	if _, err := rand.Read(buf[:]); err == nil {
+		return "ai-" + hex.EncodeToString(buf[:])
+	}
+	return fmt.Sprintf("ai-%d", time.Now().UnixNano())
 }
 
 // SetCaptureDriver overrides the audio capture driver (for DI tests).
@@ -780,8 +795,242 @@ func validateMindWhisperBin(raw string) (string, error) {
 	return bin, nil
 }
 
+func (s *WorkspaceService) migrateActiveMindLegacyAIConfig(ctx context.Context) error {
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return nil
+	}
+	active := s.mindSvc.ActiveMind()
+	if active == nil {
+		return nil
+	}
+	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, false)
+	if err != nil {
+		if errors.Is(err, ports.ErrFileNotFound) {
+			return nil
+		}
+		return err
+	}
+	if strings.TrimSpace(cfg.AIProfileID) != "" || strings.TrimSpace(cfg.Provider) == "" {
+		return nil
+	}
+	var legacyKey string
+	if s.secrets != nil {
+		if val, secErr := s.secrets.GetSecret(ctx, aiAPIKeySecretKey(active.Manifest.MindID, cfg.Provider)); secErr == nil {
+			legacyKey = strings.TrimSpace(val)
+		} else if !errors.Is(secErr, ports.ErrSecretNotFound) {
+			return secErr
+		}
+	}
+	// Skip Minds that only persisted STT/audio settings without configuring an AI Assistant.
+	if strings.TrimSpace(cfg.Model) == "" && strings.TrimSpace(cfg.Endpoint) == "" && legacyKey == "" {
+		return nil
+	}
+
+	appCfg, err := store.Load()
+	if err != nil {
+		return err
+	}
+	var matchedID string
+	for _, p := range appCfg.AIProfiles {
+		if !strings.EqualFold(p.Provider, cfg.Provider) ||
+			strings.TrimSpace(p.Endpoint) != strings.TrimSpace(cfg.Endpoint) ||
+			strings.TrimSpace(p.Model) != strings.TrimSpace(cfg.Model) {
+			continue
+		}
+		if legacyKey == "" {
+			matchedID = p.ID
+			break
+		}
+		if s.secrets != nil {
+			if existingKey, secErr := s.secrets.GetSecret(ctx, aiProfileAPIKeySecretKey(p.ID)); secErr == nil && strings.TrimSpace(existingKey) == legacyKey {
+				matchedID = p.ID
+				break
+			}
+		}
+	}
+	if matchedID == "" {
+		profileName := strings.TrimSpace(active.Manifest.Name)
+		if profileName != "" {
+			profileName = fmt.Sprintf("%s (%s)", profileName, cfg.Provider)
+		} else {
+			profileName = cfg.Provider
+		}
+		saved, saveErr := s.SaveAIProfile(ctx, config.AIProfile{
+			Name:     profileName,
+			Provider: cfg.Provider,
+			Endpoint: cfg.Endpoint,
+			Model:    cfg.Model,
+		}, legacyKey)
+		if saveErr != nil {
+			return saveErr
+		}
+		matchedID = saved.ID
+	}
+	cfg.AIProfileID = matchedID
+	return s.writeMindAISettings(ctx, active, cfg, "")
+}
+
+// ListAIProfiles returns all global AI provider configurations with HasSavedAPIKey populated.
+func (s *WorkspaceService) ListAIProfiles(ctx context.Context) ([]config.AIProfile, error) {
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return []config.AIProfile{}, nil
+	}
+	if err := s.migrateActiveMindLegacyAIConfig(ctx); err != nil {
+		return nil, err
+	}
+	appCfg, err := store.Load()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]config.AIProfile, 0, len(appCfg.AIProfiles))
+	for _, p := range appCfg.AIProfiles {
+		p.HasSavedAPIKey = false
+		if s.secrets != nil && strings.TrimSpace(p.ID) != "" {
+			if val, secErr := s.secrets.GetSecret(ctx, aiProfileAPIKeySecretKey(p.ID)); secErr == nil && strings.TrimSpace(val) != "" {
+				p.HasSavedAPIKey = true
+			} else if secErr != nil && !errors.Is(secErr, ports.ErrSecretNotFound) {
+				return nil, secErr
+			}
+		}
+		out = append(out, p)
+	}
+	return out, nil
+}
+
+// SaveAIProfile creates or updates a global AI provider configuration and stores any provided API key in SecretStore.
+func (s *WorkspaceService) SaveAIProfile(ctx context.Context, profile config.AIProfile, apiKey string) (config.AIProfile, error) {
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return config.AIProfile{}, errors.New("app settings store is not configured")
+	}
+	name := strings.TrimSpace(profile.Name)
+	if name == "" {
+		return config.AIProfile{}, errors.New("AI profile name is required")
+	}
+	provider := strings.ToLower(strings.TrimSpace(profile.Provider))
+	if provider == "" {
+		provider = ai.ProviderOllama
+	}
+	switch provider {
+	case ai.ProviderOllama, ai.ProviderOpenAI, ai.ProviderAnthropic, ai.ProviderGemini:
+	default:
+		return config.AIProfile{}, fmt.Errorf("%w: %q", ai.ErrUnsupportedProvider, profile.Provider)
+	}
+	endpoint, urlErr := validateAIEndpoint(provider, profile.Endpoint)
+	if urlErr != nil {
+		return config.AIProfile{}, urlErr
+	}
+	id := strings.TrimSpace(profile.ID)
+	if id == "" {
+		id = newAIProfileID()
+	}
+	cleaned := config.AIProfile{
+		ID:       id,
+		Name:     name,
+		Provider: provider,
+		Endpoint: endpoint,
+		Model:    strings.TrimSpace(profile.Model),
+	}
+	if strings.TrimSpace(apiKey) != "" {
+		if err := s.secrets.SetSecret(ctx, aiProfileAPIKeySecretKey(id), strings.TrimSpace(apiKey)); err != nil {
+			return config.AIProfile{}, err
+		}
+	}
+	if _, err := store.Update(func(cfg *config.AppSettings) {
+		replaced := false
+		for i := range cfg.AIProfiles {
+			if cfg.AIProfiles[i].ID == id {
+				cfg.AIProfiles[i] = cleaned
+				replaced = true
+				break
+			}
+		}
+		if !replaced {
+			cfg.AIProfiles = append(cfg.AIProfiles, cleaned)
+		}
+	}); err != nil {
+		return config.AIProfile{}, err
+	}
+	if s.secrets != nil {
+		if val, secErr := s.secrets.GetSecret(ctx, aiProfileAPIKeySecretKey(id)); secErr == nil && strings.TrimSpace(val) != "" {
+			cleaned.HasSavedAPIKey = true
+		}
+	}
+	return cleaned, nil
+}
+
+// DeleteAIProfile removes a global AI provider configuration and its stored API key.
+func (s *WorkspaceService) DeleteAIProfile(ctx context.Context, profileID string) error {
+	id := strings.TrimSpace(profileID)
+	if id == "" {
+		return errors.New("profileId is required")
+	}
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return errors.New("app settings store is not configured")
+	}
+	if _, err := store.Update(func(cfg *config.AppSettings) {
+		filtered := make([]config.AIProfile, 0, len(cfg.AIProfiles))
+		for _, p := range cfg.AIProfiles {
+			if p.ID != id {
+				filtered = append(filtered, p)
+			}
+		}
+		cfg.AIProfiles = filtered
+	}); err != nil {
+		return err
+	}
+	if s.secrets != nil {
+		if err := s.secrets.DeleteSecret(ctx, aiProfileAPIKeySecretKey(id)); err != nil && !errors.Is(err, ports.ErrSecretNotFound) {
+			return err
+		}
+	}
+	return nil
+}
+
+// SelectMindAIProfile binds the active Mind to a global AI profile ID (or clears it when empty).
+func (s *WorkspaceService) SelectMindAIProfile(ctx context.Context, profileID string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	id := strings.TrimSpace(profileID)
+	var chosen *config.AIProfile
+	if id != "" {
+		profiles, listErr := s.ListAIProfiles(ctx)
+		if listErr != nil {
+			return listErr
+		}
+		for i := range profiles {
+			if profiles[i].ID == id {
+				chosen = &profiles[i]
+				break
+			}
+		}
+		if chosen == nil {
+			return fmt.Errorf("AI profile %q not found", id)
+		}
+	}
+	cfg, err := s.loadAISettingsForMind(ctx, active.FS, active.Manifest.MindID, false, true)
+	if err != nil {
+		return err
+	}
+	cfg.AIProfileID = id
+	if chosen != nil {
+		cfg.Provider = chosen.Provider
+		cfg.Endpoint = chosen.Endpoint
+		cfg.Model = chosen.Model
+	}
+	return s.writeMindAISettings(ctx, active, cfg, "")
+}
+
 // GetAISettings returns non-secret AI/STT settings for the active Mind.
 func (s *WorkspaceService) GetAISettings(ctx context.Context) (AISettingsDTO, error) {
+	if err := s.migrateActiveMindLegacyAIConfig(ctx); err != nil {
+		return AISettingsDTO{}, err
+	}
 	active, err := s.requireActiveMind(ctx)
 	if err != nil {
 		return AISettingsDTO{}, err
@@ -811,11 +1060,35 @@ func (s *WorkspaceService) SaveAISettings(ctx context.Context, cfg AISettingsDTO
 		if cfg.EchoCancellation == nil {
 			cfg.EchoCancellation = existing.EchoCancellation
 		}
+		if cfg.AIProfileID == "" {
+			cfg.AIProfileID = existing.AIProfileID
+		}
 		if cfg.ResidualEchoSuppression == nil {
 			cfg.ResidualEchoSuppression = existing.ResidualEchoSuppression
 		}
 	}
 	return s.writeMindAISettings(ctx, active, cfg, apiKey)
+}
+
+func (s *WorkspaceService) resolveAIProfile(profileID string) (config.AIProfile, bool, error) {
+	id := strings.TrimSpace(profileID)
+	if id == "" {
+		return config.AIProfile{}, false, nil
+	}
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return config.AIProfile{}, false, errors.New("app settings store is not configured")
+	}
+	appCfg, err := store.Load()
+	if err != nil {
+		return config.AIProfile{}, false, err
+	}
+	for _, p := range appCfg.AIProfiles {
+		if p.ID == id {
+			return p, true, nil
+		}
+	}
+	return config.AIProfile{}, false, nil
 }
 
 func (s *WorkspaceService) writeMindAISettings(ctx context.Context, active *mind.Mind, cfg AISettingsDTO, apiKey string) error {
@@ -912,13 +1185,26 @@ func (s *WorkspaceService) loadAISettingsForMind(
 			cfg.Model = "llama3.2"
 		}
 	}
-	if probeAPIKey && cfg.Provider != "" {
-		_, secErr := s.secrets.GetSecret(ctx, aiAPIKeySecretKey(mindID, cfg.Provider))
-		if secErr == nil {
-			cfg.HasSavedAPIKey = true
-		} else if !errors.Is(secErr, ports.ErrSecretNotFound) {
-			s.logger.Warn("failed checking saved AI API key", "mindId", mindID, "provider", cfg.Provider, "err", secErr)
-			return AISettingsDTO{}, secErr
+	if probeAPIKey {
+		secretKey := ""
+		if strings.TrimSpace(cfg.AIProfileID) != "" {
+			if prof, ok, profErr := s.resolveAIProfile(cfg.AIProfileID); profErr == nil && ok {
+				cfg.Provider = prof.Provider
+				cfg.Endpoint = prof.Endpoint
+				cfg.Model = prof.Model
+				secretKey = aiProfileAPIKeySecretKey(prof.ID)
+			}
+		} else if cfg.Provider != "" {
+			secretKey = aiAPIKeySecretKey(mindID, cfg.Provider)
+		}
+		if secretKey != "" {
+			_, secErr := s.secrets.GetSecret(ctx, secretKey)
+			if secErr == nil {
+				cfg.HasSavedAPIKey = true
+			} else if !errors.Is(secErr, ports.ErrSecretNotFound) {
+				s.logger.Warn("failed checking saved AI API key", "mindId", mindID, "provider", cfg.Provider, "err", secErr)
+				return AISettingsDTO{}, secErr
+			}
 		}
 	}
 	return cfg, nil
@@ -991,6 +1277,20 @@ func (s *WorkspaceService) buildAIService(ctx context.Context) (*ai.Service, str
 	if err != nil {
 		return nil, active.Manifest.MindID, AISettingsDTO{}, err
 	}
+	secretKey := aiAPIKeySecretKey(active.Manifest.MindID, cfg.Provider)
+	if strings.TrimSpace(cfg.AIProfileID) != "" {
+		prof, ok, profErr := s.resolveAIProfile(cfg.AIProfileID)
+		if profErr != nil {
+			return nil, active.Manifest.MindID, cfg, profErr
+		}
+		if !ok {
+			return nil, active.Manifest.MindID, cfg, fmt.Errorf("configured AI profile %q not found", cfg.AIProfileID)
+		}
+		cfg.Provider = prof.Provider
+		cfg.Endpoint = prof.Endpoint
+		cfg.Model = prof.Model
+		secretKey = aiProfileAPIKeySecretKey(prof.ID)
+	}
 	if validatedEndpoint, vErr := validateAIEndpoint(cfg.Provider, cfg.Endpoint); vErr != nil {
 		return nil, active.Manifest.MindID, cfg, vErr
 	} else {
@@ -1012,7 +1312,6 @@ func (s *WorkspaceService) buildAIService(ctx context.Context) (*ai.Service, str
 				httpClient = &http.Client{Timeout: defaultMediaHTTPTimeout}
 			}
 		}
-		secretKey := aiAPIKeySecretKey(active.Manifest.MindID, cfg.Provider)
 		if strings.EqualFold(strings.TrimSpace(cfg.Provider), ai.ProviderOllama) {
 			if val, secErr := s.secrets.GetSecret(ctx, secretKey); secErr != nil || strings.TrimSpace(val) == "" {
 				secretKey = ""

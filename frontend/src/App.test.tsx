@@ -838,11 +838,11 @@ describe("Brain Dump Workspace Shell", () => {
     // Clicking Settings opens Preferences popup directly (no sidebar settings panel)
     fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
     expect(screen.queryByRole("complementary", { name: /settings panel/i })).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
+    fireEvent.click(screen.getByRole("tab", { name: /^Appearance$/i }));
     const select = await screen.findByLabelText(/Event start time rounding/i);
     fireEvent.change(select, { target: { value: "15" } });
-    fireEvent.click(screen.getByRole("tab", { name: /^Appearance$/i }));
-    fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
-    fireEvent.click(screen.getByRole("button", { name: /Link color Purple/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Accent color Purple/i }));
     fireEvent.click(screen.getByRole("button", { name: /Done/i }));
 
     expect(document.documentElement.dataset.theme).toBe("light");
@@ -3162,6 +3162,72 @@ describe("Brain Dump Workspace Shell", () => {
     expect(saveUIPreferences).toHaveBeenCalledWith(
       expect.objectContaining({ showLineNumbers: false, themeMode: "light" }),
     );
+  });
+
+  it("Reset to Defaults updates active Mind preferences and resets global themeMode to system", async () => {
+    const getAppSettings = vi.fn().mockResolvedValue({
+      themeMode: "light",
+    });
+    const getMindPreferences = vi.fn().mockResolvedValue({
+      ...DEFAULT_PREFERENCES,
+      linkColor: "#e06c75",
+      showLineNumbers: true,
+    });
+    const saveThemeMode = vi.fn().mockResolvedValue({});
+    const saveMindPreferences = vi.fn().mockImplementation(async (p) => p);
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-14T07:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true },
+        minds: [
+          { mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true },
+          { mindId: "m-2", name: "Personal", rootDir: "/tmp/personal", active: false },
+        ],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      getAppSettings,
+      getMindPreferences,
+      saveThemeMode,
+      saveMindPreferences,
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    await waitFor(() =>
+      expect(document.documentElement.getAttribute("data-theme")).toBe("light"),
+    );
+    await waitFor(() =>
+      expect(document.documentElement.style.getPropertyValue("--bd-link-color")).toBe("#e06c75"),
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /^Settings$/i }));
+    fireEvent.click(screen.getByRole("button", { name: /Reset to Defaults/i }));
+
+    expect(saveMindPreferences).toHaveBeenCalledWith(
+      expect.objectContaining({
+        linkColor: DEFAULT_PREFERENCES.linkColor,
+        showLineNumbers: false,
+        themeMode: "system",
+      }),
+    );
+    expect(saveThemeMode).toHaveBeenCalledWith("system");
   });
 
   it("closes all open tabs and avoids no-active-mind errors when deleting the active Mind", async () => {

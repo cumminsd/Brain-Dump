@@ -30,6 +30,8 @@ export type {
     SearchHit,
     SemanticModelDTO,
     SemanticSearchStatus,
+    StartupIssue,
+    StartupValidationReport,
     SyncCredentialsDTO,
     SyncRunResultDTO,
     SyncSettingsDTO,

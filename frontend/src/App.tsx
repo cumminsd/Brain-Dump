@@ -29,6 +29,7 @@ import {
   resolveThemeMode,
   roundDateToMinutes,
   savePreferences,
+  type AIProfile,
   type AISettings,
   type AudioProcessingSettings,
   type ConflictResolutionChoice,
@@ -372,12 +373,21 @@ export interface WorkspaceGateway {
     semanticModelId?: string;
     whisperModelId?: string;
     lastPdfExportDir?: string;
+    themeMode?: string;
+    aiProfiles?: AIProfile[];
     preferences?: UserPreferences | null;
   }>;
   saveUIPreferences?: (prefs: UserPreferences) => Promise<unknown>;
+  saveThemeMode?: (themeMode: string) => Promise<unknown>;
+  getMindPreferences?: () => Promise<UserPreferences>;
+  saveMindPreferences?: (prefs: UserPreferences) => Promise<UserPreferences>;
   saveLastPDFExportDir?: (dir: string) => Promise<unknown>;
   getAISettings?: () => Promise<AISettings>;
   saveAISettings?: (cfg: AISettings, apiKey: string) => Promise<void>;
+  listAIProfiles?: () => Promise<AIProfile[]>;
+  saveAIProfile?: (profile: AIProfile, apiKey: string) => Promise<AIProfile>;
+  deleteAIProfile?: (profileId: string) => Promise<void>;
+  selectMindAIProfile?: (profileId: string) => Promise<void>;
   getSTTStatus?: () => Promise<STTStatus>;
   saveSTTSettings?: (sttProvider: string, apiKey: string, sttModel?: string) => Promise<STTStatus>;
   getAudioSettings?: () => Promise<AudioProcessingSettings>;
@@ -523,7 +533,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [activeInitialToolPanel, setActiveInitialToolPanel] = useState<
     Partial<PersistedMindWorkspacePayload["toolPanel"]> | undefined
   >(undefined);
-  const [preferencesInitialGroup, setPreferencesInitialGroup] = useState<"general" | "sync">("general");
+  const [preferencesInitialGroup, setPreferencesInitialGroup] = useState<"global-general" | "sync">("global-general");
   const [conflictModalOpen, setConflictModalOpen] = useState(false);
   const [syncSettings, setSyncSettings] = useState<
     SyncSettingsConfig & { hasSavedPassphrase?: boolean }
@@ -630,6 +640,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [semanticStatus, setSemanticStatus] = useState<SemanticSearchStatus | null>(null);
   const [sttStatus, setSttStatus] = useState<STTStatus | null>(null);
   const [aiSettings, setAiSettings] = useState<AISettings | null>(null);
+  const [aiProfiles, setAiProfiles] = useState<AIProfile[]>([]);
   const [audioSettings, setAudioSettings] = useState<AudioProcessingSettings | null>(null);
   const [startupWarnings, setStartupWarnings] = useState<
     Array<{ code: string; title: string; message: string; path?: string }>
@@ -714,6 +725,16 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           console.error("Failed to refresh AI settings:", err);
         });
     }
+    if (workspaceGateway.listAIProfiles) {
+      workspaceGateway
+        .listAIProfiles()
+        .then((profiles) => {
+          if (!cancelled && Array.isArray(profiles)) setAiProfiles(profiles);
+        })
+        .catch((err: unknown) => {
+          console.error("Failed to refresh AI profiles:", err);
+        });
+    }
     if (workspaceGateway.getSTTStatus) {
       workspaceGateway
         .getSTTStatus()
@@ -788,9 +809,14 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
       .then((settings) => {
         if (cancelled) return;
         if (settings.preferences) {
+          const globalTheme =
+            settings.themeMode === "light" || settings.themeMode === "dark" || settings.themeMode === "system"
+              ? settings.themeMode
+              : settings.preferences.themeMode;
           const merged: UserPreferences = {
             ...loadPreferences(),
             ...settings.preferences,
+            themeMode: globalTheme ?? loadPreferences().themeMode,
             fontSizes: {
               ...loadPreferences().fontSizes,
               ...(settings.preferences.fontSizes ?? {}),
@@ -798,6 +824,17 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
           };
           setPreferences(merged);
           savePreferences(merged);
+        } else if (
+          settings.themeMode === "light" ||
+          settings.themeMode === "dark" ||
+          settings.themeMode === "system"
+        ) {
+          const globalTheme = settings.themeMode as "light" | "dark" | "system";
+          setPreferences((prev) => {
+            const next: UserPreferences = { ...prev, themeMode: globalTheme };
+            savePreferences(next);
+            return next;
+          });
         } else if (workspaceGateway.saveUIPreferences) {
           // One-time migration from WebView localStorage into <AppDataDir>/settings.json.
           try {
@@ -830,17 +867,58 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
     };
   }, [workspaceGateway]);
 
+  useEffect(() => {
+    const mindId = workspace?.activeMind?.mindId;
+    if (!mindId || !workspaceGateway?.getMindPreferences) return;
+    let cancelled = false;
+    workspaceGateway
+      .getMindPreferences()
+      .then((mindPrefs) => {
+        if (cancelled || !mindPrefs) return;
+        setPreferences((prev) => {
+          const merged: UserPreferences = {
+            ...prev,
+            ...mindPrefs,
+            themeMode: prev.themeMode,
+            linkColor: mindPrefs.linkColor || prev.linkColor,
+            fontSizes: {
+              ...prev.fontSizes,
+              ...(mindPrefs.fontSizes ?? {}),
+            },
+          };
+          savePreferences(merged);
+          return merged;
+        });
+      })
+      .catch((err: unknown) => {
+        console.error("[App] Failed to load mind preferences:", err);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [workspace?.activeMind?.mindId, workspaceGateway]);
+
   const handleChangePreferences = useCallback(
     (next: UserPreferences) => {
+      const themeChanged = next.themeMode !== preferences.themeMode;
       setPreferences(next);
       savePreferences(next);
-      if (workspaceGateway?.saveUIPreferences) {
+      if (themeChanged && workspaceGateway?.saveThemeMode) {
+        void workspaceGateway.saveThemeMode(next.themeMode).catch((err: unknown) => {
+          console.error("[App] Failed to persist global theme mode:", err);
+        });
+      }
+      if (workspaceGateway?.saveMindPreferences) {
+        void workspaceGateway.saveMindPreferences(next).catch((err: unknown) => {
+          console.error("[App] Failed to persist mind preferences:", err);
+        });
+      } else if (workspaceGateway?.saveUIPreferences) {
         void workspaceGateway.saveUIPreferences(next).catch((err: unknown) => {
           console.error("[App] Failed to persist UI preferences:", err);
         });
       }
     },
-    [workspaceGateway],
+    [preferences.themeMode, workspaceGateway],
   );
 
   const showLineNumbers = preferences.showLineNumbers;
@@ -3569,7 +3647,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         timeFormat={preferences.timeFormat}
         onToggleLineNumbers={handleToggleLineNumbers}
         onOpenPreferences={() => {
-          setPreferencesInitialGroup("general");
+          setPreferencesInitialGroup("global-general");
           setPreferencesOpen(true);
         }}
         onOpenTrash={workspaceGateway?.listTrash ? () => void handleOpenTrash() : undefined}
@@ -3936,6 +4014,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       <PreferencesModal
         isOpen={preferencesOpen}
         initialGroup={preferencesInitialGroup}
+        activeMindName={workspace?.activeMind?.name}
         preferences={preferences}
         onChangePreferences={handleChangePreferences}
         onBrowseExternalApp={
@@ -3998,6 +4077,45 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         }
         sttStatus={sttStatus}
         aiSettings={aiSettings}
+        aiProfiles={aiProfiles}
+        onSaveAIProfile={
+          workspaceGateway?.saveAIProfile
+            ? async (profile, apiKey) => {
+                const saved = await workspaceGateway.saveAIProfile!(profile, apiKey);
+                if (workspaceGateway.listAIProfiles) {
+                  const refreshed = await workspaceGateway.listAIProfiles();
+                  setAiProfiles(refreshed);
+                }
+                return saved;
+              }
+            : undefined
+        }
+        onDeleteAIProfile={
+          workspaceGateway?.deleteAIProfile
+            ? async (profileId) => {
+                await workspaceGateway.deleteAIProfile!(profileId);
+                if (workspaceGateway.listAIProfiles) {
+                  const refreshed = await workspaceGateway.listAIProfiles();
+                  setAiProfiles(refreshed);
+                }
+                if (workspaceGateway.getAISettings) {
+                  const refreshedAi = await workspaceGateway.getAISettings();
+                  setAiSettings(refreshedAi);
+                }
+              }
+            : undefined
+        }
+        onSelectMindAIProfile={
+          workspaceGateway?.selectMindAIProfile
+            ? async (profileId) => {
+                await workspaceGateway.selectMindAIProfile!(profileId);
+                if (workspaceGateway.getAISettings) {
+                  const refreshed = await workspaceGateway.getAISettings();
+                  setAiSettings(refreshed);
+                }
+              }
+            : undefined
+        }
         onSaveAISettings={
           workspaceGateway?.saveAISettings
             ? async (nextCfg, apiKey) => {

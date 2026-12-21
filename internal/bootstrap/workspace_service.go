@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -832,7 +833,80 @@ func (s *WorkspaceService) GetAppSettings(_ context.Context) (config.AppSettings
 	if err != nil {
 		return config.AppSettings{}, err
 	}
+	if strings.TrimSpace(loaded.ThemeMode) == "" && loaded.Preferences != nil && strings.TrimSpace(loaded.Preferences.ThemeMode) != "" {
+		loaded.ThemeMode = loaded.Preferences.ThemeMode
+	}
 	return config.SanitizeAppSettingsHostPaths(loaded), nil
+}
+
+// SaveThemeMode persists the global theme mode ("system", "dark", or "light") into <AppDataDir>/settings.json.
+func (s *WorkspaceService) SaveThemeMode(_ context.Context, themeMode string) (config.AppSettings, error) {
+	mode := strings.ToLower(strings.TrimSpace(themeMode))
+	switch mode {
+	case "system", "dark", "light":
+	default:
+		mode = "system"
+	}
+	store := s.ensureAppSettingsStore()
+	if store == nil {
+		return config.AppSettings{ThemeMode: mode}, nil
+	}
+	return store.Update(func(cfg *config.AppSettings) {
+		cfg.ThemeMode = mode
+		if cfg.Preferences != nil {
+			p := *cfg.Preferences
+			p.ThemeMode = mode
+			cfg.Preferences = &p
+		}
+	})
+}
+
+const mindPreferencesFile = ".braindump/preferences.json"
+
+// GetMindPreferences returns per-Mind UI preferences from .braindump/preferences.json.
+// If the file does not exist yet, it seeds from legacy global AppSettings.Preferences if available.
+func (s *WorkspaceService) GetMindPreferences(ctx context.Context) (config.UIPreferences, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return config.UIPreferences{}, err
+	}
+	raw, readErr := active.FS.ReadFile(ctx, mindPreferencesFile)
+	if readErr != nil {
+		if !errors.Is(readErr, ports.ErrFileNotFound) {
+			return config.UIPreferences{}, readErr
+		}
+		if store := s.ensureAppSettingsStore(); store != nil {
+			if appCfg, loadErr := store.Load(); loadErr == nil && appCfg.Preferences != nil {
+				migrated := *appCfg.Preferences
+				migrated.ExternalAppOverrides = config.SanitizeExternalAppOverrides(migrated.ExternalAppOverrides)
+				return migrated, nil
+			}
+		}
+		return config.UIPreferences{}, nil
+	}
+	var prefs config.UIPreferences
+	if uErr := json.Unmarshal(raw, &prefs); uErr != nil {
+		return config.UIPreferences{}, fmt.Errorf("decode %s: %w", mindPreferencesFile, uErr)
+	}
+	prefs.ExternalAppOverrides = config.SanitizeExternalAppOverrides(prefs.ExternalAppOverrides)
+	return prefs, nil
+}
+
+// SaveMindPreferences persists per-Mind UI preferences into .braindump/preferences.json.
+func (s *WorkspaceService) SaveMindPreferences(ctx context.Context, prefs config.UIPreferences) (config.UIPreferences, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return config.UIPreferences{}, err
+	}
+	raw, err := json.MarshalIndent(prefs, "", "  ")
+	if err != nil {
+		return config.UIPreferences{}, err
+	}
+	raw = append(raw, '\n')
+	if err := active.FS.WriteFileAtomic(ctx, mindPreferencesFile, raw, ports.WriteScopeSystem); err != nil {
+		return config.UIPreferences{}, err
+	}
+	return prefs, nil
 }
 
 // SaveUIPreferences persists global UI preferences into <AppDataDir>/settings.json.
@@ -844,6 +918,9 @@ func (s *WorkspaceService) SaveUIPreferences(_ context.Context, prefs config.UIP
 	return store.Update(func(cfg *config.AppSettings) {
 		p := prefs
 		cfg.Preferences = &p
+		if strings.TrimSpace(p.ThemeMode) != "" {
+			cfg.ThemeMode = p.ThemeMode
+		}
 	})
 }
 

@@ -19,7 +19,7 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     expect(roundDateToMinutes(d, 60).toISOString()).toBe("2026-12-01T12:00:00.000Z");
   });
 
-  it("renders left navigation groups and switches settings panes in the main area", () => {
+  it("renders two-section left navigation (Global and Mind) and switches settings panes", () => {
     const onChangePreferences = vi.fn();
     const onClose = vi.fn();
     const onOpenSyncSettings = vi.fn();
@@ -27,8 +27,11 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     render(
       <PreferencesModal
         isOpen={true}
+        activeMindName="Work"
         preferences={{ ...DEFAULT_PREFERENCES, eventTimeRounding: 15, showLineNumbers: false }}
         onChangePreferences={onChangePreferences}
+        mindsDir="/tmp/Minds"
+        onChangeMindsDir={vi.fn().mockResolvedValue(undefined)}
         renderSyncPanel={() => <div>Inline Sync Settings Panel</div>}
         semanticStatus={{
           modelsDir: "/tmp/models",
@@ -53,13 +56,27 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     expect(screen.getByRole("dialog", { name: /Preferences/i })).toBeInTheDocument();
     const nav = screen.getByRole("tablist", { name: /Settings sections/i });
     expect(nav).toBeInTheDocument();
+    expect(screen.getByText(/^Global$/i)).toBeInTheDocument();
+    expect(screen.getByText(/^Mind — Work$/i)).toBeInTheDocument();
 
-    // General is active by default
+    // Global -> General (Minds Folder + Theme) is active by default
     expect(screen.getByRole("tab", { name: /^General$/i })).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByLabelText(/Event start time rounding/i)).toBeInTheDocument();
-    expect(screen.queryByLabelText(/Theme mode/i)).toBeNull();
+    expect(screen.getByRole("textbox", { name: /Minds folder/i })).toBeInTheDocument();
+    expect(screen.getByRole("option", { name: /System/i })).toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ themeMode: "light" }),
+    );
 
-    // Event rounding
+    // Mind -> Appearance (Accent Color at top + event timing, sort orders, font sizes, line numbers)
+    fireEvent.click(screen.getByRole("tab", { name: /^Appearance$/i }));
+    expect(screen.queryByLabelText(/Theme mode/i)).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /Accent color Purple/i }));
+    expect(onChangePreferences).toHaveBeenLastCalledWith(
+      expect.objectContaining({ linkColor: "#a882ff" }),
+    );
+    expect(screen.getByLabelText(/Event start time rounding/i)).toBeInTheDocument();
+
     fireEvent.change(screen.getByLabelText(/Event start time rounding/i), {
       target: { value: "30" },
     });
@@ -67,40 +84,21 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       expect.objectContaining({ eventTimeRounding: 30 }),
     );
 
-    // Time format -> 12h
     fireEvent.change(screen.getByLabelText(/Time format/i), { target: { value: "12h" } });
     expect(onChangePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ timeFormat: "12h" }),
     );
 
-    // Max event card lines (default 20)
     expect(DEFAULT_PREFERENCES.themeMode).toBe("system");
     expect(DEFAULT_PREFERENCES.eventCardMaxLines).toBe(20);
     fireEvent.change(screen.getByLabelText(/Max event card lines/i), { target: { value: "12" } });
     expect(onChangePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ eventCardMaxLines: 12 }),
     );
-    expect(screen.queryByLabelText(/Show editor line numbers/i)).toBeNull();
 
-    // Switch to Appearance group
-    fireEvent.click(screen.getByRole("tab", { name: /^Appearance$/i }));
-    expect(screen.queryByLabelText(/Event start time rounding/i)).toBeNull();
-    expect(screen.getByRole("option", { name: /System/i })).toBeInTheDocument();
-
-    // Line numbers (in Appearance)
     fireEvent.click(screen.getByLabelText(/Show editor line numbers/i));
     expect(onChangePreferences).toHaveBeenLastCalledWith(
       expect.objectContaining({ showLineNumbers: true }),
-    );
-
-    fireEvent.change(screen.getByLabelText(/Theme mode/i), { target: { value: "light" } });
-    expect(onChangePreferences).toHaveBeenLastCalledWith(
-      expect.objectContaining({ themeMode: "light" }),
-    );
-
-    fireEvent.click(screen.getByRole("button", { name: /Link color Purple/i }));
-    expect(onChangePreferences).toHaveBeenLastCalledWith(
-      expect.objectContaining({ linkColor: "#a882ff" }),
     );
 
     fireEvent.change(screen.getByLabelText(/Tabs font size/i), { target: { value: "14" } });
@@ -138,15 +136,17 @@ describe("PreferencesModal & roundDateToMinutes", () => {
       }),
     );
 
-    // Switch to Sync group
+    // Mind -> External Apps
+    fireEvent.click(screen.getByRole("tab", { name: /^External Apps$/i }));
+    expect(screen.getByText(/External Applications \(This Machine\)/i)).toBeInTheDocument();
+
+    // Mind -> Sync
     fireEvent.click(screen.getByRole("tab", { name: /^Sync$/i }));
     expect(screen.queryByLabelText(/Theme mode/i)).toBeNull();
-    expect(screen.queryByRole("button", { name: /Import Obsidian Vault/i })).toBeNull();
-    expect(screen.queryByRole("button", { name: /Create New Mind/i })).toBeNull();
     expect(screen.getByText(/Inline Sync Settings Panel/i)).toBeInTheDocument();
     expect(onOpenSyncSettings).not.toHaveBeenCalled();
 
-    // Switch to AI group
+    // Mind -> AI
     fireEvent.click(screen.getByRole("tab", { name: /^AI$/i }));
     expect(screen.getByText(/all-MiniLM-L6-v2/i)).toBeInTheDocument();
 
@@ -277,7 +277,7 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     render(
       <PreferencesModal
         isOpen={true}
-        initialGroup="general"
+        initialGroup="global-minds-folder"
         preferences={DEFAULT_PREFERENCES}
         onChangePreferences={vi.fn()}
         mindsDir="/home/user/BrainDump"
@@ -377,7 +377,7 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     render(
       <PreferencesModal
         isOpen={true}
-        initialGroup="general"
+        initialGroup="mind-audio"
         preferences={DEFAULT_PREFERENCES}
         onChangePreferences={vi.fn()}
         audioSettings={{ echoCancellation: true, residualEchoSuppression: true }}
@@ -453,7 +453,7 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     render(
       <PreferencesModal
         isOpen={true}
-        initialGroup="general"
+        initialGroup="mind-external-apps"
         preferences={DEFAULT_PREFERENCES}
         onChangePreferences={onChangePreferences}
         onBrowseExternalApp={onBrowseExternalApp}
@@ -484,7 +484,7 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     render(
       <PreferencesModal
         isOpen={true}
-        initialGroup="general"
+        initialGroup="mind-external-apps"
         preferences={DEFAULT_PREFERENCES}
         onChangePreferences={onChangePreferences}
         onListInstalledApps={onListInstalledApps}
@@ -504,5 +504,124 @@ describe("PreferencesModal & roundDateToMinutes", () => {
         },
       }),
     );
+  });
+
+  it("manages multiple global AI configurations and selects one for the active Mind", async () => {
+    const onSaveAIProfile = vi.fn().mockResolvedValue({
+      id: "prof-new",
+      name: "Work Claude",
+      provider: "anthropic",
+      endpoint: "",
+      model: "claude-sonnet-4-5",
+      hasSavedApiKey: true,
+    });
+    const onDeleteAIProfile = vi.fn().mockResolvedValue(undefined);
+    const onSelectMindAIProfile = vi.fn().mockResolvedValue(undefined);
+
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="global-ai"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={vi.fn()}
+        aiProfiles={[
+          {
+            id: "prof-1",
+            name: "Personal Gemini",
+            provider: "gemini",
+            endpoint: "",
+            model: "gemini-3.5-flash-lite",
+            hasSavedApiKey: true,
+          },
+          {
+            id: "prof-2",
+            name: "Work Gemini",
+            provider: "gemini",
+            endpoint: "",
+            model: "gemini-2.5-pro",
+            hasSavedApiKey: true,
+          },
+        ]}
+        onSaveAIProfile={onSaveAIProfile}
+        onDeleteAIProfile={onDeleteAIProfile}
+        aiSettings={{
+          aiProfileId: "prof-1",
+          provider: "gemini",
+          endpoint: "",
+          model: "gemini-3.5-flash-lite",
+          hasSavedApiKey: true,
+        }}
+        onSelectMindAIProfile={onSelectMindAIProfile}
+        onClose={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("Personal Gemini")).toBeInTheDocument();
+    expect(screen.getByText("Work Gemini")).toBeInTheDocument();
+
+    // Add a new Claude profile
+    fireEvent.click(screen.getByRole("button", { name: /Add AI Configuration/i }));
+    fireEvent.change(screen.getByLabelText("AI Configuration Name"), {
+      target: { value: "Work Claude" },
+    });
+    fireEvent.change(screen.getByLabelText("AI Configuration Provider"), {
+      target: { value: "anthropic" },
+    });
+    fireEvent.change(screen.getByLabelText("AI Configuration Model"), {
+      target: { value: "claude-sonnet-4-5" },
+    });
+    fireEvent.change(screen.getByLabelText("AI Configuration API Key"), {
+      target: { value: "sk-ant-work" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: /Save Configuration/i }));
+
+    await waitFor(() => {
+      expect(onSaveAIProfile).toHaveBeenCalledWith(
+        {
+          id: "",
+          name: "Work Claude",
+          provider: "anthropic",
+          endpoint: "",
+          model: "claude-sonnet-4-5",
+          hasSavedApiKey: false,
+        },
+        "sk-ant-work",
+      );
+    });
+
+    // Switch to Mind -> AI tab and select "Work Gemini"
+    fireEvent.click(screen.getByRole("tab", { name: /^AI$/i }));
+    const selector = screen.getByLabelText("Active Mind AI Configuration") as HTMLSelectElement;
+    expect(selector.value).toBe("prof-1");
+
+    fireEvent.change(selector, { target: { value: "prof-2" } });
+    await waitFor(() => {
+      expect(onSelectMindAIProfile).toHaveBeenCalledWith("prof-2");
+    });
+  });
+
+  it("Reset to Defaults resets preferences including themeMode to system", () => {
+    const onChangePreferences = vi.fn();
+    render(
+      <PreferencesModal
+        isOpen={true}
+        preferences={{
+          ...DEFAULT_PREFERENCES,
+          themeMode: "light",
+          linkColor: "#e06c75",
+          eventTimeRounding: 30,
+          showLineNumbers: true,
+          externalAppOverrides: { pdf: "/usr/bin/evince" },
+        }}
+        onChangePreferences={onChangePreferences}
+        onClose={vi.fn()}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: /Reset to Defaults/i }));
+    expect(onChangePreferences).toHaveBeenCalledWith({
+      ...DEFAULT_PREFERENCES,
+      fontSizes: { ...DEFAULT_PREFERENCES.fontSizes },
+    });
   });
 });

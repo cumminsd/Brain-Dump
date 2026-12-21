@@ -3245,3 +3245,210 @@ func TestWorkspaceService_BeginDelayedActivityRefCounted(t *testing.T) {
 		t.Fatalf("expected activity to become inactive after both ops stop, got %+v", afterStop2)
 	}
 }
+
+func TestWorkspaceService_GlobalAIProfilesAndMindSelection(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	appDir := t.TempDir()
+	ws.SetAppSettingsStore(config.NewAppSettingsStore(appDir))
+
+	// Create two Gemini profiles (Work & Personal) and a Claude profile.
+	workGem, err := ws.SaveAIProfile(ctx, config.AIProfile{
+		Name:     "Work Gemini",
+		Provider: "gemini",
+		Model:    "gemini-2.5-pro",
+	}, "work-gem-key")
+	if err != nil {
+		t.Fatalf("SaveAIProfile work gemini: %v", err)
+	}
+	if workGem.ID == "" || !workGem.HasSavedAPIKey {
+		t.Fatalf("expected generated ID and HasSavedAPIKey=true, got %+v", workGem)
+	}
+
+	personalGem, err := ws.SaveAIProfile(ctx, config.AIProfile{
+		Name:     "Personal Gemini",
+		Provider: "gemini",
+		Model:    "gemini-3.5-flash-lite",
+	}, "personal-gem-key")
+	if err != nil {
+		t.Fatalf("SaveAIProfile personal gemini: %v", err)
+	}
+	if personalGem.ID == "" || personalGem.ID == workGem.ID {
+		t.Fatalf("expected distinct profile IDs, got %q and %q", workGem.ID, personalGem.ID)
+	}
+
+	profiles, err := ws.ListAIProfiles(ctx)
+	if err != nil {
+		t.Fatalf("ListAIProfiles: %v", err)
+	}
+	if len(profiles) != 2 {
+		t.Fatalf("expected 2 profiles, got %d", len(profiles))
+	}
+
+	// Create two Minds and assign different profiles to each.
+	workMind, err := ws.CreateMind(ctx, "WorkMind")
+	if err != nil {
+		t.Fatalf("CreateMind WorkMind: %v", err)
+	}
+	if err := ws.SelectMindAIProfile(ctx, workGem.ID); err != nil {
+		t.Fatalf("SelectMindAIProfile work: %v", err)
+	}
+
+	if _, err := ws.CreateMind(ctx, "PersonalMind"); err != nil {
+		t.Fatalf("CreateMind PersonalMind: %v", err)
+	}
+	if err := ws.SelectMindAIProfile(ctx, personalGem.ID); err != nil {
+		t.Fatalf("SelectMindAIProfile personal: %v", err)
+	}
+
+	// Verify AI provider factory receives PersonalMind's selected profile.
+	var usedModel string
+	ws.SetAIProviderFactory(func(_ context.Context, cfg bootstrap.AISettingsDTO, _ ports.SecretStore) (ai.AIProvider, error) {
+		usedModel = cfg.Model
+		return &fakeAIProvider{}, nil
+	})
+	if _, err := ws.AIRewrite(ctx, "hello", "polish"); err != nil {
+		t.Fatalf("AIRewrite on PersonalMind: %v", err)
+	}
+	if usedModel != "gemini-3.5-flash-lite" {
+		t.Fatalf("expected PersonalMind to use gemini-3.5-flash-lite, got %q", usedModel)
+	}
+
+	// Switch back to WorkMind and verify it uses Work Gemini.
+	if _, err := ws.SwitchMind(ctx, workMind.ActiveMind.MindID); err != nil {
+		t.Fatalf("SwitchMind WorkMind: %v", err)
+	}
+	if _, err := ws.AIRewrite(ctx, "hello", "polish"); err != nil {
+		t.Fatalf("AIRewrite on WorkMind: %v", err)
+	}
+	if usedModel != "gemini-2.5-pro" {
+		t.Fatalf("expected WorkMind to use gemini-2.5-pro, got %q", usedModel)
+	}
+
+	// Deleting a profile removes it from ListAIProfiles.
+	if err := ws.DeleteAIProfile(ctx, personalGem.ID); err != nil {
+		t.Fatalf("DeleteAIProfile: %v", err)
+	}
+	profilesAfter, err := ws.ListAIProfiles(ctx)
+	if err != nil {
+		t.Fatalf("ListAIProfiles after delete: %v", err)
+	}
+	if len(profilesAfter) != 1 || profilesAfter[0].ID != workGem.ID {
+		t.Fatalf("unexpected profiles after delete: %+v", profilesAfter)
+	}
+}
+
+func TestWorkspaceService_PerMindPreferencesAndGlobalTheme(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	appDir := t.TempDir()
+	ws.SetAppSettingsStore(config.NewAppSettingsStore(appDir))
+
+	// Save global theme mode.
+	appCfg, err := ws.SaveThemeMode(ctx, "light")
+	if err != nil {
+		t.Fatalf("SaveThemeMode: %v", err)
+	}
+	if appCfg.ThemeMode != "light" {
+		t.Fatalf("expected ThemeMode=light, got %q", appCfg.ThemeMode)
+	}
+
+	// Create two Minds with distinct per-Mind preferences (including Accent Color / LinkColor).
+	mind1, err := ws.CreateMind(ctx, "MindOne")
+	if err != nil {
+		t.Fatalf("CreateMind MindOne: %v", err)
+	}
+	if _, err := ws.SaveMindPreferences(ctx, config.UIPreferences{
+		LinkColor:           "#a882ff",
+		EventTimeRounding:   15,
+		TimeFormat:          "12h",
+		NoteEventsSortOrder: "oldest",
+		DailyNoteSortOrder:  "newest",
+		EventCardMaxLines:   12,
+		ShowLineNumbers:     true,
+	}); err != nil {
+		t.Fatalf("SaveMindPreferences MindOne: %v", err)
+	}
+
+	if _, err := ws.CreateMind(ctx, "MindTwo"); err != nil {
+		t.Fatalf("CreateMind MindTwo: %v", err)
+	}
+	if _, err := ws.SaveMindPreferences(ctx, config.UIPreferences{
+		LinkColor:         "#98c379",
+		EventTimeRounding: 5,
+		TimeFormat:        "24h",
+		ShowLineNumbers:   false,
+	}); err != nil {
+		t.Fatalf("SaveMindPreferences MindTwo: %v", err)
+	}
+
+	got2, err := ws.GetMindPreferences(ctx)
+	if err != nil {
+		t.Fatalf("GetMindPreferences MindTwo: %v", err)
+	}
+	if got2.LinkColor != "#98c379" || got2.EventTimeRounding != 5 || got2.ShowLineNumbers {
+		t.Fatalf("unexpected MindTwo preferences: %+v", got2)
+	}
+
+	if _, err := ws.SwitchMind(ctx, mind1.ActiveMind.MindID); err != nil {
+		t.Fatalf("SwitchMind MindOne: %v", err)
+	}
+	got1, err := ws.GetMindPreferences(ctx)
+	if err != nil {
+		t.Fatalf("GetMindPreferences MindOne: %v", err)
+	}
+	if got1.LinkColor != "#a882ff" || got1.EventTimeRounding != 15 || !got1.ShowLineNumbers {
+		t.Fatalf("unexpected MindOne preferences: %+v", got1)
+	}
+}
+
+func TestWorkspaceService_MigratesLegacyMindAIConfigToGlobalProfiles(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	ws := newTestWorkspaceContainer(t).WorkspaceService
+	appDir := t.TempDir()
+	ws.SetAppSettingsStore(config.NewAppSettingsStore(appDir))
+
+	// Create a Mind and configure it using the legacy per-Mind SaveAISettings path (no AIProfileID).
+	if _, err := ws.CreateMind(ctx, "LegacyWork"); err != nil {
+		t.Fatalf("CreateMind LegacyWork: %v", err)
+	}
+	if err := ws.SaveAISettings(ctx, bootstrap.AISettingsDTO{
+		Provider: "gemini",
+		Model:    "gemini-2.5-pro",
+	}, "legacy-secret-key"); err != nil {
+		t.Fatalf("SaveAISettings legacy: %v", err)
+	}
+
+	// Listing global AI profiles should automatically pull in the legacy Mind AI config.
+	profiles, err := ws.ListAIProfiles(ctx)
+	if err != nil {
+		t.Fatalf("ListAIProfiles: %v", err)
+	}
+	if len(profiles) != 1 {
+		t.Fatalf("expected 1 migrated AI profile, got %d (%+v)", len(profiles), profiles)
+	}
+	if profiles[0].Provider != "gemini" || profiles[0].Model != "gemini-2.5-pro" || !profiles[0].HasSavedAPIKey {
+		t.Fatalf("unexpected migrated profile: %+v", profiles[0])
+	}
+
+	// Active Mind should now be bound to the migrated profile ID, and AI calls should work.
+	aiCfg, err := ws.GetAISettings(ctx)
+	if err != nil {
+		t.Fatalf("GetAISettings: %v", err)
+	}
+	if aiCfg.AIProfileID != profiles[0].ID || !aiCfg.HasSavedAPIKey {
+		t.Fatalf("expected Mind to be bound to migrated profile %q with saved key, got %+v", profiles[0].ID, aiCfg)
+	}
+
+	// Calling ListAIProfiles again should be idempotent (no duplicate profiles).
+	profilesAgain, err := ws.ListAIProfiles(ctx)
+	if err != nil {
+		t.Fatalf("ListAIProfiles second call: %v", err)
+	}
+	if len(profilesAgain) != 1 {
+		t.Fatalf("expected idempotent migration (1 profile), got %d", len(profilesAgain))
+	}
+}

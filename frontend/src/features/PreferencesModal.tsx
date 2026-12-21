@@ -265,7 +265,17 @@ export interface WhisperModelStatus {
   active: boolean;
 }
 
+export interface AIProfile {
+  id: string;
+  name: string;
+  provider: string;
+  endpoint: string;
+  model: string;
+  hasSavedApiKey: boolean;
+}
+
 export interface AISettings {
+  aiProfileId?: string;
   provider: string;
   endpoint: string;
   model: string;
@@ -317,7 +327,50 @@ export interface AudioProcessingSettings {
   residualEchoSuppression: boolean;
 }
 
-export type SettingsGroupId = "general" | "appearance" | "sync" | "ai";
+export type CanonicalSettingsGroupId =
+  | "global-general"
+  | "global-ai"
+  | "mind-general"
+  | "mind-accent-color"
+  | "mind-ai"
+  | "mind-audio"
+  | "mind-external-apps"
+  | "mind-sync";
+
+export type SettingsGroupId =
+  | CanonicalSettingsGroupId
+  | "global-minds-folder"
+  | "global-theme"
+  | "general"
+  | "appearance"
+  | "sync"
+  | "ai";
+
+function normalizeSettingsGroup(group?: SettingsGroupId): CanonicalSettingsGroupId {
+  switch (group) {
+    case "global-minds-folder":
+    case "global-theme":
+      return "global-general";
+    case "general":
+    case "appearance":
+    case "mind-accent-color":
+      return "mind-general";
+    case "sync":
+      return "mind-sync";
+    case "ai":
+      return "mind-ai";
+    case "global-general":
+    case "global-ai":
+    case "mind-general":
+    case "mind-ai":
+    case "mind-audio":
+    case "mind-external-apps":
+    case "mind-sync":
+      return group;
+    default:
+      return "global-general";
+  }
+}
 
 export interface InstalledApp {
   name: string;
@@ -327,6 +380,7 @@ export interface InstalledApp {
 export interface PreferencesModalProps {
   isOpen: boolean;
   initialGroup?: SettingsGroupId;
+  activeMindName?: string;
   preferences: UserPreferences;
   onChangePreferences: (next: UserPreferences) => void;
   onOpenSyncSettings?: () => void;
@@ -340,6 +394,10 @@ export interface PreferencesModalProps {
   onSaveSTTSettings?: (sttProvider: string, apiKey: string, sttModel: string) => Promise<void>;
   aiSettings?: AISettings | null;
   onSaveAISettings?: (next: AISettings, apiKey: string) => Promise<void>;
+  aiProfiles?: AIProfile[];
+  onSaveAIProfile?: (profile: AIProfile, apiKey: string) => Promise<AIProfile>;
+  onDeleteAIProfile?: (profileId: string) => Promise<void>;
+  onSelectMindAIProfile?: (profileId: string) => Promise<void>;
   onInstallWhisperModel?: (modelId: string) => Promise<void>;
   onSelectWhisperModel?: (modelId: string) => Promise<void>;
   onRemoveWhisperModel?: (modelId: string) => Promise<void>;
@@ -370,7 +428,8 @@ const NUMBER_FIELD_STYLE = {
 
 export function PreferencesModal({
   isOpen,
-  initialGroup = "general",
+  initialGroup,
+  activeMindName,
   preferences,
   onChangePreferences,
   onOpenSyncSettings,
@@ -384,6 +443,10 @@ export function PreferencesModal({
   onSaveSTTSettings,
   aiSettings,
   onSaveAISettings,
+  aiProfiles,
+  onSaveAIProfile,
+  onDeleteAIProfile,
+  onSelectMindAIProfile,
   onInstallWhisperModel,
   onSelectWhisperModel,
   onRemoveWhisperModel,
@@ -397,7 +460,9 @@ export function PreferencesModal({
   onListInstalledApps,
   onClose,
 }: PreferencesModalProps) {
-  const [activeGroup, setActiveGroup] = useState<SettingsGroupId>(initialGroup);
+  const [activeGroup, setActiveGroup] = useState<CanonicalSettingsGroupId>(() =>
+    normalizeSettingsGroup(initialGroup),
+  );
   const [busyModelId, setBusyModelId] = useState<string | null>(null);
   const [semanticError, setSemanticError] = useState<string | null>(null);
   const [busyWhisperId, setBusyWhisperId] = useState<string | null>(null);
@@ -411,6 +476,18 @@ export function PreferencesModal({
   const [aiApiKey, setAiApiKey] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [aiError, setAiError] = useState<string | null>(null);
+
+  const [editingProfileId, setEditingProfileId] = useState<string | null>(null);
+  const [profileFormOpen, setProfileFormOpen] = useState(false);
+  const [profileNameDraft, setProfileNameDraft] = useState("");
+  const [profileProviderDraft, setProfileProviderDraft] = useState("gemini");
+  const [profileModelDraft, setProfileModelDraft] = useState(AI_ASSISTANT_DEFAULT_MODELS.gemini ?? "");
+  const [profileEndpointDraft, setProfileEndpointDraft] = useState("");
+  const [profileApiKeyDraft, setProfileApiKeyDraft] = useState("");
+  const [profileHasSavedKey, setProfileHasSavedKey] = useState(false);
+  const [profileBusy, setProfileBusy] = useState(false);
+  const [profileError, setProfileError] = useState<string | null>(null);
+
   const [installedApps, setInstalledApps] = useState<InstalledApp[]>([]);
 
   useEffect(() => {
@@ -471,10 +548,13 @@ export function PreferencesModal({
 
   useEffect(() => {
     if (isOpen) {
-      setActiveGroup(initialGroup);
+      setActiveGroup(normalizeSettingsGroup(initialGroup));
       setDraftMindsDir(mindsDir ?? "");
       setPendingMindsDir(null);
       setMindsDirError(null);
+      setProfileFormOpen(false);
+      setEditingProfileId(null);
+      setProfileError(null);
     }
   }, [isOpen, initialGroup, mindsDir]);
 
@@ -489,18 +569,31 @@ export function PreferencesModal({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [isOpen, onClose]);
 
-  const groups: Array<{ id: SettingsGroupId; label: string }> = [
-    { id: "general", label: "General" },
-    { id: "appearance", label: "Appearance" },
+  const globalGroups: Array<{ id: CanonicalSettingsGroupId; label: string }> = [
+    { id: "global-general", label: "General" },
   ];
-  if (renderSyncPanel || onOpenSyncSettings) {
-    groups.push({ id: "sync", label: "Sync" });
-  }
-  if (semanticStatus || sttStatus || aiSettings) {
-    groups.push({ id: "ai", label: "AI" });
+  if (onSaveAIProfile || aiProfiles !== undefined) {
+    globalGroups.push({ id: "global-ai", label: "AI Configuration" });
   }
 
-  const resolvedGroup = groups.some((g) => g.id === activeGroup) ? activeGroup : "general";
+  const mindGroups: Array<{ id: CanonicalSettingsGroupId; label: string }> = [
+    { id: "mind-general", label: "Appearance" },
+  ];
+  if (semanticStatus || sttStatus || aiSettings || onSelectMindAIProfile) {
+    mindGroups.push({ id: "mind-ai", label: "AI" });
+  }
+  if (audioSettings) {
+    mindGroups.push({ id: "mind-audio", label: "Audio" });
+  }
+  mindGroups.push({ id: "mind-external-apps", label: "External Apps" });
+  if (renderSyncPanel || onOpenSyncSettings) {
+    mindGroups.push({ id: "mind-sync", label: "Sync" });
+  }
+
+  const allGroups = [...globalGroups, ...mindGroups];
+  const resolvedGroup: CanonicalSettingsGroupId = allGroups.some((g) => g.id === activeGroup)
+    ? activeGroup
+    : "global-general";
 
   if (!isOpen) {
     return null;
@@ -594,7 +687,7 @@ export function PreferencesModal({
             aria-orientation="vertical"
             aria-label="Settings sections"
             style={{
-              width: "168px",
+              width: "188px",
               flexShrink: 0,
               background: "var(--bd-bg-surface, #1e222a)",
               borderRight: "1px solid var(--bd-border, #282c34)",
@@ -605,7 +698,19 @@ export function PreferencesModal({
               overflowY: "auto",
             }}
           >
-            {groups.map((group) => {
+            <div
+              style={{
+                padding: "4px 10px 2px",
+                fontSize: "10px",
+                fontWeight: 700,
+                letterSpacing: "0.06em",
+                textTransform: "uppercase",
+                color: "var(--bd-text-faint, #5c6370)",
+              }}
+            >
+              Global
+            </div>
+            {globalGroups.map((group) => {
               const selected = resolvedGroup === group.id;
               return (
                 <button
@@ -622,7 +727,56 @@ export function PreferencesModal({
                     borderLeft: selected
                       ? "3px solid var(--bd-link-color, #61afef)"
                       : "3px solid transparent",
-                    background: selected ? "var(--bd-bg-hover, #2c313c)" : "transparent",
+                    background: selected ? "var(--bd-bg-active, #2c313c)" : "transparent",
+                    color: selected
+                      ? "var(--bd-text-strong, #ffffff)"
+                      : "var(--bd-text-muted, #9da5b4)",
+                    fontWeight: selected ? 600 : 500,
+                    cursor: "pointer",
+                    fontSize: "inherit",
+                  }}
+                >
+                  {group.label}
+                </button>
+              );
+            })}
+
+            <div
+              style={{
+                marginTop: "10px",
+                padding: "8px 10px 2px",
+                borderTop: "1px solid var(--bd-border, #282c34)",
+                fontSize: "10px",
+                fontWeight: 700,
+                letterSpacing: "0.06em",
+                textTransform: "uppercase",
+                color: "var(--bd-text-faint, #5c6370)",
+                overflow: "hidden",
+                textOverflow: "ellipsis",
+                whiteSpace: "nowrap",
+              }}
+              title={activeMindName ? `Mind: ${activeMindName}` : "Mind"}
+            >
+              {activeMindName ? `Mind — ${activeMindName}` : "Mind"}
+            </div>
+            {mindGroups.map((group) => {
+              const selected = resolvedGroup === group.id;
+              return (
+                <button
+                  key={group.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => setActiveGroup(group.id)}
+                  style={{
+                    textAlign: "left",
+                    padding: "7px 10px",
+                    borderRadius: "5px",
+                    border: "none",
+                    borderLeft: selected
+                      ? "3px solid var(--bd-link-color, #61afef)"
+                      : "3px solid transparent",
+                    background: selected ? "var(--bd-bg-active, #2c313c)" : "transparent",
                     color: selected
                       ? "var(--bd-text-strong, #ffffff)"
                       : "var(--bd-text-muted, #9da5b4)",
@@ -639,7 +793,7 @@ export function PreferencesModal({
 
           <div
             role="tabpanel"
-            aria-label={groups.find((g) => g.id === resolvedGroup)?.label ?? "General"}
+            aria-label={allGroups.find((g) => g.id === resolvedGroup)?.label ?? "Minds Folder"}
             style={{
               flex: 1,
               minWidth: 0,
@@ -650,9 +804,9 @@ export function PreferencesModal({
               gap: "14px",
             }}
           >
-            {resolvedGroup === "general" && (
+            {resolvedGroup === "global-general" && (
               <>
-                {onChangeMindsDir && (
+                {onChangeMindsDir ? (
                   <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                     <label htmlFor="pref-minds-folder" style={{ fontWeight: 600 }}>
                       Minds folder
@@ -833,7 +987,395 @@ export function PreferencesModal({
                       </div>
                     )}
                   </div>
+                ) : (
+                  <div style={{ color: "var(--bd-text-muted, #9da5b4)", fontSize: "12px" }}>
+                    Minds folder{mindsDir ? `: ${mindsDir}` : " is managed by the host workspace."}
+                  </div>
                 )}
+
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontWeight: 600 }}>Theme mode</span>
+                  <select
+                    aria-label="Theme mode"
+                    value={preferences.themeMode}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      onChangePreferences({
+                        ...preferences,
+                        themeMode: v === "light" || v === "dark" ? v : "system",
+                      });
+                    }}
+                    style={FIELD_STYLE}
+                  >
+                    <option value="system">System (Auto)</option>
+                    <option value="dark">Dark</option>
+                    <option value="light">Light</option>
+                  </select>
+                </label>
+              </>
+            )}
+
+            {resolvedGroup === "global-ai" && (
+              <div style={{ display: "flex", flexDirection: "column", gap: "12px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <div>
+                    <div style={{ fontWeight: 600 }}>AI Configurations</div>
+                    <div style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                      Configure multiple AI accounts (e.g. Work Gemini, Personal Gemini, Claude) and assign them per Mind.
+                    </div>
+                  </div>
+                  {onSaveAIProfile && !profileFormOpen && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProfileId(null);
+                        setProfileNameDraft("");
+                        setProfileProviderDraft("gemini");
+                        setProfileModelDraft(AI_ASSISTANT_DEFAULT_MODELS.gemini ?? "");
+                        setProfileEndpointDraft("");
+                        setProfileApiKeyDraft("");
+                        setProfileHasSavedKey(false);
+                        setProfileError(null);
+                        setProfileFormOpen(true);
+                      }}
+                      style={{
+                        background: "var(--bd-btn-primary-bg, #61afef)",
+                        color: "var(--bd-btn-primary-text, #181a1f)",
+                        border: "none",
+                        borderRadius: "4px",
+                        padding: "6px 10px",
+                        fontWeight: 600,
+                        cursor: "pointer",
+                        fontSize: "12px",
+                        flexShrink: 0,
+                      }}
+                    >
+                      Add AI Configuration
+                    </button>
+                  )}
+                </div>
+
+                {profileError && (
+                  <div role="alert" style={{ fontSize: "12px", color: "var(--bd-danger-text, #e06c75)" }}>
+                    {profileError}
+                  </div>
+                )}
+
+                {profileFormOpen && onSaveAIProfile && (
+                  <div
+                    style={{
+                      display: "grid",
+                      gap: "10px",
+                      padding: "12px",
+                      borderRadius: "6px",
+                      border: "1px solid var(--bd-border-strong, #3e4451)",
+                      background: "var(--bd-bg-app, #181a1f)",
+                    }}
+                  >
+                    <div style={{ fontWeight: 600 }}>
+                      {editingProfileId ? "Edit AI Configuration" : "New AI Configuration"}
+                    </div>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                        Name
+                      </span>
+                      <input
+                        type="text"
+                        aria-label="AI Configuration Name"
+                        placeholder="e.g. Work Gemini, Personal Claude"
+                        value={profileNameDraft}
+                        onChange={(e) => setProfileNameDraft(e.target.value)}
+                        style={FIELD_STYLE}
+                      />
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                        Provider
+                      </span>
+                      <select
+                        aria-label="AI Configuration Provider"
+                        value={profileProviderDraft}
+                        disabled={profileBusy}
+                        onChange={(e) => {
+                          const nextProvider = e.target.value;
+                          setProfileProviderDraft(nextProvider);
+                          setProfileEndpointDraft(
+                            nextProvider === "ollama" ? AI_ASSISTANT_DEFAULT_ENDPOINTS.ollama : "",
+                          );
+                          setProfileModelDraft(AI_ASSISTANT_DEFAULT_MODELS[nextProvider] ?? "");
+                        }}
+                        style={FIELD_STYLE}
+                      >
+                        <option value="ollama">Ollama (Local)</option>
+                        <option value="gemini">Google Gemini</option>
+                        <option value="openai">OpenAI</option>
+                        <option value="anthropic">Anthropic Claude</option>
+                      </select>
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                        Model
+                      </span>
+                      <input
+                        type="text"
+                        aria-label="AI Configuration Model"
+                        list={`ai-profile-model-suggestions-${profileProviderDraft}`}
+                        placeholder={AI_ASSISTANT_DEFAULT_MODELS[profileProviderDraft] ?? "model id"}
+                        value={profileModelDraft}
+                        onChange={(e) => setProfileModelDraft(e.target.value)}
+                        style={FIELD_STYLE}
+                      />
+                      <datalist id={`ai-profile-model-suggestions-${profileProviderDraft}`}>
+                        {(AI_ASSISTANT_MODEL_SUGGESTIONS[profileProviderDraft] ?? []).map((m) => (
+                          <option key={m} value={m} />
+                        ))}
+                      </datalist>
+                    </label>
+                    <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                        Endpoint (optional)
+                      </span>
+                      <input
+                        type="text"
+                        aria-label="AI Configuration Endpoint"
+                        placeholder={AI_ASSISTANT_DEFAULT_ENDPOINTS[profileProviderDraft] ?? ""}
+                        value={profileEndpointDraft}
+                        onChange={(e) => setProfileEndpointDraft(e.target.value)}
+                        style={FIELD_STYLE}
+                      />
+                    </label>
+                    {profileProviderDraft !== "ollama" && (
+                      <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                        <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                          API Key
+                        </span>
+                        <input
+                          type="password"
+                          aria-label="AI Configuration API Key"
+                          placeholder={
+                            profileHasSavedKey
+                              ? "API key saved (enter to replace)"
+                              : `Enter ${profileProviderDraft} API key`
+                          }
+                          value={profileApiKeyDraft}
+                          onChange={(e) => setProfileApiKeyDraft(e.target.value)}
+                          style={FIELD_STYLE}
+                        />
+                      </label>
+                    )}
+                    <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+                      <button
+                        type="button"
+                        disabled={profileBusy}
+                        onClick={() => {
+                          setProfileFormOpen(false);
+                          setEditingProfileId(null);
+                          setProfileError(null);
+                        }}
+                        style={{
+                          background: "transparent",
+                          color: "var(--bd-text-muted, #9da5b4)",
+                          border: "1px solid var(--bd-border-strong, #3e4451)",
+                          borderRadius: "4px",
+                          padding: "6px 10px",
+                          cursor: "pointer",
+                          fontSize: "12px",
+                        }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        disabled={profileBusy}
+                        onClick={() => {
+                          setProfileError(null);
+                          setProfileBusy(true);
+                          const payload: AIProfile = {
+                            id: editingProfileId ?? "",
+                            name: profileNameDraft.trim(),
+                            provider: profileProviderDraft,
+                            endpoint: profileEndpointDraft.trim(),
+                            model:
+                              profileModelDraft.trim() ||
+                              (AI_ASSISTANT_DEFAULT_MODELS[profileProviderDraft] ?? ""),
+                            hasSavedApiKey: profileHasSavedKey,
+                          };
+                          Promise.resolve(onSaveAIProfile(payload, profileApiKeyDraft))
+                            .then(() => {
+                              setProfileFormOpen(false);
+                              setEditingProfileId(null);
+                              setProfileApiKeyDraft("");
+                            })
+                            .catch((err: unknown) => {
+                              setProfileError(err instanceof Error ? err.message : String(err));
+                            })
+                            .finally(() => {
+                              setProfileBusy(false);
+                            });
+                        }}
+                        style={{
+                          background: "var(--bd-btn-primary-bg, #61afef)",
+                          color: "var(--bd-btn-primary-text, #181a1f)",
+                          border: "none",
+                          borderRadius: "4px",
+                          padding: "6px 12px",
+                          fontWeight: 600,
+                          cursor: profileBusy ? "wait" : "pointer",
+                          fontSize: "12px",
+                        }}
+                      >
+                        {profileBusy ? "Saving..." : "Save Configuration"}
+                      </button>
+                    </div>
+                  </div>
+                )}
+
+                <div style={{ display: "grid", gap: "8px" }}>
+                  {(aiProfiles ?? []).length === 0 ? (
+                    <div
+                      style={{
+                        padding: "12px",
+                        borderRadius: "6px",
+                        border: "1px dashed var(--bd-border-strong, #3e4451)",
+                        color: "var(--bd-text-muted, #9da5b4)",
+                        fontSize: "12px",
+                      }}
+                    >
+                      No AI configurations yet. Click &quot;Add AI Configuration&quot; to set up Gemini, Claude, OpenAI, or Ollama.
+                    </div>
+                  ) : (
+                    (aiProfiles ?? []).map((prof) => (
+                      <div
+                        key={prof.id}
+                        style={{
+                          display: "flex",
+                          justifyContent: "space-between",
+                          alignItems: "center",
+                          gap: "10px",
+                          padding: "10px 12px",
+                          borderRadius: "6px",
+                          border: "1px solid var(--bd-border, #282c34)",
+                          background: "var(--bd-bg-app, #181a1f)",
+                        }}
+                      >
+                        <div style={{ display: "grid", gap: "2px", minWidth: 0 }}>
+                          <div style={{ fontWeight: 600, fontSize: "13px" }}>{prof.name}</div>
+                          <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                            {prof.provider} · {prof.model || "default model"}
+                            {prof.provider !== "ollama" && (
+                              <> · {prof.hasSavedApiKey ? "API key saved" : "No API key"}</>
+                            )}
+                          </div>
+                        </div>
+                        <div style={{ display: "flex", gap: "6px", flexShrink: 0 }}>
+                          {onSaveAIProfile && (
+                            <button
+                              type="button"
+                              aria-label={`Edit ${prof.name}`}
+                              onClick={() => {
+                                setEditingProfileId(prof.id);
+                                setProfileNameDraft(prof.name);
+                                setProfileProviderDraft(prof.provider);
+                                setProfileModelDraft(prof.model);
+                                setProfileEndpointDraft(prof.endpoint);
+                                setProfileApiKeyDraft("");
+                                setProfileHasSavedKey(prof.hasSavedApiKey);
+                                setProfileError(null);
+                                setProfileFormOpen(true);
+                              }}
+                              style={{
+                                background: "var(--bd-bg-control, #2c313c)",
+                                color: "var(--bd-text, #dcdfe4)",
+                                border: "1px solid var(--bd-border-strong, #3e4451)",
+                                borderRadius: "4px",
+                                padding: "4px 8px",
+                                cursor: "pointer",
+                                fontSize: "11px",
+                              }}
+                            >
+                              Edit
+                            </button>
+                          )}
+                          {onDeleteAIProfile && (
+                            <button
+                              type="button"
+                              aria-label={`Delete ${prof.name}`}
+                              disabled={profileBusy}
+                              onClick={() => {
+                                setProfileError(null);
+                                setProfileBusy(true);
+                                void Promise.resolve(onDeleteAIProfile(prof.id))
+                                  .catch((err: unknown) => {
+                                    setProfileError(err instanceof Error ? err.message : String(err));
+                                  })
+                                  .finally(() => {
+                                    setProfileBusy(false);
+                                  });
+                              }}
+                              style={{
+                                background: "var(--bd-bg-control, #2c313c)",
+                                color: "var(--bd-danger-text, #e06c75)",
+                                border: "1px solid var(--bd-border-strong, #3e4451)",
+                                borderRadius: "4px",
+                                padding: "4px 8px",
+                                cursor: "pointer",
+                                fontSize: "11px",
+                              }}
+                            >
+                              Delete
+                            </button>
+                          )}
+                        </div>
+                      </div>
+                    ))
+                  )}
+                </div>
+              </div>
+            )}
+
+            {resolvedGroup === "mind-general" && (
+              <>
+                <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+                  <span style={{ fontWeight: 600 }}>Accent color</span>
+                  <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                    Used for links, active indicators, and primary highlights in this Mind.
+                  </span>
+                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
+                    {LINK_COLOR_PRESETS.map((preset) => {
+                      const selected =
+                        preferences.linkColor.toLowerCase() === preset.value.toLowerCase();
+                      return (
+                        <button
+                          key={preset.label}
+                          type="button"
+                          aria-label={`Accent color ${preset.label}`}
+                          aria-pressed={selected}
+                          title={`${preset.label} (${preset.value})`}
+                          onClick={() =>
+                            onChangePreferences({ ...preferences, linkColor: preset.value })
+                          }
+                          style={{
+                            width: "24px",
+                            height: "24px",
+                            borderRadius: "50%",
+                            background: preset.value,
+                            border: selected
+                              ? "2px solid var(--bd-text, #ffffff)"
+                              : "1px solid var(--bd-border-strong, #3e4451)",
+                            cursor: "pointer",
+                          }}
+                        />
+                      );
+                    })}
+                    <ColorPickerPopover
+                      ariaLabel="Custom accent color"
+                      value={preferences.linkColor}
+                      onChange={(nextHex) =>
+                        onChangePreferences({ ...preferences, linkColor: nextHex })
+                      }
+                    />
+                  </div>
+                </div>
 
                 <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
                   <span style={{ fontWeight: 600 }}>Event start time rounding</span>
@@ -932,256 +1474,6 @@ export function PreferencesModal({
                   />
                 </label>
 
-                {audioSettings && (
-                  <div
-                    style={{
-                      display: "grid",
-                      gap: "8px",
-                      padding: "10px 12px",
-                      borderRadius: "6px",
-                      border: "1px solid var(--bd-border-subtle, #2c313c)",
-                      background: "var(--bd-bg-app, #181a1f)",
-                    }}
-                  >
-                    <span style={{ fontWeight: 600 }}>Audio Recording</span>
-                    <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer" }}>
-                      <input
-                        type="checkbox"
-                        aria-label="Acoustic echo cancellation (NLMS)"
-                        checked={audioSettings.echoCancellation}
-                        disabled={!onSaveAudioSettings}
-                        onChange={(e) => {
-                          if (!onSaveAudioSettings) return;
-                          void onSaveAudioSettings({
-                            ...audioSettings,
-                            echoCancellation: e.target.checked,
-                          });
-                        }}
-                        style={{ marginTop: "2px" }}
-                      />
-                      <span style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                        <span>Acoustic echo cancellation (NLMS)</span>
-                        <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
-                          Removes speaker audio bleeding into the microphone when recording without headphones.
-                        </span>
-                      </span>
-                    </label>
-                    <label
-                      style={{
-                        display: "flex",
-                        alignItems: "flex-start",
-                        gap: "8px",
-                        paddingLeft: "20px",
-                        cursor: audioSettings.echoCancellation ? "pointer" : "not-allowed",
-                        opacity: audioSettings.echoCancellation ? 1 : 0.55,
-                      }}
-                    >
-                      <input
-                        type="checkbox"
-                        aria-label="Residual echo suppression"
-                        checked={audioSettings.residualEchoSuppression}
-                        disabled={!onSaveAudioSettings || !audioSettings.echoCancellation}
-                        onChange={(e) => {
-                          if (!onSaveAudioSettings) return;
-                          void onSaveAudioSettings({
-                            ...audioSettings,
-                            residualEchoSuppression: e.target.checked,
-                          });
-                        }}
-                        style={{ marginTop: "2px" }}
-                      />
-                      <span style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                        <span>Residual echo suppression</span>
-                        <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
-                          Suppresses remaining room reverb and speaker distortion after linear echo cancellation.
-                        </span>
-                      </span>
-                    </label>
-                  </div>
-                )}
-
-                <div
-                  style={{
-                    display: "grid",
-                    gap: "8px",
-                    padding: "10px 12px",
-                    borderRadius: "6px",
-                    border: "1px solid var(--bd-border-subtle, #2c313c)",
-                    background: "var(--bd-bg-app, #181a1f)",
-                  }}
-                >
-                  <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
-                    <span style={{ fontWeight: 600 }}>External Applications (This Machine)</span>
-                    <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
-                      Optional per-device overrides for &quot;Open in External App&quot;. Leave blank to use the OS default.
-                    </span>
-                  </div>
-                  {EXTERNAL_APP_CATEGORIES.map((cat) => {
-                    const currentVal = preferences.externalAppOverrides?.[cat.key] ?? "";
-                    const setOverride = (val: string) => {
-                      const nextOverrides = { ...(preferences.externalAppOverrides ?? {}) };
-                      const trimmed = val.trim();
-                      if (trimmed) {
-                        nextOverrides[cat.key] = trimmed;
-                      } else {
-                        delete nextOverrides[cat.key];
-                      }
-                      onChangePreferences({
-                        ...preferences,
-                        externalAppOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
-                      });
-                    };
-                    return (
-                      <div key={cat.key} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                        <label htmlFor={`pref-ext-app-${cat.key}`} style={{ fontSize: "12px" }}>
-                          {cat.label}
-                        </label>
-                        <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
-                          {installedApps.length > 0 ? (
-                            <select
-                              id={`pref-ext-app-${cat.key}`}
-                              aria-label={`External app for ${cat.label}`}
-                              value={currentVal}
-                              onChange={(e) => setOverride(e.target.value)}
-                              style={{ ...FIELD_STYLE, flex: 1, minWidth: 0, fontSize: "12px" }}
-                            >
-                              <option value="">System Default</option>
-                              {currentVal !== "" &&
-                                !installedApps.some((app) => app.path === currentVal) && (
-                                  <option value={currentVal}>
-                                    Custom: {currentVal.split(/[/\\]/).pop() || currentVal}
-                                  </option>
-                                )}
-                              {installedApps.map((app) => (
-                                <option key={app.path} value={app.path}>
-                                  {app.name}
-                                </option>
-                              ))}
-                            </select>
-                          ) : (
-                            <input
-                              id={`pref-ext-app-${cat.key}`}
-                              aria-label={`External app for ${cat.label}`}
-                              type="text"
-                              placeholder="System Default"
-                              value={currentVal}
-                              onChange={(e) => setOverride(e.target.value)}
-                              style={{ ...FIELD_STYLE, flex: 1, minWidth: 0, fontSize: "12px" }}
-                            />
-                          )}
-                          {onBrowseExternalApp && (
-                            <button
-                              type="button"
-                              aria-label={`Browse external app for ${cat.label}`}
-                              onClick={() => {
-                                void onBrowseExternalApp(cat.label).then((picked) => {
-                                  if (picked && picked.trim() !== "") {
-                                    setOverride(picked);
-                                  }
-                                });
-                              }}
-                              style={{
-                                background: "var(--bd-bg-control, #2c313c)",
-                                color: "var(--bd-text, #dcdfe4)",
-                                border: "1px solid var(--bd-border-strong, #3e4451)",
-                                borderRadius: "4px",
-                                padding: "5px 10px",
-                                cursor: "pointer",
-                                fontSize: "12px",
-                                flexShrink: 0,
-                              }}
-                            >
-                              Browse…
-                            </button>
-                          )}
-                          {currentVal !== "" && (
-                            <button
-                              type="button"
-                              aria-label={`Reset external app for ${cat.label}`}
-                              onClick={() => setOverride("")}
-                              style={{
-                                background: "transparent",
-                                color: "var(--bd-text-muted, #9da5b4)",
-                                border: "1px solid var(--bd-border-strong, #3e4451)",
-                                borderRadius: "4px",
-                                padding: "5px 8px",
-                                cursor: "pointer",
-                                fontSize: "12px",
-                                flexShrink: 0,
-                              }}
-                            >
-                              Reset
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              </>
-            )}
-
-            {resolvedGroup === "appearance" && (
-              <>
-                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
-                  <span style={{ fontWeight: 600 }}>Theme mode</span>
-                  <select
-                    aria-label="Theme mode"
-                    value={preferences.themeMode}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      onChangePreferences({
-                        ...preferences,
-                        themeMode: v === "light" || v === "dark" ? v : "system",
-                      });
-                    }}
-                    style={FIELD_STYLE}
-                  >
-                    <option value="system">System (Auto)</option>
-                    <option value="dark">Dark</option>
-                    <option value="light">Light</option>
-                  </select>
-                </label>
-
-                <div style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
-                  <span style={{ fontWeight: 600 }}>Link color</span>
-                  <div style={{ display: "flex", alignItems: "center", gap: "8px", flexWrap: "wrap" }}>
-                    {LINK_COLOR_PRESETS.map((preset) => {
-                      const selected =
-                        preferences.linkColor.toLowerCase() === preset.value.toLowerCase();
-                      return (
-                        <button
-                          key={preset.label}
-                          type="button"
-                          aria-label={`Link color ${preset.label}`}
-                          aria-pressed={selected}
-                          title={`${preset.label} (${preset.value})`}
-                          onClick={() =>
-                            onChangePreferences({ ...preferences, linkColor: preset.value })
-                          }
-                          style={{
-                            width: "22px",
-                            height: "22px",
-                            borderRadius: "50%",
-                            background: preset.value,
-                            border: selected
-                              ? "2px solid var(--bd-text, #ffffff)"
-                              : "1px solid var(--bd-border-strong, #3e4451)",
-                            cursor: "pointer",
-                          }}
-                        />
-                      );
-                    })}
-                    <ColorPickerPopover
-                      ariaLabel="Custom link color"
-                      value={preferences.linkColor}
-                      onChange={(nextHex) =>
-                        onChangePreferences({ ...preferences, linkColor: nextHex })
-                      }
-                    />
-                  </div>
-                </div>
-
                 <div style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
                   <span style={{ fontWeight: 600 }}>Font sizes (px)</span>
                   <div
@@ -1276,7 +1568,178 @@ export function PreferencesModal({
               </>
             )}
 
-            {resolvedGroup === "sync" && (renderSyncPanel ? renderSyncPanel() : onOpenSyncSettings ? (
+            {resolvedGroup === "mind-audio" && audioSettings && (
+              <div style={{ display: "grid", gap: "10px" }}>
+                <span style={{ fontWeight: 600 }}>Audio Recording</span>
+                <label style={{ display: "flex", alignItems: "flex-start", gap: "8px", cursor: "pointer" }}>
+                  <input
+                    type="checkbox"
+                    aria-label="Acoustic echo cancellation (NLMS)"
+                    checked={audioSettings.echoCancellation}
+                    disabled={!onSaveAudioSettings}
+                    onChange={(e) => {
+                      if (!onSaveAudioSettings) return;
+                      void onSaveAudioSettings({
+                        ...audioSettings,
+                        echoCancellation: e.target.checked,
+                      });
+                    }}
+                    style={{ marginTop: "2px" }}
+                  />
+                  <span style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                    <span>Acoustic echo cancellation (NLMS)</span>
+                    <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                      Removes speaker audio bleeding into the microphone when recording without headphones.
+                    </span>
+                  </span>
+                </label>
+                <label
+                  style={{
+                    display: "flex",
+                    alignItems: "flex-start",
+                    gap: "8px",
+                    paddingLeft: "20px",
+                    cursor: audioSettings.echoCancellation ? "pointer" : "not-allowed",
+                    opacity: audioSettings.echoCancellation ? 1 : 0.55,
+                  }}
+                >
+                  <input
+                    type="checkbox"
+                    aria-label="Residual echo suppression"
+                    checked={audioSettings.residualEchoSuppression}
+                    disabled={!onSaveAudioSettings || !audioSettings.echoCancellation}
+                    onChange={(e) => {
+                      if (!onSaveAudioSettings) return;
+                      void onSaveAudioSettings({
+                        ...audioSettings,
+                        residualEchoSuppression: e.target.checked,
+                      });
+                    }}
+                    style={{ marginTop: "2px" }}
+                  />
+                  <span style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                    <span>Residual echo suppression</span>
+                    <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                      Suppresses remaining room reverb and speaker distortion after linear echo cancellation.
+                    </span>
+                  </span>
+                </label>
+              </div>
+            )}
+
+            {resolvedGroup === "mind-external-apps" && (
+              <div style={{ display: "grid", gap: "10px" }}>
+                <div style={{ display: "flex", flexDirection: "column", gap: "2px" }}>
+                  <span style={{ fontWeight: 600 }}>External Applications (This Machine)</span>
+                  <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                    Optional per-device overrides for &quot;Open in External App&quot;. Leave blank to use the OS default.
+                  </span>
+                </div>
+                {EXTERNAL_APP_CATEGORIES.map((cat) => {
+                  const currentVal = preferences.externalAppOverrides?.[cat.key] ?? "";
+                  const setOverride = (val: string) => {
+                    const nextOverrides = { ...(preferences.externalAppOverrides ?? {}) };
+                    const trimmed = val.trim();
+                    if (trimmed) {
+                      nextOverrides[cat.key] = trimmed;
+                    } else {
+                      delete nextOverrides[cat.key];
+                    }
+                    onChangePreferences({
+                      ...preferences,
+                      externalAppOverrides: Object.keys(nextOverrides).length > 0 ? nextOverrides : undefined,
+                    });
+                  };
+                  return (
+                    <div key={cat.key} style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                      <label htmlFor={`pref-ext-app-${cat.key}`} style={{ fontSize: "12px" }}>
+                        {cat.label}
+                      </label>
+                      <div style={{ display: "flex", gap: "6px", alignItems: "center" }}>
+                        {installedApps.length > 0 ? (
+                          <select
+                            id={`pref-ext-app-${cat.key}`}
+                            aria-label={`External app for ${cat.label}`}
+                            value={currentVal}
+                            onChange={(e) => setOverride(e.target.value)}
+                            style={{ ...FIELD_STYLE, flex: 1, minWidth: 0, fontSize: "12px" }}
+                          >
+                            <option value="">System Default</option>
+                            {currentVal !== "" &&
+                              !installedApps.some((app) => app.path === currentVal) && (
+                                <option value={currentVal}>
+                                  Custom: {currentVal.split(/[/\\]/).pop() || currentVal}
+                                </option>
+                              )}
+                            {installedApps.map((app) => (
+                              <option key={app.path} value={app.path}>
+                                {app.name}
+                              </option>
+                            ))}
+                          </select>
+                        ) : (
+                          <input
+                            id={`pref-ext-app-${cat.key}`}
+                            aria-label={`External app for ${cat.label}`}
+                            type="text"
+                            placeholder="System Default"
+                            value={currentVal}
+                            onChange={(e) => setOverride(e.target.value)}
+                            style={{ ...FIELD_STYLE, flex: 1, minWidth: 0, fontSize: "12px" }}
+                          />
+                        )}
+                        {onBrowseExternalApp && (
+                          <button
+                            type="button"
+                            aria-label={`Browse external app for ${cat.label}`}
+                            onClick={() => {
+                              void onBrowseExternalApp(cat.label).then((picked) => {
+                                if (picked && picked.trim() !== "") {
+                                  setOverride(picked);
+                                }
+                              });
+                            }}
+                            style={{
+                              background: "var(--bd-bg-control, #2c313c)",
+                              color: "var(--bd-text, #dcdfe4)",
+                              border: "1px solid var(--bd-border-strong, #3e4451)",
+                              borderRadius: "4px",
+                              padding: "5px 10px",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                              flexShrink: 0,
+                            }}
+                          >
+                            Browse…
+                          </button>
+                        )}
+                        {currentVal !== "" && (
+                          <button
+                            type="button"
+                            aria-label={`Reset external app for ${cat.label}`}
+                            onClick={() => setOverride("")}
+                            style={{
+                              background: "transparent",
+                              color: "var(--bd-text-muted, #9da5b4)",
+                              border: "1px solid var(--bd-border-strong, #3e4451)",
+                              borderRadius: "4px",
+                              padding: "5px 8px",
+                              cursor: "pointer",
+                              fontSize: "12px",
+                              flexShrink: 0,
+                            }}
+                          >
+                            Reset
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {resolvedGroup === "mind-sync" && (renderSyncPanel ? renderSyncPanel() : onOpenSyncSettings ? (
               <div style={{ display: "flex", flexDirection: "column", gap: "10px" }}>
                 <span style={{ fontWeight: 600 }}>Cloud Sync &amp; End-to-End Encryption</span>
                 <p style={{ margin: 0, color: "var(--bd-text-muted, #9da5b4)", fontSize: "12px" }}>
@@ -1306,7 +1769,7 @@ export function PreferencesModal({
               </div>
             ) : null)}
 
-            {resolvedGroup === "ai" && semanticStatus && (
+            {resolvedGroup === "mind-ai" && semanticStatus && (
               <div style={{ display: "grid", gap: "8px" }}>
                 <div
                   style={{
@@ -1337,7 +1800,7 @@ export function PreferencesModal({
                       onClick={() => void runModelAction("__rebuild__", onRebuildSemanticIndex)}
                       style={{
                         background: "var(--bd-bg-control, #2c313c)",
-                        color: "var(--bd-text-primary, #d7dae0)",
+                        color: "var(--bd-text, #dcdfe4)",
                         border: "1px solid var(--bd-border-strong, #3e4451)",
                         padding: "4px 8px",
                         borderRadius: "4px",
@@ -1374,7 +1837,7 @@ export function PreferencesModal({
                           gap: "8px",
                           padding: "6px 8px",
                           borderRadius: "4px",
-                          border: "1px solid var(--bd-border-subtle, #2c313c)",
+                          border: "1px solid var(--bd-border, #282c34)",
                           background: "var(--bd-bg-surface, #1e222a)",
                         }}
                       >
@@ -1392,7 +1855,7 @@ export function PreferencesModal({
                               onClick={() => void runModelAction(model.id, () => onInstallSemanticModel(model.id))}
                               style={{
                                 background: "var(--bd-bg-control, #2c313c)",
-                                color: "var(--bd-link-color, #61afef)",
+                                color: "var(--bd-info-text, #61afef)",
                                 border: "1px solid var(--bd-border-strong, #3e4451)",
                                 padding: "4px 8px",
                                 borderRadius: "4px",
@@ -1410,7 +1873,7 @@ export function PreferencesModal({
                               onClick={() => void runModelAction(model.id, () => onSelectSemanticModel(model.id))}
                               style={{
                                 background: "var(--bd-bg-control, #2c313c)",
-                                color: "#98c379",
+                                color: "var(--bd-success-text, #98c379)",
                                 border: "1px solid var(--bd-border-strong, #3e4451)",
                                 padding: "4px 8px",
                                 borderRadius: "4px",
@@ -1446,7 +1909,7 @@ export function PreferencesModal({
                               onClick={() => void runModelAction(model.id, () => onRemoveSemanticModel(model.id))}
                               style={{
                                 background: "var(--bd-bg-control, #2c313c)",
-                                color: "var(--bd-text-danger, #e06c75)",
+                                color: "var(--bd-danger-text, #e06c75)",
                                 border: "1px solid var(--bd-border-strong, #3e4451)",
                                 padding: "4px 8px",
                                 borderRadius: "4px",
@@ -1465,14 +1928,86 @@ export function PreferencesModal({
               </div>
             )}
 
-            {resolvedGroup === "ai" && aiSettings && (
+            {resolvedGroup === "mind-ai" && onSelectMindAIProfile ? (
               <div
                 style={{
                   display: "grid",
                   gap: "10px",
                   padding: "10px 12px",
                   borderRadius: "6px",
-                  border: "1px solid var(--bd-border-subtle, #2c313c)",
+                  border: "1px solid var(--bd-border, #282c34)",
+                  background: "var(--bd-bg-app, #181a1f)",
+                }}
+              >
+                <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", gap: "8px" }}>
+                  <span style={{ fontWeight: 600 }}>AI Assistant (Summarize, Rewrite &amp; Research)</span>
+                  {(onSaveAIProfile || aiProfiles !== undefined) && (
+                    <button
+                      type="button"
+                      onClick={() => setActiveGroup("global-ai")}
+                      style={{
+                        background: "transparent",
+                        color: "var(--bd-info-text, #61afef)",
+                        border: "1px solid var(--bd-border-strong, #3e4451)",
+                        borderRadius: "4px",
+                        padding: "4px 8px",
+                        cursor: "pointer",
+                        fontSize: "11px",
+                      }}
+                    >
+                      Manage AI Configurations...
+                    </button>
+                  )}
+                </div>
+                {aiError && (
+                  <div role="alert" style={{ fontSize: "11px", color: "var(--bd-danger-text, #e06c75)" }}>
+                    {aiError}
+                  </div>
+                )}
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontSize: "12px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                    Selected AI configuration for this Mind
+                  </span>
+                  <select
+                    aria-label="Active Mind AI Configuration"
+                    value={aiSettings?.aiProfileId ?? ""}
+                    disabled={aiBusy}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setAiError(null);
+                      setAiBusy(true);
+                      void Promise.resolve(onSelectMindAIProfile(nextId))
+                        .catch((err: unknown) => {
+                          setAiError(err instanceof Error ? err.message : String(err));
+                        })
+                        .finally(() => {
+                          setAiBusy(false);
+                        });
+                    }}
+                    style={FIELD_STYLE}
+                  >
+                    <option value="">-- Select AI Configuration --</option>
+                    {(aiProfiles ?? []).map((prof) => (
+                      <option key={prof.id} value={prof.id}>
+                        {prof.name} ({prof.provider} · {prof.model || "default"})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {(aiProfiles ?? []).length === 0 && (
+                  <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                    No global AI configurations found. Add one in Global &rarr; AI Configuration.
+                  </div>
+                )}
+              </div>
+            ) : resolvedGroup === "mind-ai" && aiSettings ? (
+              <div
+                style={{
+                  display: "grid",
+                  gap: "10px",
+                  padding: "10px 12px",
+                  borderRadius: "6px",
+                  border: "1px solid var(--bd-border, #282c34)",
                   background: "var(--bd-bg-app, #181a1f)",
                 }}
               >
@@ -1580,7 +2115,7 @@ export function PreferencesModal({
                         }}
                         style={{
                           background: "var(--bd-bg-control, #2c313c)",
-                          color: "var(--bd-link-color, #61afef)",
+                          color: "var(--bd-info-text, #61afef)",
                           border: "1px solid var(--bd-border-strong, #3e4451)",
                           padding: "6px 10px",
                           borderRadius: "4px",
@@ -1594,16 +2129,16 @@ export function PreferencesModal({
                   </div>
                 </div>
               </div>
-            )}
+            ) : null}
 
-            {resolvedGroup === "ai" && sttStatus && (
+            {resolvedGroup === "mind-ai" && sttStatus && (
               <div
                 style={{
                   display: "grid",
                   gap: "10px",
                   padding: "10px 12px",
                   borderRadius: "6px",
-                  border: "1px solid var(--bd-border-subtle, #2c313c)",
+                  border: "1px solid var(--bd-border, #282c34)",
                   background: "var(--bd-bg-app, #181a1f)",
                 }}
               >
@@ -1639,15 +2174,15 @@ export function PreferencesModal({
                     <div style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
                       Whisper models stored in <code>{sttStatus.modelsDir || "models/whisper"}</code>.{" "}
                       {sttStatus.embeddedWhisper ? (
-                        <span style={{ color: "#98c379" }}>
+                        <span style={{ color: "var(--bd-success-text, #98c379)" }}>
                           Embedded <code>whisper.cpp</code> ready (no external binary needed).
                         </span>
                       ) : sttStatus.whisperBinDetected ? (
-                        <span style={{ color: "#98c379" }}>
+                        <span style={{ color: "var(--bd-success-text, #98c379)" }}>
                           Detected <code>{sttStatus.whisperBinDetected}</code> on PATH.
                         </span>
                       ) : (
-                        <span style={{ color: "#e5c07b" }}>
+                        <span style={{ color: "var(--bd-warning-text, #e5c07b)" }}>
                           <code>whisper-cli</code> / <code>whisper-cpp</code> not found on PATH — install{" "}
                           <code>whisper.cpp</code> or pick a Cloud STT provider above.
                         </span>
@@ -1666,7 +2201,7 @@ export function PreferencesModal({
                               gap: "8px",
                               padding: "6px 8px",
                               borderRadius: "4px",
-                              border: "1px solid var(--bd-border-subtle, #2c313c)",
+                              border: "1px solid var(--bd-border, #282c34)",
                               background: "var(--bd-bg-surface, #1e222a)",
                             }}
                           >
@@ -1684,7 +2219,7 @@ export function PreferencesModal({
                                   onClick={() => void runWhisperAction(model.id, () => onInstallWhisperModel(model.id))}
                                   style={{
                                     background: "var(--bd-bg-control, #2c313c)",
-                                    color: "var(--bd-link-color, #61afef)",
+                                    color: "var(--bd-info-text, #61afef)",
                                     border: "1px solid var(--bd-border-strong, #3e4451)",
                                     padding: "4px 8px",
                                     borderRadius: "4px",
@@ -1702,7 +2237,7 @@ export function PreferencesModal({
                                   onClick={() => void runWhisperAction(model.id, () => onSelectWhisperModel(model.id))}
                                   style={{
                                     background: "var(--bd-bg-control, #2c313c)",
-                                    color: "#98c379",
+                                    color: "var(--bd-success-text, #98c379)",
                                     border: "1px solid var(--bd-border-strong, #3e4451)",
                                     padding: "4px 8px",
                                     borderRadius: "4px",
@@ -1716,7 +2251,7 @@ export function PreferencesModal({
                               {model.active && (
                                 <span
                                   style={{
-                                    color: "#98c379",
+                                    color: "var(--bd-success-text, #98c379)",
                                     fontSize: "11px",
                                     fontWeight: 600,
                                     alignSelf: "center",
@@ -1733,7 +2268,7 @@ export function PreferencesModal({
                                   onClick={() => void runWhisperAction(model.id, () => onRemoveWhisperModel(model.id))}
                                   style={{
                                     background: "var(--bd-bg-control, #2c313c)",
-                                    color: "var(--bd-text-danger, #e06c75)",
+                                    color: "var(--bd-danger-text, #e06c75)",
                                     border: "1px solid var(--bd-border-strong, #3e4451)",
                                     padding: "4px 8px",
                                     borderRadius: "4px",
@@ -1795,7 +2330,7 @@ export function PreferencesModal({
                           }}
                           style={{
                             background: "var(--bd-bg-control, #2c313c)",
-                            color: "var(--bd-link-color, #61afef)",
+                            color: "var(--bd-info-text, #61afef)",
                             border: "1px solid var(--bd-border-strong, #3e4451)",
                             padding: "6px 10px",
                             borderRadius: "4px",

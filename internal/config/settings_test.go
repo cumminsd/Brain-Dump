@@ -153,3 +153,41 @@ func TestMigrateSettingsIfMissing_AndSanitizeHostPaths(t *testing.T) {
 		t.Fatalf("expected valid LastPDFExportDir %q preserved, got %q", validDir, got.LastPDFExportDir)
 	}
 }
+
+func TestAppSettingsStore_AIProfilesAndThemeMode(t *testing.T) {
+	t.Parallel()
+	appDir := t.TempDir()
+	store := NewAppSettingsStore(appDir)
+
+	updated, err := store.Update(func(s *AppSettings) {
+		s.ThemeMode = "light"
+		s.AIProfiles = []AIProfile{
+			{
+				ID:       "gemini-work",
+				Name:     "Work Gemini",
+				Provider: "gemini",
+				Model:    "gemini-2.5-pro",
+			},
+			{
+				ID:       "gemini-personal",
+				Name:     "Personal Gemini",
+				Provider: "gemini",
+				Model:    "gemini-3.5-flash-lite",
+			},
+		}
+	})
+	if err != nil {
+		t.Fatalf("Update() failed: %v", err)
+	}
+	if updated.ThemeMode != "light" || len(updated.AIProfiles) != 2 {
+		t.Fatalf("unexpected updated settings: %+v", updated)
+	}
+
+	reloaded, err := NewAppSettingsStore(appDir).Load()
+	if err != nil {
+		t.Fatalf("Load() failed: %v", err)
+	}
+	if reloaded.ThemeMode != "light" || len(reloaded.AIProfiles) != 2 || reloaded.AIProfiles[1].Name != "Personal Gemini" {
+		t.Fatalf("unexpected reloaded settings: %+v", reloaded)
+	}
+}

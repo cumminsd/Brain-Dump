@@ -32,6 +32,7 @@ export {
   resolveThemeMode,
   roundDateToMinutes,
   savePreferences,
+  type AIProfile,
   type AISettings,
   type AudioProcessingSettings,
   type EventSortOrder,

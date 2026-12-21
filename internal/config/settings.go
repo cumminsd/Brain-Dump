@@ -27,16 +27,27 @@ type UIFontSizes struct {
 
 // UIPreferences stores device-local editor, appearance, and event UI preferences.
 type UIPreferences struct {
-	EventTimeRounding   int         `json:"eventTimeRounding"`
-	TimeFormat          string      `json:"timeFormat"`
-	NoteEventsSortOrder string      `json:"noteEventsSortOrder"`
-	DailyNoteSortOrder  string      `json:"dailyNoteSortOrder"`
-	EventCardMaxLines   int         `json:"eventCardMaxLines"`
-	ShowLineNumbers     bool        `json:"showLineNumbers"`
-	ThemeMode           string      `json:"themeMode"`
+	EventTimeRounding    int               `json:"eventTimeRounding"`
+	TimeFormat           string            `json:"timeFormat"`
+	NoteEventsSortOrder  string            `json:"noteEventsSortOrder"`
+	DailyNoteSortOrder   string            `json:"dailyNoteSortOrder"`
+	EventCardMaxLines    int               `json:"eventCardMaxLines"`
+	ShowLineNumbers      bool              `json:"showLineNumbers"`
+	ThemeMode            string            `json:"themeMode"`
 	LinkColor            string            `json:"linkColor"`
 	FontSizes            UIFontSizes       `json:"fontSizes"`
 	ExternalAppOverrides map[string]string `json:"externalAppOverrides,omitempty"`
+}
+
+// AIProfile stores a named global AI provider configuration (e.g. "Work Gemini", "Personal Claude").
+// Secrets (API keys) are stored separately in SecretStore keyed by profile ID.
+type AIProfile struct {
+	ID             string `json:"id"`
+	Name           string `json:"name"`
+	Provider       string `json:"provider"`
+	Endpoint       string `json:"endpoint"`
+	Model          string `json:"model"`
+	HasSavedAPIKey bool   `json:"hasSavedApiKey,omitempty"`
 }
 
 // AppSettings stores all device-local application configuration in <AppDataDir>/settings.json,
@@ -46,6 +57,8 @@ type AppSettings struct {
 	SemanticModelID  string         `json:"semanticModelId,omitempty"`
 	WhisperModelID   string         `json:"whisperModelId,omitempty"`
 	LastPDFExportDir string         `json:"lastPdfExportDir,omitempty"`
+	ThemeMode        string         `json:"themeMode,omitempty"`
+	AIProfiles       []AIProfile    `json:"aiProfiles,omitempty"`
 	Preferences      *UIPreferences `json:"preferences,omitempty"`
 }
 
@@ -217,6 +230,31 @@ func MigrateSettingsIfMissing(legacyDir, targetDir string) error {
 	return NewAppSettingsStore(cleanTarget).saveLocked(loaded)
 }
 
+// SanitizeExternalAppOverrides removes machine-specific external app overrides that do not exist on this host.
+func SanitizeExternalAppOverrides(overrides map[string]string) map[string]string {
+	if len(overrides) == 0 {
+		return nil
+	}
+	filtered := make(map[string]string, len(overrides))
+	for k, appPath := range overrides {
+		trimmed := strings.TrimSpace(appPath)
+		if trimmed == "" {
+			continue
+		}
+		if _, err := os.Stat(trimmed); err == nil {
+			filtered[k] = trimmed
+			continue
+		}
+		if _, err := exec.LookPath(trimmed); err == nil {
+			filtered[k] = trimmed
+		}
+	}
+	if len(filtered) == 0 {
+		return nil
+	}
+	return filtered
+}
+
 // SanitizeAppSettingsHostPaths clears machine-specific paths that do not exist on the
 // current host so restored backups fall back gracefully to defaults.
 func SanitizeAppSettingsHostPaths(s AppSettings) AppSettings {
@@ -226,26 +264,8 @@ func SanitizeAppSettingsHostPaths(s AppSettings) AppSettings {
 		}
 	}
 	if s.Preferences != nil && len(s.Preferences.ExternalAppOverrides) > 0 {
-		filtered := make(map[string]string, len(s.Preferences.ExternalAppOverrides))
-		for k, appPath := range s.Preferences.ExternalAppOverrides {
-			trimmed := strings.TrimSpace(appPath)
-			if trimmed == "" {
-				continue
-			}
-			if _, err := os.Stat(trimmed); err == nil {
-				filtered[k] = trimmed
-				continue
-			}
-			if _, err := exec.LookPath(trimmed); err == nil {
-				filtered[k] = trimmed
-			}
-		}
 		prefsCopy := *s.Preferences
-		if len(filtered) == 0 {
-			prefsCopy.ExternalAppOverrides = nil
-		} else {
-			prefsCopy.ExternalAppOverrides = filtered
-		}
+		prefsCopy.ExternalAppOverrides = SanitizeExternalAppOverrides(s.Preferences.ExternalAppOverrides)
 		s.Preferences = &prefsCopy
 	}
 	return s

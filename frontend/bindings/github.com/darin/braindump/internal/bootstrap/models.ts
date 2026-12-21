@@ -24,6 +24,7 @@ import * as todos$0 from "../todos/models.js";
  * AISettingsDTO stores non-secret AI/STT/audio configuration for a Mind.
  */
 export interface AISettingsDTO {
+    "aiProfileId"?: string;
     "provider": string;
     "endpoint": string;
     "model": string;
@@ -251,6 +252,23 @@ export interface SemanticSearchStatus {
     "modelsDir": string;
     "indexing": boolean;
     "models": SemanticModelDTO[] | null;
+}
+
+/**
+ * StartupIssue describes a non-fatal configuration, layout, or integrity issue detected at startup.
+ */
+export interface StartupIssue {
+    "code": string;
+    "title": string;
+    "message": string;
+    "path"?: string;
+}
+
+/**
+ * StartupValidationReport summarizes all issues found during background startup validity checks.
+ */
+export interface StartupValidationReport {
+    "issues": StartupIssue[] | null;
 }
 
 /**

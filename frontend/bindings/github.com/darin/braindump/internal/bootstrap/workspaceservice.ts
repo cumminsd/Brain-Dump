@@ -131,6 +131,13 @@ export function CreateStandaloneTodo(text: string, category: string, priority: s
 }
 
 /**
+ * DeleteAIProfile removes a global AI provider configuration and its stored API key.
+ */
+export function DeleteAIProfile(profileID: string): $CancellablePromise<void> {
+    return $Call.ByID(2508004302, profileID);
+}
+
+/**
  * DeleteEventRecording removes an audio recording link from an Event's frontmatter
  * and permanently deletes the audio file from assets/audio/.
  */
@@ -202,7 +209,8 @@ export function GetAISettings(): $CancellablePromise<$models.AISettingsDTO> {
 }
 
 /**
- * GetAppSettings returns device-local settings stored in <AppDataDir>/settings.json.
+ * GetAppSettings returns global settings stored in <MindsRoot>/.braindump/settings.json
+ * with nonexistent host-specific paths cleared back to defaults.
  */
 export function GetAppSettings(): $CancellablePromise<config$0.AppSettings> {
     return $Call.ByID(3619265266);
@@ -237,6 +245,14 @@ export function GetEventCard(eventPath: string, liveMarkdown: string): $Cancella
 }
 
 /**
+ * GetMindPreferences returns per-Mind UI preferences from .braindump/preferences.json.
+ * If the file does not exist yet, it seeds from legacy global AppSettings.Preferences if available.
+ */
+export function GetMindPreferences(): $CancellablePromise<config$0.UIPreferences> {
+    return $Call.ByID(999989374);
+}
+
+/**
  * GetRecordingStatus returns the current audio recorder status.
  */
 export function GetRecordingStatus(): $CancellablePromise<recorder$0.RecordingStatus> {
@@ -255,6 +271,13 @@ export function GetSTTStatus(): $CancellablePromise<$models.STTStatus> {
  */
 export function GetSemanticSearchStatus(): $CancellablePromise<$models.SemanticSearchStatus> {
     return $Call.ByID(505800358);
+}
+
+/**
+ * GetStartupWarnings returns the most recent background startup validity report.
+ */
+export function GetStartupWarnings(): $CancellablePromise<$models.StartupValidationReport> {
+    return $Call.ByID(239310748);
 }
 
 /**
@@ -311,6 +334,13 @@ export function InstallWhisperModel(modelID: string): $CancellablePromise<$model
  */
 export function InvokePlugin(pluginID: string, fnName: string, payload: string): $CancellablePromise<plugins$0.InvokeResult> {
     return $Call.ByID(3916862803, pluginID, fnName, payload);
+}
+
+/**
+ * ListAIProfiles returns all global AI provider configurations with HasSavedAPIKey populated.
+ */
+export function ListAIProfiles(): $CancellablePromise<config$0.AIProfile[] | null> {
+    return $Call.ByID(2661853800);
 }
 
 /**
@@ -526,6 +556,21 @@ export function RunMindHealthChecks(): $CancellablePromise<health$0.Report> {
 }
 
 /**
+ * RunStartupChecksAsync executes startup validity checks in the background without blocking startup,
+ * caches any warnings, logs them, and emits TopicStartupWarnings if issues are detected.
+ */
+export function RunStartupChecksAsync(appDataDir: string): $CancellablePromise<void> {
+    return $Call.ByID(3520760717, appDataDir);
+}
+
+/**
+ * SaveAIProfile creates or updates a global AI provider configuration and stores any provided API key in SecretStore.
+ */
+export function SaveAIProfile(profile: config$0.AIProfile, apiKey: string): $CancellablePromise<config$0.AIProfile> {
+    return $Call.ByID(2202878008, profile, apiKey);
+}
+
+/**
  * SaveAISettings saves non-secret AI/STT config and stores any provided API key in SecretStore.
  */
 export function SaveAISettings(cfg: $models.AISettingsDTO, apiKey: string): $CancellablePromise<void> {
@@ -545,6 +590,13 @@ export function SaveAudioSettings(opts: recorder$0.ProcessingOptions): $Cancella
  */
 export function SaveLastPDFExportDir(dir: string): $CancellablePromise<config$0.AppSettings> {
     return $Call.ByID(2850568206, dir);
+}
+
+/**
+ * SaveMindPreferences persists per-Mind UI preferences into .braindump/preferences.json.
+ */
+export function SaveMindPreferences(prefs: config$0.UIPreferences): $CancellablePromise<config$0.UIPreferences> {
+    return $Call.ByID(1848734097, prefs);
 }
 
 /**
@@ -569,6 +621,13 @@ export function SaveSyncSettings(cfg: $models.SyncSettingsDTO, creds: $models.Sy
 }
 
 /**
+ * SaveThemeMode persists the global theme mode ("system", "dark", or "light") into <AppDataDir>/settings.json.
+ */
+export function SaveThemeMode(themeMode: string): $CancellablePromise<config$0.AppSettings> {
+    return $Call.ByID(3995911649, themeMode);
+}
+
+/**
  * SaveUIPreferences persists global UI preferences into <AppDataDir>/settings.json.
  */
 export function SaveUIPreferences(prefs: config$0.UIPreferences): $CancellablePromise<config$0.AppSettings> {
@@ -580,6 +639,13 @@ export function SaveUIPreferences(prefs: config$0.UIPreferences): $CancellablePr
  */
 export function SearchNotes(query: string): $CancellablePromise<$models.SearchHit[] | null> {
     return $Call.ByID(2980377089, query);
+}
+
+/**
+ * SelectMindAIProfile binds the active Mind to a global AI profile ID (or clears it when empty).
+ */
+export function SelectMindAIProfile(profileID: string): $CancellablePromise<void> {
+    return $Call.ByID(3198681619, profileID);
 }
 
 /**
