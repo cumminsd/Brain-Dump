@@ -29,6 +29,23 @@ const wailsSystemGateway: SystemGateway = {
     const selected = (await Call.ByName(`${SYSTEM_SVC}.SelectFile`, title)) as string;
     return selected && selected.trim() ? selected : null;
   },
+  saveFile: async (
+    title: string,
+    defaultFilename: string,
+    initialDir = "",
+    filterDisplay = "",
+    filterPattern = "",
+  ): Promise<string | null> => {
+    const selected = (await Call.ByName(
+      `${SYSTEM_SVC}.SaveFile`,
+      title,
+      defaultFilename,
+      initialDir,
+      filterDisplay,
+      filterPattern,
+    )) as string;
+    return selected && selected.trim() ? selected : null;
+  },
   exportPDF: async (defaultFilename: string, initialDir = ""): Promise<string | null> => {
     const saved = (await Call.ByName(
       `${SYSTEM_SVC}.ExportPDF`,
@@ -216,6 +233,41 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
   startRecording: (eventRelPath) =>
     Call.ByName(`${WORKSPACE_SVC}.StartRecording`, eventRelPath),
   stopRecording: () => Call.ByName(`${WORKSPACE_SVC}.StopRecording`),
+  pauseRecording: () => Call.ByName(`${WORKSPACE_SVC}.PauseRecording`),
+  resumeRecording: () => Call.ByName(`${WORKSPACE_SVC}.ResumeRecording`),
+  keepRecording: () => Call.ByName(`${WORKSPACE_SVC}.KeepRecording`),
+  subscribeRecorderSilencePrompt: (handler) => {
+    const cancel = Events.On("recorder:silence_prompt", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(
+          ev.data as { active: boolean; remainingSeconds?: number; silenceMinutes?: number },
+        );
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
+  subscribeRecorderAutoStopped: (handler) => {
+    const cancel = Events.On("recorder:auto_stopped", (ev: { data?: unknown }) => {
+      if (ev?.data && typeof ev.data === "object") {
+        handler(
+          ev.data as {
+            reason: string;
+            message: string;
+            result?: { assetPath: string; eventPath?: string; duration?: number };
+          },
+        );
+      }
+    });
+    return () => {
+      if (typeof cancel === "function") {
+        cancel();
+      }
+    };
+  },
   getSemanticSearchStatus: () =>
     Call.ByName(`${WORKSPACE_SVC}.GetSemanticSearchStatus`),
   installSemanticModel: (modelID) =>
@@ -250,6 +302,9 @@ const wailsWorkspaceGateway: WorkspaceGateway = {
     Call.ByName(`${WORKSPACE_SVC}.TranscribeRecording`, audioRelPath, eventRelPath),
   deleteEventRecording: (audioRelPath, eventRelPath) =>
     Call.ByName(`${WORKSPACE_SVC}.DeleteEventRecording`, audioRelPath, eventRelPath),
+  getAudioExportFormats: () => Call.ByName(`${WORKSPACE_SVC}.GetAudioExportFormats`),
+  exportAudio: (audioRelPath, destPath, format) =>
+    Call.ByName(`${WORKSPACE_SVC}.ExportAudio`, audioRelPath, destPath, format),
   getAppSettings: () => Call.ByName(`${WORKSPACE_SVC}.GetAppSettings`),
   saveUIPreferences: (prefs) => Call.ByName(`${WORKSPACE_SVC}.SaveUIPreferences`, prefs),
   saveThemeMode: (themeMode) => Call.ByName(`${WORKSPACE_SVC}.SaveThemeMode`, themeMode),

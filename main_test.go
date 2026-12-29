@@ -5,6 +5,8 @@ import (
 	"context"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -259,5 +261,41 @@ func TestNormalizeSnapshotSize_RejectsSubMinimumGTKSize(t *testing.T) {
 	w, h, ok = normalizeSnapshotSize(100, 100, 800, 600, session.WindowGeometry{Width: 960, Height: 720})
 	if !ok || w != 800 || h != 600 {
 		t.Fatalf("expected 800x600, got %dx%d ok=%v", w, h, ok)
+	}
+}
+
+type fakeMindAssetReader struct {
+	htmlData  []byte
+	audioData []byte
+	err       error
+}
+
+func (f fakeMindAssetReader) ReadHTMLAssetBytes(context.Context, string) ([]byte, error) {
+	return f.htmlData, f.err
+}
+
+func (f fakeMindAssetReader) ReadAudioAssetBytes(context.Context, string) ([]byte, error) {
+	return f.audioData, f.err
+}
+
+func TestNewMindAssetHandler_ServesAudioWithRangeSupport(t *testing.T) {
+	t.Parallel()
+
+	payload := []byte("0123456789abcdef")
+	h := newMindAssetHandler(http.NotFoundHandler(), fakeMindAssetReader{audioData: payload})
+
+	req := httptest.NewRequest(http.MethodGet, "/__mind_audio__?path=assets/audio/test.flac", nil)
+	req.Header.Set("Range", "bytes=4-7")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+
+	if rec.Code != http.StatusPartialContent {
+		t.Fatalf("expected 206 Partial Content, got %d (%s)", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "audio/flac" {
+		t.Fatalf("expected Content-Type audio/flac, got %q", ct)
+	}
+	if got := rec.Body.String(); got != "4567" {
+		t.Fatalf("expected range body %q, got %q", "4567", got)
 	}
 }

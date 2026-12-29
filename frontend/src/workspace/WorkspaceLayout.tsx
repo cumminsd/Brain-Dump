@@ -1133,7 +1133,7 @@ export function WorkspaceLayout({
                 alignItems: "center",
                 gap: "6px",
                 padding: "6px 8px",
-                flex: "1 1 0",
+                flex: "1 1 0%",
                 minWidth: "48px",
                 maxWidth: "180px",
                 overflow: "hidden",

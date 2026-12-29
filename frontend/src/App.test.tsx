@@ -3230,6 +3230,74 @@ describe("Brain Dump Workspace Shell", () => {
     expect(saveThemeMode).toHaveBeenCalledWith("system");
   });
 
+  it("displays silence countdown prompt with Keep Recording and handles recorder:auto_stopped", async () => {
+    let onSilencePrompt: ((ev: { active: boolean; remainingSeconds?: number; silenceMinutes?: number }) => void) | null = null;
+    let onAutoStopped: ((ev: { reason: string; message: string; result?: { assetPath: string; eventPath?: string; duration?: number } }) => void) | null = null;
+    const keepRecording = vi.fn().mockResolvedValue(undefined);
+    const fakeGateway: SystemGateway = {
+      getHealthStatus: vi.fn().mockResolvedValue({
+        version: "0.1.0-dev",
+        ready: true,
+        checkedAt: "2026-12-14T07:00:00Z",
+      }),
+    };
+    const fakeWorkspace: WorkspaceGateway = {
+      getWorkspaceState: vi.fn().mockResolvedValue({
+        activeMind: { mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true },
+        minds: [{ mindId: "m-1", name: "Work", rootDir: "/tmp/work", active: true }],
+        files: [],
+      }),
+      createMind: vi.fn(),
+      switchMind: vi.fn(),
+      listFiles: vi.fn().mockResolvedValue([]),
+      readNote: vi.fn(),
+      createNote: vi.fn(),
+      saveNote: vi.fn(),
+      quickCapture: vi.fn(),
+      getDailyNote: vi.fn(),
+      listTodos: vi.fn().mockResolvedValue([]),
+      toggleTodo: vi.fn(),
+      searchNotes: vi.fn().mockResolvedValue([]),
+      keepRecording,
+      subscribeRecorderSilencePrompt: (handler) => {
+        onSilencePrompt = handler;
+        return () => {
+          onSilencePrompt = null;
+        };
+      },
+      subscribeRecorderAutoStopped: (handler) => {
+        onAutoStopped = handler;
+        return () => {
+          onAutoStopped = null;
+        };
+      },
+    };
+
+    render(<App gateway={fakeGateway} workspaceGateway={fakeWorkspace} />);
+
+    await waitFor(() => expect(onSilencePrompt).not.toBeNull());
+
+    onSilencePrompt!({ active: true, remainingSeconds: 45, silenceMinutes: 5 });
+    expect(await screen.findByText(/No audio detected for 5 min/i)).toBeInTheDocument();
+    expect(screen.getByText(/45s/i)).toBeInTheDocument();
+
+    // Countdown ticks smoothly every 1 second without waiting for 5s backend watchdog ticks.
+    await new Promise((r) => setTimeout(r, 1050));
+    expect(await screen.findByText(/44s/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole("button", { name: /Keep Recording/i }));
+    await waitFor(() => expect(keepRecording).toHaveBeenCalled());
+
+    onAutoStopped!({
+      reason: "low_disk_space",
+      message: "Recording stopped automatically because available disk space is below 250 MB.",
+      result: { assetPath: "assets/audio/2026-12-28T15-00-00.wav", duration: 12_000_000_000 },
+    });
+    expect(
+      await screen.findByText(/Recording stopped automatically because available disk space is below 250 MB\./i),
+    ).toBeInTheDocument();
+  });
+
   it("closes all open tabs and avoids no-active-mind errors when deleting the active Mind", async () => {
     globalThis.localStorage?.setItem("braindump.workspaceLayout.main./tmp/mind-a", '{"panes":[]}');
     globalThis.localStorage?.setItem("braindump.toolPanel.main./tmp/mind-a", '{"expanded":true}');

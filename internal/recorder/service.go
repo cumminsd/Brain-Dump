@@ -15,26 +15,39 @@ import (
 )
 
 type activeRecording struct {
-	session    CaptureSession
-	assetPath  string
-	eventPath  string
-	startedAt  time.Time
-	sampleRate int
+	session          CaptureSession
+	assetPath        string
+	eventPath        string
+	startedAt        time.Time
+	sampleRate       int
+	paused           bool
+	pausedAt         time.Time
+	accumulatedPause time.Duration
+	lastAudioAt      time.Time
+	promptActive     bool
+	promptDeadline   time.Time
+	watchdogCancel   context.CancelFunc
+	watchdogDone     chan struct{}
+	unsubSleep       func()
 }
 
 // Service coordinates dual-channel audio recording, WAV persistence, Event
 // frontmatter linking, and active-path protection against orphan pruning.
 type Service struct {
-	lifecycleMu sync.Mutex
-	mu          sync.RWMutex
-	fs          ports.MindFS
-	driver      AudioCaptureDriver
-	clock       ports.Clock
-	bus         ports.WindowEventBus
-	sampleRate  int
-	processing  ProcessingOptions
-	logger      *slog.Logger
-	active      *activeRecording
+	lifecycleMu           sync.Mutex
+	mu                    sync.RWMutex
+	fs                    ports.MindFS
+	driver                AudioCaptureDriver
+	clock                 ports.Clock
+	bus                   ports.WindowEventBus
+	sampleRate            int
+	processing            ProcessingOptions
+	diskSpaceChecker      DiskSpaceChecker
+	sleepObserver         SleepObserver
+	watchdogInterval      time.Duration
+	silencePromptDuration time.Duration
+	logger                *slog.Logger
+	active                *activeRecording
 }
 
 // NewService constructs a recorder Service, failing fast on nil dependencies.
@@ -63,14 +76,26 @@ func NewService(deps Deps) (*Service, error) {
 	if logger == nil {
 		logger = slog.Default()
 	}
+	watchdogInterval := deps.WatchdogInterval
+	if watchdogInterval <= 0 {
+		watchdogInterval = DefaultWatchdogInterval
+	}
+	silencePromptDuration := deps.SilencePromptDuration
+	if silencePromptDuration <= 0 {
+		silencePromptDuration = DefaultSilencePromptDuration
+	}
 	return &Service{
-		fs:         deps.MindFS,
-		driver:     deps.CaptureDriver,
-		clock:      deps.Clock,
-		bus:        deps.EventBus,
-		sampleRate: sampleRate,
-		processing: procOpts,
-		logger:     logger,
+		fs:                    deps.MindFS,
+		driver:                deps.CaptureDriver,
+		clock:                 deps.Clock,
+		bus:                   deps.EventBus,
+		sampleRate:            sampleRate,
+		processing:            procOpts,
+		diskSpaceChecker:      deps.DiskSpaceChecker,
+		sleepObserver:         deps.SleepObserver,
+		watchdogInterval:      watchdogInterval,
+		silencePromptDuration: silencePromptDuration,
+		logger:                logger,
 	}, nil
 }
 
@@ -127,18 +152,258 @@ func (s *Service) StartRecording(ctx context.Context, eventRelPath string) (Reco
 		SampleRate: s.sampleRate,
 	}
 
-	s.mu.Lock()
-	s.active = &activeRecording{
-		session:    session,
-		assetPath:  assetPath,
-		eventPath:  cleanEventPath,
-		startedAt:  startedAt,
-		sampleRate: s.sampleRate,
+	watchdogCtx, watchdogCancel := context.WithCancel(context.Background())
+	watchdogDone := make(chan struct{})
+	var unsubSleep func()
+	if s.sleepObserver != nil {
+		unsubSleep = s.sleepObserver.SubscribeSleep(func() {
+			go s.autoStop(AutoStopReasonSleep, "Recording stopped automatically before system sleep.")
+		})
 	}
+
+	rec := &activeRecording{
+		session:        session,
+		assetPath:      assetPath,
+		eventPath:      cleanEventPath,
+		startedAt:      startedAt,
+		sampleRate:     s.sampleRate,
+		lastAudioAt:    startedAt,
+		watchdogCancel: watchdogCancel,
+		watchdogDone:   watchdogDone,
+		unsubSleep:     unsubSleep,
+	}
+
+	s.mu.Lock()
+	s.active = rec
 	s.mu.Unlock()
+
+	go s.runWatchdog(watchdogCtx, rec)
 
 	s.bus.Emit(TopicRecorderStatus, status)
 	return status, nil
+}
+
+// PauseRecording temporarily pauses capture, suspending silence and max-duration
+// countdowns without finalizing the WAV file.
+func (s *Service) PauseRecording(_ context.Context) (RecordingStatus, error) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	now := s.clock.Now()
+	s.mu.Lock()
+	rec := s.active
+	if rec == nil {
+		s.mu.Unlock()
+		return RecordingStatus{}, ErrNotRecording
+	}
+	var wasPrompting bool
+	if !rec.paused {
+		rec.paused = true
+		rec.pausedAt = now
+		wasPrompting = rec.promptActive
+		rec.promptActive = false
+		rec.promptDeadline = time.Time{}
+	}
+	st := RecordingStatus{
+		Active:     true,
+		Paused:     true,
+		AssetPath:  rec.assetPath,
+		EventPath:  rec.eventPath,
+		StartedAt:  rec.startedAt,
+		SampleRate: rec.sampleRate,
+	}
+	s.mu.Unlock()
+
+	if ps, ok := rec.session.(PausableCaptureSession); ok {
+		ps.SetPaused(true)
+	}
+	if wasPrompting {
+		s.bus.Emit(TopicRecorderSilencePrompt, SilencePromptEvent{Active: false})
+	}
+	s.bus.Emit(TopicRecorderStatus, st)
+	return st, nil
+}
+
+// ResumeRecording resumes a paused capture and resets the silence timer.
+func (s *Service) ResumeRecording(_ context.Context) (RecordingStatus, error) {
+	s.lifecycleMu.Lock()
+	defer s.lifecycleMu.Unlock()
+
+	now := s.clock.Now()
+	s.mu.Lock()
+	rec := s.active
+	if rec == nil {
+		s.mu.Unlock()
+		return RecordingStatus{}, ErrNotRecording
+	}
+	if rec.paused {
+		if !rec.pausedAt.IsZero() && now.After(rec.pausedAt) {
+			rec.accumulatedPause += now.Sub(rec.pausedAt)
+		}
+		rec.paused = false
+		rec.pausedAt = time.Time{}
+		rec.lastAudioAt = now
+	}
+	st := RecordingStatus{
+		Active:     true,
+		Paused:     false,
+		AssetPath:  rec.assetPath,
+		EventPath:  rec.eventPath,
+		StartedAt:  rec.startedAt,
+		SampleRate: rec.sampleRate,
+	}
+	s.mu.Unlock()
+
+	if ps, ok := rec.session.(PausableCaptureSession); ok {
+		ps.SetPaused(false)
+	}
+	s.bus.Emit(TopicRecorderStatus, st)
+	return st, nil
+}
+
+// KeepRecording acknowledges a silence prompt, resets the silence timer, and
+// dismisses any active silence countdown banner.
+func (s *Service) KeepRecording() {
+	now := s.clock.Now()
+	s.mu.Lock()
+	if s.active == nil {
+		s.mu.Unlock()
+		return
+	}
+	wasPrompting := s.active.promptActive
+	s.active.lastAudioAt = now
+	s.active.promptActive = false
+	s.active.promptDeadline = time.Time{}
+	s.mu.Unlock()
+
+	if wasPrompting {
+		s.bus.Emit(TopicRecorderSilencePrompt, SilencePromptEvent{Active: false})
+	}
+}
+
+func (s *Service) runWatchdog(ctx context.Context, rec *activeRecording) {
+	defer close(rec.watchdogDone)
+	ticker := time.NewTicker(s.watchdogInterval)
+	defer ticker.Stop()
+
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if reason, msg, stop := s.checkWatchdogTick(ctx, rec); stop {
+				go s.autoStop(reason, msg)
+				return
+			}
+		}
+	}
+}
+
+func (s *Service) checkWatchdogTick(ctx context.Context, rec *activeRecording) (AutoStopReason, string, bool) {
+	now := s.clock.Now()
+
+	if s.diskSpaceChecker != nil {
+		if freeBytes, err := s.diskSpaceChecker(ctx); err == nil && freeBytes < MinFreeDiskBytes {
+			return AutoStopReasonLowDiskSpace, "Recording stopped automatically because available disk space is below 250 MB.", true
+		}
+	}
+
+	s.mu.Lock()
+	if s.active != rec {
+		s.mu.Unlock()
+		return "", "", false
+	}
+	if rec.paused {
+		s.mu.Unlock()
+		return "", "", false
+	}
+	opts := s.processing
+	startedAt := rec.startedAt
+	accumulatedPause := rec.accumulatedPause
+	lastAudioAt := rec.lastAudioAt
+	promptActive := rec.promptActive
+	promptDeadline := rec.promptDeadline
+	s.mu.Unlock()
+
+	if opts.MaxDurationMinutes > 0 {
+		maxDur := time.Duration(opts.MaxDurationMinutes) * time.Minute
+		activeElapsed := now.Sub(startedAt) - accumulatedPause
+		if activeElapsed >= maxDur {
+			return AutoStopReasonMaxDuration, fmt.Sprintf("Recording stopped automatically after reaching the %d-minute maximum duration.", opts.MaxDurationMinutes), true
+		}
+	}
+
+	if opts.SilenceTimeoutMinutes > 0 {
+		if am, ok := rec.session.(ActivityMonitor); ok {
+			peak := am.PeakAmplitudeSinceLastCheck()
+			if peak >= SilenceAmplitudeThreshold {
+				s.mu.Lock()
+				if s.active == rec {
+					rec.lastAudioAt = now
+					wasPrompting := rec.promptActive
+					rec.promptActive = false
+					rec.promptDeadline = time.Time{}
+					s.mu.Unlock()
+					if wasPrompting {
+						s.bus.Emit(TopicRecorderSilencePrompt, SilencePromptEvent{Active: false})
+					}
+				} else {
+					s.mu.Unlock()
+				}
+				return "", "", false
+			}
+
+			silenceTimeout := time.Duration(opts.SilenceTimeoutMinutes) * time.Minute
+			if !promptActive && now.Sub(lastAudioAt) >= silenceTimeout {
+				deadline := now.Add(s.silencePromptDuration)
+				s.mu.Lock()
+				if s.active == rec {
+					rec.promptActive = true
+					rec.promptDeadline = deadline
+				}
+				s.mu.Unlock()
+				s.bus.Emit(TopicRecorderSilencePrompt, SilencePromptEvent{
+					Active:           true,
+					RemainingSeconds: int(s.silencePromptDuration.Seconds()),
+					SilenceMinutes:   opts.SilenceTimeoutMinutes,
+				})
+				return "", "", false
+			}
+
+			if promptActive {
+				if !now.Before(promptDeadline) {
+					return AutoStopReasonSilence, fmt.Sprintf("Recording stopped automatically after %d minutes of silence with no response.", opts.SilenceTimeoutMinutes), true
+				}
+				remaining := int(promptDeadline.Sub(now).Seconds())
+				if remaining < 1 {
+					remaining = 1
+				}
+				s.bus.Emit(TopicRecorderSilencePrompt, SilencePromptEvent{
+					Active:           true,
+					RemainingSeconds: remaining,
+					SilenceMinutes:   opts.SilenceTimeoutMinutes,
+				})
+			}
+		}
+	}
+
+	return "", "", false
+}
+
+func (s *Service) autoStop(reason AutoStopReason, message string) {
+	res, err := s.StopRecording(context.Background())
+	if err != nil {
+		if !errors.Is(err, ErrNotRecording) {
+			s.logger.Error("recorder: auto-stop failed", "reason", reason, "error", err)
+		}
+		return
+	}
+	s.logger.Info("recorder: auto-stopped", "reason", reason, "assetPath", res.AssetPath)
+	s.bus.Emit(TopicRecorderAutoStopped, AutoStopEvent{
+		Reason:  reason,
+		Message: message,
+		Result:  res,
+	})
 }
 
 // StopRecording stops the active capture, encodes a dual-channel WAV file,
@@ -156,10 +421,24 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 		return RecordingResult{}, ErrNotRecording
 	}
 
+	wasPrompting := active.promptActive
+	if active.unsubSleep != nil {
+		active.unsubSleep()
+	}
+	if active.watchdogCancel != nil {
+		active.watchdogCancel()
+	}
+	if active.watchdogDone != nil {
+		<-active.watchdogDone
+	}
+
 	defer func() {
 		s.mu.Lock()
 		s.active = nil
 		s.mu.Unlock()
+		if wasPrompting {
+			s.bus.Emit(TopicRecorderSilencePrompt, SilencePromptEvent{Active: false})
+		}
 		s.bus.Emit(TopicRecorderStatus, RecordingStatus{Active: false})
 	}()
 
@@ -208,8 +487,14 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 		return RecordingResult{}, fmt.Errorf("recorder: post-process wav: %w", procErr)
 	}
 
-	if err := s.fs.WriteFileAtomic(ctx, active.assetPath, wavBytes, ports.WriteScopeUser); err != nil {
-		s.logger.Error("recorder: write wav failed", "assetPath", active.assetPath, "error", err)
+	outBytes, encErr := EncodeWAVToFLAC(wavBytes)
+	if encErr != nil {
+		s.logger.Error("recorder: encode flac failed", "assetPath", active.assetPath, "error", encErr)
+		return RecordingResult{}, fmt.Errorf("recorder: encode flac: %w", encErr)
+	}
+
+	if err := s.fs.WriteFileAtomic(ctx, active.assetPath, outBytes, ports.WriteScopeUser); err != nil {
+		s.logger.Error("recorder: write audio failed", "assetPath", active.assetPath, "error", err)
 		return RecordingResult{}, fmt.Errorf("recorder: write %s: %w", active.assetPath, err)
 	}
 
@@ -221,12 +506,17 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 	}
 
 	stoppedAt := s.clock.Now()
+	totalPaused := active.accumulatedPause
+	if active.paused && !active.pausedAt.IsZero() && stoppedAt.After(active.pausedAt) {
+		totalPaused += stoppedAt.Sub(active.pausedAt)
+	}
+	activeDuration := max(0, stoppedAt.Sub(active.startedAt)-totalPaused)
 	s.logger.Info("recorder: capture saved",
 		"assetPath", active.assetPath,
 		"eventPath", active.eventPath,
-		"durationMs", stoppedAt.Sub(active.startedAt).Milliseconds(),
+		"durationMs", activeDuration.Milliseconds(),
 		"sampleCount", sampleCount,
-		"sizeBytes", len(wavBytes),
+		"sizeBytes", len(outBytes),
 		"echoCancellation", procOpts.EchoCancellation,
 		"residualSuppression", procOpts.ResidualEchoSuppression,
 	)
@@ -236,10 +526,10 @@ func (s *Service) StopRecording(ctx context.Context) (RecordingResult, error) {
 		EventPath:   active.eventPath,
 		StartedAt:   active.startedAt,
 		StoppedAt:   stoppedAt,
-		Duration:    stoppedAt.Sub(active.startedAt),
+		Duration:    activeDuration,
 		SampleRate:  active.sampleRate,
 		SampleCount: sampleCount,
-		SizeBytes:   len(wavBytes),
+		SizeBytes:   len(outBytes),
 	}, nil
 }
 
@@ -263,6 +553,7 @@ func (s *Service) Status() RecordingStatus {
 	}
 	return RecordingStatus{
 		Active:     true,
+		Paused:     s.active.paused,
 		AssetPath:  s.active.assetPath,
 		EventPath:  s.active.eventPath,
 		StartedAt:  s.active.startedAt,
@@ -272,7 +563,7 @@ func (s *Service) Status() RecordingStatus {
 
 func (s *Service) nextAvailableAudioPath(ctx context.Context, startedAt time.Time) (string, error) {
 	stamp := startedAt.Format("2006-01-02T15-04-05")
-	candidate := fmt.Sprintf("assets/audio/%s.wav", stamp)
+	candidate := fmt.Sprintf("assets/audio/%s.flac", stamp)
 	for suffix := 2; suffix <= 100; suffix++ {
 		rc, err := s.fs.OpenReader(ctx, candidate)
 		if err != nil {
@@ -282,7 +573,7 @@ func (s *Service) nextAvailableAudioPath(ctx context.Context, startedAt time.Tim
 			return "", fmt.Errorf("recorder: check audio path %s: %w", candidate, err)
 		}
 		_ = rc.Close()
-		candidate = fmt.Sprintf("assets/audio/%s-%d.wav", stamp, suffix)
+		candidate = fmt.Sprintf("assets/audio/%s-%d.flac", stamp, suffix)
 	}
 	return "", fmt.Errorf("recorder: exhausted unique audio filenames for %s", stamp)
 }

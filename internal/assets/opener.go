@@ -35,7 +35,7 @@ type CustomAppFileOpener interface {
 var safeOpenExts = map[string]struct{}{
 	".pdf": {}, ".docx": {}, ".doc": {}, ".xlsx": {}, ".xls": {}, ".csv": {}, ".pptx": {}, ".ppt": {},
 	".png": {}, ".jpg": {}, ".jpeg": {}, ".gif": {}, ".webp": {},
-	".opus": {}, ".wav": {}, ".mp3": {}, ".m4a": {},
+	".opus": {}, ".wav": {}, ".mp3": {}, ".m4a": {}, ".flac": {},
 	".html": {}, ".htm": {},
 }
 

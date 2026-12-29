@@ -225,6 +225,14 @@ func (s *SystemService) SelectFile(ctx context.Context, title string) (string, e
 	return s.dialog.SelectFile(ctx, title)
 }
 
+// SaveFile opens a native save file dialog and returns the chosen path (empty if cancelled).
+func (s *SystemService) SaveFile(ctx context.Context, title, defaultFilename, initialDir, filterDisplay, filterPattern string) (string, error) {
+	if s.dialog == nil {
+		return "", errors.New("native save dialog unavailable")
+	}
+	return s.dialog.SaveFile(ctx, title, defaultFilename, initialDir, filterDisplay, filterPattern)
+}
+
 // ExportPDF prompts for a destination .pdf path and writes the active WebView document directly to PDF.
 // Returns an empty string without error when the user cancels the Save dialog.
 func (s *SystemService) ExportPDF(ctx context.Context, defaultFilename, initialDir string) (string, error) {

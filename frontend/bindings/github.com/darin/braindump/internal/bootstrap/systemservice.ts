@@ -55,6 +55,13 @@ export function HealthStatus(): $CancellablePromise<$models.HealthReport> {
 }
 
 /**
+ * SaveFile opens a native save file dialog and returns the chosen path (empty if cancelled).
+ */
+export function SaveFile(title: string, defaultFilename: string, initialDir: string, filterDisplay: string, filterPattern: string): $CancellablePromise<string> {
+    return $Call.ByID(3688319859, title, defaultFilename, initialDir, filterDisplay, filterPattern);
+}
+
+/**
  * SelectDirectory opens a native directory selection dialog and returns the chosen path (empty if cancelled).
  */
 export function SelectDirectory(title: string): $CancellablePromise<string> {

@@ -6,12 +6,14 @@
 import * as time$0 from "../../../../../time/models.js";
 
 /**
- * ProcessingOptions controls optional post-capture audio processing such as
- * acoustic echo cancellation and residual echo suppression.
+ * ProcessingOptions controls audio recording preferences including post-capture
+ * processing and automatic stop safeguards.
  */
 export interface ProcessingOptions {
     "echoCancellation": boolean;
     "residualEchoSuppression": boolean;
+    "silenceTimeoutMinutes": number;
+    "maxDurationMinutes": number;
 }
 
 /**
@@ -33,6 +35,7 @@ export interface RecordingResult {
  */
 export interface RecordingStatus {
     "active": boolean;
+    "paused"?: boolean;
     "assetPath"?: string;
     "eventPath"?: string;
     "startedAt"?: string;

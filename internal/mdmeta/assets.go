@@ -35,6 +35,7 @@ var extCategories = map[string]string{
 	".wav":  AssetCategoryAudio,
 	".mp3":  AssetCategoryAudio,
 	".m4a":  AssetCategoryAudio,
+	".flac": AssetCategoryAudio,
 	".html": AssetCategoryHTML,
 	".htm":  AssetCategoryHTML,
 }

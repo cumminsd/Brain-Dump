@@ -16,6 +16,7 @@ import (
 
 	"github.com/darin/braindump/internal/ai"
 	"github.com/darin/braindump/internal/config"
+	"github.com/darin/braindump/internal/fsutil"
 	"github.com/darin/braindump/internal/mind"
 	"github.com/darin/braindump/internal/ports"
 	"github.com/darin/braindump/internal/recorder"
@@ -54,6 +55,8 @@ type AISettingsDTO struct {
 	HasSavedAPIKey          bool   `json:"hasSavedApiKey"`
 	EchoCancellation        *bool  `json:"echoCancellation,omitempty"`
 	ResidualEchoSuppression *bool  `json:"residualEchoSuppression,omitempty"`
+	SilenceTimeoutMinutes   *int   `json:"silenceTimeoutMinutes,omitempty"`
+	MaxDurationMinutes      *int   `json:"maxDurationMinutes,omitempty"`
 }
 
 func aiAPIKeySecretKey(mindID, provider string) string {
@@ -188,12 +191,20 @@ func (s *WorkspaceService) StartRecording(ctx context.Context, eventRelPath stri
 		if drv == nil {
 			drv = recorder.NewOSCaptureDriver()
 		}
+		rootDir := active.RootDir
 		svc, newErr := recorder.NewService(recorder.Deps{
 			MindFS:        active.FS,
 			CaptureDriver: drv,
 			Clock:         s.clock,
 			EventBus:      s.bus,
 			Processing:    &procOpts,
+			DiskSpaceChecker: func(context.Context) (uint64, error) {
+				if strings.TrimSpace(rootDir) == "" {
+					return 0, errors.New("mind root dir is empty")
+				}
+				return fsutil.AvailableDiskSpace(rootDir)
+			},
+			SleepObserver: recorder.NewOSSleepObserver(),
 			Logger:        s.logger,
 		})
 		if newErr != nil {
@@ -240,6 +251,40 @@ func (s *WorkspaceService) StopRecording(ctx context.Context) (recorder.Recordin
 		s.bus.Emit(TopicFilesChanged, map[string]any{"mindId": active.Manifest.MindID})
 	}
 	return res, nil
+}
+
+// KeepRecording acknowledges a silence prompt and keeps the active recording running.
+func (s *WorkspaceService) KeepRecording(_ context.Context) error {
+	s.mediaMu.Lock()
+	recSvc := s.activeRecorder
+	s.mediaMu.Unlock()
+	if recSvc == nil {
+		return recorder.ErrNotRecording
+	}
+	recSvc.KeepRecording()
+	return nil
+}
+
+// PauseRecording temporarily pauses the active recording without finalizing the file.
+func (s *WorkspaceService) PauseRecording(ctx context.Context) (recorder.RecordingStatus, error) {
+	s.mediaMu.Lock()
+	recSvc := s.activeRecorder
+	s.mediaMu.Unlock()
+	if recSvc == nil {
+		return recorder.RecordingStatus{}, recorder.ErrNotRecording
+	}
+	return recSvc.PauseRecording(ctx)
+}
+
+// ResumeRecording resumes a paused recording.
+func (s *WorkspaceService) ResumeRecording(ctx context.Context) (recorder.RecordingStatus, error) {
+	s.mediaMu.Lock()
+	recSvc := s.activeRecorder
+	s.mediaMu.Unlock()
+	if recSvc == nil {
+		return recorder.RecordingStatus{}, recorder.ErrNotRecording
+	}
+	return recSvc.ResumeRecording(ctx)
 }
 
 // GetRecordingStatus returns the current audio recorder status.
@@ -333,6 +378,33 @@ func (s *WorkspaceService) DeleteEventRecording(ctx context.Context, audioRelPat
 	return nil
 }
 
+// GetAudioExportFormats returns audio export formats available on this host
+// ("wav" always; "mp3", "ogg", "m4a" when ffmpeg is installed).
+func (s *WorkspaceService) GetAudioExportFormats(_ context.Context) []string {
+	return recorder.AvailableExportFormats(exec.LookPath)
+}
+
+// ExportAudio converts an audio recording inside assets/audio/ to targetFormat
+// and writes it atomically to destPath.
+func (s *WorkspaceService) ExportAudio(ctx context.Context, audioRelPath, destPath, targetFormat string) error {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return err
+	}
+	cleanAudio, err := ports.NormalizeMindPath(audioRelPath, ports.WriteScopeUser, false)
+	if err != nil {
+		return err
+	}
+	if !strings.HasPrefix(cleanAudio, "assets/audio/") {
+		return fmt.Errorf("invalid audio recording path: %q", audioRelPath)
+	}
+	srcBytes, err := active.FS.ReadFile(ctx, cleanAudio)
+	if err != nil {
+		return err
+	}
+	return recorder.ExportAudioBytesToFile(srcBytes, filepath.Ext(cleanAudio), destPath, targetFormat, exec.LookPath)
+}
+
 // WhisperModelStatus describes an available or installed GGML Whisper model.
 type WhisperModelStatus struct {
 	ID          string `json:"id"`
@@ -407,8 +479,14 @@ func (s *WorkspaceService) SaveAudioSettings(ctx context.Context, opts recorder.
 	}
 	ec := opts.EchoCancellation
 	res := opts.ResidualEchoSuppression
+	silenceMins := max(0, opts.SilenceTimeoutMinutes)
+	maxMins := max(0, opts.MaxDurationMinutes)
+	opts.SilenceTimeoutMinutes = silenceMins
+	opts.MaxDurationMinutes = maxMins
 	cfg.EchoCancellation = &ec
 	cfg.ResidualEchoSuppression = &res
+	cfg.SilenceTimeoutMinutes = &silenceMins
+	cfg.MaxDurationMinutes = &maxMins
 	if err := s.SaveAISettings(ctx, cfg, ""); err != nil {
 		return recorder.ProcessingOptions{}, err
 	}
@@ -433,6 +511,12 @@ func (s *WorkspaceService) loadAudioProcessingOptions(ctx context.Context, fs po
 	}
 	if cfg.ResidualEchoSuppression != nil {
 		opts.ResidualEchoSuppression = *cfg.ResidualEchoSuppression
+	}
+	if cfg.SilenceTimeoutMinutes != nil {
+		opts.SilenceTimeoutMinutes = max(0, *cfg.SilenceTimeoutMinutes)
+	}
+	if cfg.MaxDurationMinutes != nil {
+		opts.MaxDurationMinutes = max(0, *cfg.MaxDurationMinutes)
 	}
 	return opts
 }
@@ -1065,6 +1149,12 @@ func (s *WorkspaceService) SaveAISettings(ctx context.Context, cfg AISettingsDTO
 		}
 		if cfg.ResidualEchoSuppression == nil {
 			cfg.ResidualEchoSuppression = existing.ResidualEchoSuppression
+		}
+		if cfg.SilenceTimeoutMinutes == nil {
+			cfg.SilenceTimeoutMinutes = existing.SilenceTimeoutMinutes
+		}
+		if cfg.MaxDurationMinutes == nil {
+			cfg.MaxDurationMinutes = existing.MaxDurationMinutes
 		}
 	}
 	return s.writeMindAISettings(ctx, active, cfg, apiKey)

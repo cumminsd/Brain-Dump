@@ -405,6 +405,41 @@ describe("PreferencesModal & roundDateToMinutes", () => {
     });
   });
 
+  it("configures silence auto-stop and max duration in the Audio tab", () => {
+    const onSaveAudioSettings = vi.fn().mockResolvedValue(undefined);
+    render(
+      <PreferencesModal
+        isOpen={true}
+        initialGroup="mind-audio"
+        preferences={DEFAULT_PREFERENCES}
+        onChangePreferences={vi.fn()}
+        audioSettings={{
+          echoCancellation: true,
+          residualEchoSuppression: true,
+          silenceTimeoutMinutes: 5,
+          maxDurationMinutes: 240,
+        }}
+        onSaveAudioSettings={onSaveAudioSettings}
+        onClose={vi.fn()}
+      />,
+    );
+
+    const silenceSelect = screen.getByLabelText("Silence auto-stop") as HTMLSelectElement;
+    const maxDurSelect = screen.getByLabelText("Maximum recording duration") as HTMLSelectElement;
+    expect(silenceSelect.value).toBe("5");
+    expect(maxDurSelect.value).toBe("240");
+
+    fireEvent.change(silenceSelect, { target: { value: "10" } });
+    expect(onSaveAudioSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ silenceTimeoutMinutes: 10 }),
+    );
+
+    fireEvent.change(maxDurSelect, { target: { value: "120" } });
+    expect(onSaveAudioSettings).toHaveBeenLastCalledWith(
+      expect.objectContaining({ maxDurationMinutes: 120 }),
+    );
+  });
+
   it("renders AI Assistant provider/model/key settings in the AI tab and saves changes", async () => {
     const onSaveAISettings = vi.fn().mockResolvedValue(undefined);
     render(

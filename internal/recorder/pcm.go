@@ -3,7 +3,60 @@ package recorder
 import (
 	"encoding/binary"
 	"math"
+	"sync/atomic"
 )
+
+type peakTracker struct {
+	peak atomic.Int32
+}
+
+func (p *peakTracker) ObserveSamples(samples []int16) {
+	var localMax int32
+	for _, s := range samples {
+		v := int32(s)
+		if v < 0 {
+			v = -v
+		}
+		if v > localMax {
+			localMax = v
+		}
+	}
+	p.update(localMax)
+}
+
+func (p *peakTracker) ObservePCM16LE(raw []byte) {
+	var localMax int32
+	for i := 0; i+1 < len(raw); i += 2 {
+		v := int32(int16(binary.LittleEndian.Uint16(raw[i : i+2])))
+		if v < 0 {
+			v = -v
+		}
+		if v > localMax {
+			localMax = v
+		}
+	}
+	p.update(localMax)
+}
+
+func (p *peakTracker) update(localMax int32) {
+	for {
+		cur := p.peak.Load()
+		if localMax <= cur {
+			return
+		}
+		if p.peak.CompareAndSwap(cur, localMax) {
+			return
+		}
+	}
+}
+
+func (p *peakTracker) SwapReset() int16 {
+	v := p.peak.Swap(0)
+	if v > math.MaxInt16 {
+		return math.MaxInt16
+	}
+	return int16(v)
+}
 
 // pcmBytesToFloat32 decodes raw little-endian 16-bit signed integer or 32-bit float PCM bytes.
 func pcmBytesToFloat32(raw []byte, bitsPerSample int, isFloat bool) []float32 {

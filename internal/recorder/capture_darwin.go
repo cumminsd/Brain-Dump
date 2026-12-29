@@ -15,17 +15,17 @@ import (
 )
 
 const (
-	kAudioFormatLinearPCM          uint32 = 0x6C70636D // 'lpcm'
-	kAudioFormatFlagIsFloat        uint32 = 1 << 0
-	kAudioFormatFlagIsSignedInt    uint32 = 1 << 2
-	kAudioFormatFlagIsPacked       uint32 = 1 << 3
-	audioQueueBufferCount                 = 3
-	audioQueueBufferFrames                = 1600 // 100ms @ 16kHz
-	maxDarwinCaptureBytes                 = 256 << 20
-	kAudioObjectSystemObject       uint32 = 1
-	kAudioHardwarePropDefaultOut   uint32 = 0x644F7574 // 'dOut'
-	kAudioObjectPropertyScopeGlob  uint32 = 0x676C6F62 // 'glob'
-	kAudioObjectPropertyElemMain   uint32 = 0
+	kAudioFormatLinearPCM         uint32 = 0x6C70636D // 'lpcm'
+	kAudioFormatFlagIsFloat       uint32 = 1 << 0
+	kAudioFormatFlagIsSignedInt   uint32 = 1 << 2
+	kAudioFormatFlagIsPacked      uint32 = 1 << 3
+	audioQueueBufferCount                = 3
+	audioQueueBufferFrames               = 1600 // 100ms @ 16kHz
+	maxDarwinCaptureBytes                = 256 << 20
+	kAudioObjectSystemObject      uint32 = 1
+	kAudioHardwarePropDefaultOut  uint32 = 0x644F7574 // 'dOut'
+	kAudioObjectPropertyScopeGlob uint32 = 0x676C6F62 // 'glob'
+	kAudioObjectPropertyElemMain  uint32 = 0
 )
 
 type audioStreamBasicDescription struct {
@@ -99,6 +99,28 @@ type darwinCaptureSession struct {
 	speaker darwinChannelStream
 }
 
+func (s *darwinCaptureSession) SetPaused(paused bool) {
+	if ps, ok := s.mic.(PausableCaptureSession); ok {
+		ps.SetPaused(paused)
+	}
+	if ps, ok := s.speaker.(PausableCaptureSession); ok {
+		ps.SetPaused(paused)
+	}
+}
+
+func (s *darwinCaptureSession) PeakAmplitudeSinceLastCheck() int16 {
+	var peak int16
+	if am, ok := s.mic.(ActivityMonitor); ok {
+		peak = am.PeakAmplitudeSinceLastCheck()
+	}
+	if am, ok := s.speaker.(ActivityMonitor); ok {
+		if sp := am.PeakAmplitudeSinceLastCheck(); sp > peak {
+			peak = sp
+		}
+	}
+	return peak
+}
+
 func (s *darwinCaptureSession) Stop() ([]int16, []int16, error) {
 	micSamples, micErr := s.mic.Stop()
 	spkSamples, spkErr := s.speaker.Stop()
@@ -169,15 +191,29 @@ type audioQueueStream struct {
 	token   uintptr
 	queue   uintptr
 	stopped atomic.Bool
+	paused  atomic.Bool
 	mu      sync.Mutex
 	samples []int16
+	peak    peakTracker
+}
+
+func (s *audioQueueStream) SetPaused(paused bool) {
+	s.paused.Store(paused)
+}
+
+func (s *audioQueueStream) PeakAmplitudeSinceLastCheck() int16 {
+	return s.peak.SwapReset()
 }
 
 func (s *audioQueueStream) appendPCM16(raw []byte) {
+	if s.paused.Load() {
+		return
+	}
 	n := len(raw) / 2
 	if n <= 0 {
 		return
 	}
+	s.peak.ObservePCM16LE(raw[:n*2])
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if len(s.samples)+n > maxDarwinCaptureBytes/2 {

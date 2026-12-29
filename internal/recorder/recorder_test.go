@@ -34,7 +34,7 @@ func (f *fakeCaptureSession) Stop() ([]int16, []int16, error) {
 
 type fakeCaptureDriver struct {
 	mu          sync.Mutex
-	session     *fakeCaptureSession
+	session     CaptureSession
 	startErr    error
 	lastRate    int
 	startCalled int
@@ -225,7 +225,7 @@ func TestService_StartStopRecording_StandaloneAndEventLinked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("StartRecording() error = %v", err)
 	}
-	wantAsset := "assets/audio/2026-11-29T14-30-00.wav"
+	wantAsset := "assets/audio/2026-11-29T14-30-00.flac"
 	if !st.Active || st.AssetPath != wantAsset || st.EventPath != eventPath {
 		t.Fatalf("StartRecording() status = %+v, want active with asset %q and event %q", st, wantAsset, eventPath)
 	}
@@ -259,17 +259,17 @@ func TestService_StartStopRecording_StandaloneAndEventLinked(t *testing.T) {
 	if res.Duration != 5*time.Minute {
 		t.Fatalf("res.Duration = %v, want 5m", res.Duration)
 	}
-	if res.SampleCount != 4 || res.SizeBytes != 44+4*4 {
-		t.Fatalf("res sample/size = (%d, %d), want (4, 60)", res.SampleCount, res.SizeBytes)
+	if res.SampleCount != 4 || res.SizeBytes <= 0 {
+		t.Fatalf("res sample/size = (%d, %d), want (4, >0)", res.SampleCount, res.SizeBytes)
 	}
 
-	// Verify WAV file was persisted in MindFS.
-	wavBytes, err := fs.ReadFile(ctx, wantAsset)
+	// Verify FLAC file was persisted in MindFS.
+	flacBytes, err := fs.ReadFile(ctx, wantAsset)
 	if err != nil {
 		t.Fatalf("ReadFile(%q) error = %v", wantAsset, err)
 	}
-	if len(wavBytes) != 60 || string(wavBytes[:4]) != "RIFF" {
-		t.Fatalf("persisted WAV invalid: len=%d", len(wavBytes))
+	if len(flacBytes) != res.SizeBytes || string(flacBytes[:4]) != "fLaC" {
+		t.Fatalf("persisted FLAC invalid: len=%d", len(flacBytes))
 	}
 
 	// Verify Event frontmatter was updated with audio wikilink.
@@ -277,7 +277,7 @@ func TestService_StartStopRecording_StandaloneAndEventLinked(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(%q) error = %v", eventPath, err)
 	}
-	wantAudioLine := `audio: "[[assets/audio/2026-11-29T14-30-00.wav]]"`
+	wantAudioLine := `audio: "[[assets/audio/2026-11-29T14-30-00.flac]]"`
 	if !strings.Contains(string(updatedEvent), wantAudioLine) {
 		t.Fatalf("event frontmatter missing %q:\n%s", wantAudioLine, string(updatedEvent))
 	}
@@ -624,8 +624,8 @@ func TestService_UsesClockLocalTimezoneForAudioFilename(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.AssetPath != "assets/audio/2026-12-11T16-45-00.wav" {
-		t.Fatalf("AssetPath = %q, want assets/audio/2026-12-11T16-45-00.wav", st.AssetPath)
+	if st.AssetPath != "assets/audio/2026-12-11T16-45-00.flac" {
+		t.Fatalf("AssetPath = %q, want assets/audio/2026-12-11T16-45-00.flac", st.AssetPath)
 	}
 	_, _ = svc.StopRecording(ctx)
 }
@@ -667,7 +667,11 @@ func TestService_RespectsProcessingOptions(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		wavBytes, err := fs.ReadFile(ctx, res.AssetPath)
+		savedBytes, err := fs.ReadFile(ctx, res.AssetPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		wavBytes, err := DecodeFLACToWAV(savedBytes)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -688,5 +692,377 @@ func TestService_RespectsProcessingOptions(t *testing.T) {
 	cleanRMS := rmsRange(cleanMic, evalStart, len(cleanMic))
 	if cleanRMS >= rawRMS*0.25 {
 		t.Fatalf("expected Service with AEC enabled to suppress echo (rawRMS=%.1f cleanRMS=%.1f)", rawRMS, cleanRMS)
+	}
+}
+
+type fakeActivityCaptureSession struct {
+	fakeCaptureSession
+	peak atomicInt16
+}
+
+type atomicInt16 struct {
+	mu  sync.Mutex
+	val int16
+}
+
+func (a *atomicInt16) Set(v int16) {
+	a.mu.Lock()
+	a.val = v
+	a.mu.Unlock()
+}
+
+func (a *atomicInt16) Swap(v int16) int16 {
+	a.mu.Lock()
+	old := a.val
+	a.val = v
+	a.mu.Unlock()
+	return old
+}
+
+func (f *fakeActivityCaptureSession) PeakAmplitudeSinceLastCheck() int16 {
+	return f.peak.Swap(0)
+}
+
+type fakeSleepObserver struct {
+	mu       sync.Mutex
+	handlers []func()
+}
+
+func (f *fakeSleepObserver) SubscribeSleep(handler func()) func() {
+	f.mu.Lock()
+	idx := len(f.handlers)
+	f.handlers = append(f.handlers, handler)
+	f.mu.Unlock()
+	return func() {
+		f.mu.Lock()
+		f.handlers[idx] = nil
+		f.mu.Unlock()
+	}
+}
+
+func (f *fakeSleepObserver) TriggerSleep() {
+	f.mu.Lock()
+	hs := append([]func(){}, f.handlers...)
+	f.mu.Unlock()
+	for _, h := range hs {
+		if h != nil {
+			h()
+		}
+	}
+}
+
+func waitForAutoStop(t *testing.T, ch <-chan AutoStopEvent) AutoStopEvent {
+	t.Helper()
+	select {
+	case ev := <-ch:
+		return ev
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for recorder:auto_stopped")
+		return AutoStopEvent{}
+	}
+}
+
+func TestService_AutoStopsOnSystemSleep(t *testing.T) {
+	sess := &fakeCaptureSession{mic: []int16{100, 200}, speaker: []int16{100, 200}}
+	driver := &fakeCaptureDriver{session: sess}
+	deps, fs, _, bus := newTestDeps(t, driver)
+	sleepObs := &fakeSleepObserver{}
+	deps.SleepObserver = sleepObs
+	deps.WatchdogInterval = 10 * time.Millisecond
+
+	svc, err := NewService(deps)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	autoStopped := make(chan AutoStopEvent, 1)
+	unsub := bus.Subscribe(TopicRecorderAutoStopped, func(payload any) {
+		autoStopped <- payload.(AutoStopEvent)
+	})
+	defer unsub()
+
+	if _, err := svc.StartRecording(context.Background(), ""); err != nil {
+		t.Fatalf("StartRecording() error = %v", err)
+	}
+
+	sleepObs.TriggerSleep()
+	ev := waitForAutoStop(t, autoStopped)
+	if ev.Reason != AutoStopReasonSleep {
+		t.Fatalf("Reason = %q, want %q", ev.Reason, AutoStopReasonSleep)
+	}
+	if svc.Status().Active {
+		t.Fatalf("expected recording to be inactive after sleep auto-stop")
+	}
+	if _, err := fs.ReadFile(context.Background(), ev.Result.AssetPath); err != nil {
+		t.Fatalf("expected saved WAV at %q, err=%v", ev.Result.AssetPath, err)
+	}
+}
+
+func TestService_AutoStopsOnLowDiskSpace(t *testing.T) {
+	sess := &fakeCaptureSession{mic: []int16{100, 200}, speaker: []int16{100, 200}}
+	driver := &fakeCaptureDriver{session: sess}
+	deps, _, _, bus := newTestDeps(t, driver)
+	deps.WatchdogInterval = 10 * time.Millisecond
+	deps.DiskSpaceChecker = func(context.Context) (uint64, error) {
+		return 10 * 1024 * 1024, nil // 10 MiB < MinFreeDiskBytes
+	}
+
+	svc, err := NewService(deps)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	autoStopped := make(chan AutoStopEvent, 1)
+	unsub := bus.Subscribe(TopicRecorderAutoStopped, func(payload any) {
+		autoStopped <- payload.(AutoStopEvent)
+	})
+	defer unsub()
+
+	if _, err := svc.StartRecording(context.Background(), ""); err != nil {
+		t.Fatalf("StartRecording() error = %v", err)
+	}
+
+	ev := waitForAutoStop(t, autoStopped)
+	if ev.Reason != AutoStopReasonLowDiskSpace {
+		t.Fatalf("Reason = %q, want %q", ev.Reason, AutoStopReasonLowDiskSpace)
+	}
+	if svc.Status().Active {
+		t.Fatalf("expected recording to be inactive after low disk space auto-stop")
+	}
+}
+
+func TestService_AutoStopsOnMaxDuration(t *testing.T) {
+	sess := &fakeCaptureSession{mic: []int16{100, 200}, speaker: []int16{100, 200}}
+	driver := &fakeCaptureDriver{session: sess}
+	deps, _, clk, bus := newTestDeps(t, driver)
+	deps.WatchdogInterval = 10 * time.Millisecond
+	opts := DefaultProcessingOptions()
+	opts.MaxDurationMinutes = 60
+	deps.Processing = &opts
+
+	svc, err := NewService(deps)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	autoStopped := make(chan AutoStopEvent, 1)
+	unsub := bus.Subscribe(TopicRecorderAutoStopped, func(payload any) {
+		autoStopped <- payload.(AutoStopEvent)
+	})
+	defer unsub()
+
+	if _, err := svc.StartRecording(context.Background(), ""); err != nil {
+		t.Fatalf("StartRecording() error = %v", err)
+	}
+
+	clk.Advance(60*time.Minute + time.Second)
+	ev := waitForAutoStop(t, autoStopped)
+	if ev.Reason != AutoStopReasonMaxDuration {
+		t.Fatalf("Reason = %q, want %q", ev.Reason, AutoStopReasonMaxDuration)
+	}
+}
+
+func TestService_SilenceDetectionPromptsAndKeepRecordingCancels(t *testing.T) {
+	sess := &fakeActivityCaptureSession{
+		fakeCaptureSession: fakeCaptureSession{mic: []int16{100}, speaker: []int16{100}},
+	}
+	driver := &fakeCaptureDriver{session: sess}
+	deps, _, clk, bus := newTestDeps(t, driver)
+	deps.WatchdogInterval = 10 * time.Millisecond
+	deps.SilencePromptDuration = 60 * time.Second
+	opts := DefaultProcessingOptions()
+	opts.SilenceTimeoutMinutes = 5
+	deps.Processing = &opts
+
+	svc, err := NewService(deps)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	prompts := make(chan SilencePromptEvent, 10)
+	unsubPrompt := bus.Subscribe(TopicRecorderSilencePrompt, func(payload any) {
+		prompts <- payload.(SilencePromptEvent)
+	})
+	defer unsubPrompt()
+
+	autoStopped := make(chan AutoStopEvent, 1)
+	unsubStop := bus.Subscribe(TopicRecorderAutoStopped, func(payload any) {
+		autoStopped <- payload.(AutoStopEvent)
+	})
+	defer unsubStop()
+
+	if _, err := svc.StartRecording(context.Background(), ""); err != nil {
+		t.Fatalf("StartRecording() error = %v", err)
+	}
+
+	// Advance past 5 minutes of silence -> prompt should appear.
+	clk.Advance(5*time.Minute + time.Second)
+	var gotPrompt SilencePromptEvent
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		select {
+		case p := <-prompts:
+			if p.Active {
+				gotPrompt = p
+				goto prompted
+			}
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	t.Fatal("timed out waiting for silence prompt")
+prompted:
+	if gotPrompt.SilenceMinutes != 5 || gotPrompt.RemainingSeconds <= 0 {
+		t.Fatalf("unexpected prompt: %+v", gotPrompt)
+	}
+
+	// User clicks Keep Recording -> prompt clears and recording stays active.
+	svc.KeepRecording()
+	cleared := false
+	deadline = time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) && !cleared {
+		select {
+		case p := <-prompts:
+			if !p.Active {
+				cleared = true
+			}
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if !cleared {
+		t.Fatal("expected silence prompt to clear after KeepRecording")
+	}
+	if !svc.Status().Active {
+		t.Fatal("expected recording to remain active after KeepRecording")
+	}
+
+	// Advance another 5 minutes of silence, then past the 60s countdown -> auto-stops.
+	clk.Advance(5*time.Minute + time.Second)
+	deadline = time.Now().Add(2 * time.Second)
+	rePrompted := false
+	for time.Now().Before(deadline) && !rePrompted {
+		select {
+		case p := <-prompts:
+			if p.Active {
+				rePrompted = true
+			}
+		case <-time.After(20 * time.Millisecond):
+		}
+	}
+	if !rePrompted {
+		t.Fatal("expected second silence prompt after another 5 minutes of silence")
+	}
+
+	clk.Advance(61 * time.Second)
+	ev := waitForAutoStop(t, autoStopped)
+	if ev.Reason != AutoStopReasonSilence {
+		t.Fatalf("Reason = %q, want %q", ev.Reason, AutoStopReasonSilence)
+	}
+}
+
+type fakePausableActivitySession struct {
+	fakeActivityCaptureSession
+	mu          sync.Mutex
+	pausedCalls []bool
+}
+
+func (f *fakePausableActivitySession) SetPaused(paused bool) {
+	f.mu.Lock()
+	f.pausedCalls = append(f.pausedCalls, paused)
+	f.mu.Unlock()
+}
+
+func TestService_PauseAndResumeSkipsWatchdogCountdownsAndExcludesPausedDuration(t *testing.T) {
+	sess := &fakePausableActivitySession{
+		fakeActivityCaptureSession: fakeActivityCaptureSession{
+			fakeCaptureSession: fakeCaptureSession{mic: []int16{100}, speaker: []int16{100}},
+		},
+	}
+	driver := &fakeCaptureDriver{session: sess}
+	deps, _, clk, bus := newTestDeps(t, driver)
+	deps.WatchdogInterval = 10 * time.Millisecond
+	deps.SilencePromptDuration = 60 * time.Second
+	opts := DefaultProcessingOptions()
+	opts.SilenceTimeoutMinutes = 5
+	opts.MaxDurationMinutes = 10
+	deps.Processing = &opts
+
+	svc, err := NewService(deps)
+	if err != nil {
+		t.Fatalf("NewService() error = %v", err)
+	}
+
+	// Pause when idle returns ErrNotRecording.
+	if _, err := svc.PauseRecording(context.Background()); !errors.Is(err, ErrNotRecording) {
+		t.Fatalf("PauseRecording(idle) = %v, want ErrNotRecording", err)
+	}
+
+	prompts := make(chan SilencePromptEvent, 10)
+	unsubPrompt := bus.Subscribe(TopicRecorderSilencePrompt, func(payload any) {
+		prompts <- payload.(SilencePromptEvent)
+	})
+	defer unsubPrompt()
+
+	autoStopped := make(chan AutoStopEvent, 1)
+	unsubStop := bus.Subscribe(TopicRecorderAutoStopped, func(payload any) {
+		autoStopped <- payload.(AutoStopEvent)
+	})
+	defer unsubStop()
+
+	if _, err := svc.StartRecording(context.Background(), ""); err != nil {
+		t.Fatalf("StartRecording() error = %v", err)
+	}
+
+	// Record actively for 2 minutes, then pause.
+	clk.Advance(2 * time.Minute)
+	st, err := svc.PauseRecording(context.Background())
+	if err != nil {
+		t.Fatalf("PauseRecording() error = %v", err)
+	}
+	if !st.Paused || !svc.Status().Paused {
+		t.Fatalf("expected Paused=true, got st=%+v status=%+v", st, svc.Status())
+	}
+
+	// Advance 30 minutes while paused -> neither silence prompt nor 10-min max duration should fire!
+	clk.Advance(30 * time.Minute)
+	time.Sleep(50 * time.Millisecond)
+
+	select {
+	case p := <-prompts:
+		if p.Active {
+			t.Fatalf("did not expect silence prompt while paused, got %+v", p)
+		}
+	default:
+	}
+	select {
+	case ev := <-autoStopped:
+		t.Fatalf("did not expect auto-stop while paused, got %+v", ev)
+	default:
+	}
+	if !svc.Status().Active {
+		t.Fatal("expected recording to remain active while paused")
+	}
+
+	// Resume and record for 1 more minute, then stop. Total active duration should be 3 minutes.
+	resumed, err := svc.ResumeRecording(context.Background())
+	if err != nil {
+		t.Fatalf("ResumeRecording() error = %v", err)
+	}
+	if resumed.Paused || svc.Status().Paused {
+		t.Fatalf("expected Paused=false after resume, got %+v", resumed)
+	}
+
+	clk.Advance(1 * time.Minute)
+	res, err := svc.StopRecording(context.Background())
+	if err != nil {
+		t.Fatalf("StopRecording() error = %v", err)
+	}
+	if res.Duration != 3*time.Minute {
+		t.Fatalf("Duration = %v, want %v (30m paused should be excluded)", res.Duration, 3*time.Minute)
+	}
+	sess.mu.Lock()
+	calls := append([]bool(nil), sess.pausedCalls...)
+	sess.mu.Unlock()
+	if len(calls) != 2 || !calls[0] || calls[1] {
+		t.Fatalf("expected SetPaused(true), SetPaused(false), got %+v", calls)
 	}
 }

@@ -1,6 +1,6 @@
 module github.com/darin/braindump
 
-go 1.26.0
+go 1.27
 
 require (
 	cloud.google.com/go/storage v1.69.0
@@ -15,6 +15,7 @@ require (
 	github.com/go-git/go-git/v5 v5.19.3
 	github.com/klauspost/compress v1.20.3
 	github.com/tetratelabs/wazero v1.12.0
+	github.com/tphakala/go-flac v1.5.0
 	github.com/wailsapp/wails/v3 v3.1.0
 	github.com/zalando/go-keyring v0.2.8
 	gocloud.dev v0.49.0
@@ -99,6 +100,7 @@ require (
 	github.com/sergi/go-diff v1.4.0 // indirect
 	github.com/skeema/knownhosts v1.3.2 // indirect
 	github.com/spiffe/go-spiffe/v2 v2.9.0 // indirect
+	github.com/tphakala/simd v1.16.0 // indirect
 	github.com/xanzy/ssh-agent v0.3.3 // indirect
 	github.com/zeebo/xxh3 v1.1.0 // indirect
 	go.opentelemetry.io/auto/sdk v1.2.1 // indirect

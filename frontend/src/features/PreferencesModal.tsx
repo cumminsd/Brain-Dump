@@ -62,7 +62,7 @@ const EXTERNAL_APP_CATEGORIES: Array<{ key: string; label: string }> = [
   { key: "excel", label: "Excel (.xlsx, .xls, .csv)" },
   { key: "pdf", label: "PDF (.pdf)" },
   { key: "images", label: "Images (.png, .jpg, .gif, .webp)" },
-  { key: "audio", label: "Audio (.wav, .mp3, .m4a, .opus)" },
+  { key: "audio", label: "Audio (.flac, .wav, .mp3, .m4a, .opus)" },
   { key: "html", label: "HTML (.html, .htm)" },
 ];
 
@@ -325,6 +325,8 @@ const CLOUD_STT_MODEL_SUGGESTIONS: Record<string, string[]> = {
 export interface AudioProcessingSettings {
   echoCancellation: boolean;
   residualEchoSuppression: boolean;
+  silenceTimeoutMinutes?: number;
+  maxDurationMinutes?: number;
 }
 
 export type CanonicalSettingsGroupId =
@@ -1622,6 +1624,58 @@ export function PreferencesModal({
                     <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
                       Suppresses remaining room reverb and speaker distortion after linear echo cancellation.
                     </span>
+                  </span>
+                </label>
+
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px", marginTop: "6px" }}>
+                  <span style={{ fontWeight: 600 }}>Silence auto-stop</span>
+                  <select
+                    aria-label="Silence auto-stop"
+                    value={audioSettings.silenceTimeoutMinutes ?? 5}
+                    disabled={!onSaveAudioSettings}
+                    onChange={(e) => {
+                      if (!onSaveAudioSettings) return;
+                      void onSaveAudioSettings({
+                        ...audioSettings,
+                        silenceTimeoutMinutes: Number(e.target.value),
+                      });
+                    }}
+                    style={FIELD_STYLE}
+                  >
+                    <option value={0}>Off</option>
+                    <option value={3}>3 minutes</option>
+                    <option value={5}>5 minutes (default)</option>
+                    <option value={10}>10 minutes</option>
+                    <option value={15}>15 minutes</option>
+                  </select>
+                  <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                    Prompts for confirmation after sustained silence on both mic and speaker, then stops if there is no response.
+                  </span>
+                </label>
+
+                <label style={{ display: "flex", flexDirection: "column", gap: "4px" }}>
+                  <span style={{ fontWeight: 600 }}>Maximum recording duration</span>
+                  <select
+                    aria-label="Maximum recording duration"
+                    value={audioSettings.maxDurationMinutes ?? 240}
+                    disabled={!onSaveAudioSettings}
+                    onChange={(e) => {
+                      if (!onSaveAudioSettings) return;
+                      void onSaveAudioSettings({
+                        ...audioSettings,
+                        maxDurationMinutes: Number(e.target.value),
+                      });
+                    }}
+                    style={FIELD_STYLE}
+                  >
+                    <option value={0}>Unlimited</option>
+                    <option value={60}>1 hour</option>
+                    <option value={120}>2 hours</option>
+                    <option value={240}>4 hours (default)</option>
+                    <option value={480}>8 hours</option>
+                  </select>
+                  <span style={{ fontSize: "11px", color: "var(--bd-text-muted, #9da5b4)" }}>
+                    OS sleep/suspend and low disk space (&lt; 250 MB free) safeguards are always active.
                   </span>
                 </label>
               </div>

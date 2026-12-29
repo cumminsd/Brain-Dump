@@ -14,8 +14,8 @@ import (
 
 const (
 	// WhisperModelsSubdir stores GGML Whisper models alongside semantic search models.
-	WhisperModelsSubdir     = "whisper"
-	maxWhisperModelBytes    = 2 << 30 // 2 GiB safety cap
+	WhisperModelsSubdir  = "whisper"
+	maxWhisperModelBytes = 2 << 30 // 2 GiB safety cap
 )
 
 // WhisperModelSpec describes a curated GGML Whisper model for local whisper.cpp.

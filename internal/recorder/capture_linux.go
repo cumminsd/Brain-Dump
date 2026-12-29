@@ -134,8 +134,9 @@ func (d *OSCaptureDriver) StartCapture(ctx context.Context, sampleRate int) (Cap
 	// recording continues after StartRecording returns.
 	sessionCtx, cancel := context.WithCancel(context.Background())
 
-	micWriter := &limitedFileWriter{file: micFile, limit: maxCapturePCMBytes}
-	spkWriter := &limitedFileWriter{file: spkFile, limit: maxCapturePCMBytes}
+	peak := &peakTracker{}
+	micWriter := &limitedFileWriter{file: micFile, limit: maxCapturePCMBytes, peak: peak}
+	spkWriter := &limitedFileWriter{file: spkFile, limit: maxCapturePCMBytes, peak: peak}
 	micErrBuf := &cappedBuffer{limit: maxCaptureStderrBytes}
 	spkErrBuf := &cappedBuffer{limit: maxCaptureStderrBytes}
 
@@ -165,6 +166,9 @@ func (d *OSCaptureDriver) StartCapture(ctx context.Context, sampleRate int) (Cap
 		spkFile:     spkFile,
 		micErrBuf:   micErrBuf,
 		spkErrBuf:   spkErrBuf,
+		peak:        peak,
+		micWriter:   micWriter,
+		spkWriter:   spkWriter,
 	}, nil
 }
 
@@ -205,6 +209,25 @@ type linuxCaptureSession struct {
 	spkFile     *os.File
 	micErrBuf   *cappedBuffer
 	spkErrBuf   *cappedBuffer
+	peak        *peakTracker
+	micWriter   *limitedFileWriter
+	spkWriter   *limitedFileWriter
+}
+
+func (s *linuxCaptureSession) SetPaused(paused bool) {
+	if s.micWriter != nil {
+		s.micWriter.SetPaused(paused)
+	}
+	if s.spkWriter != nil {
+		s.spkWriter.SetPaused(paused)
+	}
+}
+
+func (s *linuxCaptureSession) PeakAmplitudeSinceLastCheck() int16 {
+	if s.peak == nil {
+		return 0
+	}
+	return s.peak.SwapReset()
 }
 
 func (s *linuxCaptureSession) cleanupLocked() {
@@ -382,11 +405,25 @@ type limitedFileWriter struct {
 	file    *os.File
 	written int64
 	limit   int64
+	peak    *peakTracker
+	paused  bool
+}
+
+func (w *limitedFileWriter) SetPaused(paused bool) {
+	w.mu.Lock()
+	w.paused = paused
+	w.mu.Unlock()
 }
 
 func (w *limitedFileWriter) Write(p []byte) (int, error) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
+	if w.paused {
+		return len(p), nil
+	}
+	if w.peak != nil && len(p) >= 2 {
+		w.peak.ObservePCM16LE(p)
+	}
 	if w.limit > 0 && w.written >= w.limit {
 		return 0, fmt.Errorf("recorder: capture exceeded max buffer limit (%d bytes)", w.limit)
 	}

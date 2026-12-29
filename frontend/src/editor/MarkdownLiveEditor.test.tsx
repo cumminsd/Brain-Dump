@@ -1507,4 +1507,82 @@ describe("MarkdownLiveEditor & HighlightToolbar — React 19 Integration", () =>
     expect(overscroll?.style.height).toBe("50vh");
     expect(container.querySelector(".cm-content")).not.toContainElement(overscroll);
   });
+
+  it("renders Pause and Resume button next to Stop Recording in the event header", async () => {
+    const onToggleRecording = vi.fn();
+    const onTogglePauseRecording = vi.fn();
+    const { rerender } = render(
+      <MarkdownLiveEditor
+        value={"# Standup"}
+        onChange={vi.fn()}
+        isEvent={true}
+        recordingState="this-event"
+        recordingPaused={false}
+        recordingElapsedSeconds={12}
+        onToggleRecording={onToggleRecording}
+        onTogglePauseRecording={onTogglePauseRecording}
+      />,
+    );
+
+    expect(screen.getByRole("button", { name: "Stop Recording" })).toHaveTextContent("Stop (00:12)");
+    const pauseBtn = screen.getByRole("button", { name: "Pause Recording" });
+    expect(pauseBtn).toHaveTextContent("Pause");
+    fireEvent.click(pauseBtn);
+    await waitFor(() => expect(onTogglePauseRecording).toHaveBeenCalledTimes(1));
+
+    rerender(
+      <MarkdownLiveEditor
+        value={"# Standup"}
+        onChange={vi.fn()}
+        isEvent={true}
+        recordingState="this-event"
+        recordingPaused={true}
+        recordingElapsedSeconds={12}
+        onToggleRecording={onToggleRecording}
+        onTogglePauseRecording={onTogglePauseRecording}
+      />,
+    );
+
+    const resumeBtn = screen.getByRole("button", { name: "Resume Recording" });
+    expect(resumeBtn).toHaveTextContent("Resume");
+    fireEvent.click(resumeBtn);
+    await waitFor(() => expect(onTogglePauseRecording).toHaveBeenCalledTimes(2));
+  });
+
+  it("renders Export As selector on event recordings and invokes onExportRecording", async () => {
+    const onExportRecording = vi.fn().mockResolvedValue(undefined);
+    render(
+      <MarkdownLiveEditor
+        value={'---\naudio: "[[assets/audio/standup.flac]]"\n---\n# Standup'}
+        onChange={vi.fn()}
+        isEvent={true}
+        audioExportFormats={["wav", "mp3"]}
+        onExportRecording={onExportRecording}
+      />,
+    );
+
+    const exportSelect = screen.getByLabelText("Export standup.flac as");
+    expect(exportSelect).toHaveClass("bd-btn");
+    fireEvent.change(exportSelect, { target: { value: "wav" } });
+    await waitFor(() => {
+      expect(onExportRecording).toHaveBeenCalledWith("assets/audio/standup.flac", "wav");
+    });
+  });
+
+  it("loads audio URL and renders playback player when Play is clicked on an event recording", async () => {
+    const onLoadRecordingUrl = vi.fn().mockResolvedValue("data:audio/flac;base64,ZmxhYw==");
+    render(
+      <MarkdownLiveEditor
+        value={'---\naudio: "[[assets/audio/standup.flac]]"\n---\n# Standup'}
+        onChange={vi.fn()}
+        isEvent={true}
+        onLoadRecordingUrl={onLoadRecordingUrl}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Play standup.flac" }));
+    await waitFor(() => expect(onLoadRecordingUrl).toHaveBeenCalledWith("assets/audio/standup.flac"));
+    const audioEl = await screen.findByLabelText("Playback standup.flac");
+    expect(audioEl).toHaveAttribute("src", "data:audio/flac;base64,ZmxhYw==");
+  });
 });

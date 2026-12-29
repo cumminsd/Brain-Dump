@@ -35,6 +35,8 @@ export interface AISettingsDTO {
     "hasSavedApiKey": boolean;
     "echoCancellation"?: boolean | null;
     "residualEchoSuppression"?: boolean | null;
+    "silenceTimeoutMinutes"?: number | null;
+    "maxDurationMinutes"?: number | null;
 }
 
 /**

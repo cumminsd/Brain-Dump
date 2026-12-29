@@ -148,7 +148,7 @@ describe("MigrationWizardModal", () => {
     expect(screen.getByRole("dialog", { name: /Import Obsidian Vault/i })).toBeInTheDocument();
     const dialog = screen.getByRole("dialog", { name: /Import Obsidian Vault/i });
     expect(dialog.style.resize).toBe("both");
-    expect(dialog.style.width).toContain("960px");
+    expect(dialog.style.width).toBe("960px");
 
     fireEvent.click(screen.getByRole("button", { name: /Scan Vault \(Dry Run\)/i }));
     expect(onPreview).not.toHaveBeenCalled();

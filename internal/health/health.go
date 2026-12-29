@@ -20,8 +20,8 @@ const (
 type FixKind string
 
 const (
-	FixMergeNote          FixKind = "merge_note"
-	FixRewriteLinkTarget  FixKind = "rewrite_link_target"
+	FixMergeNote         FixKind = "merge_note"
+	FixRewriteLinkTarget FixKind = "rewrite_link_target"
 )
 
 // UnresolvedLinkRef summarizes links pointing to a target path that does not exist on disk.

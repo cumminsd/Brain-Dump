@@ -1351,7 +1351,8 @@ describe("WorkspaceLayout — Dockview Multi-Pane Shell, Pinning, Tear-Out, Re-D
     expect(screen.queryByRole("button", { name: /Close Unpinned Tabs/i })).toBeNull();
 
     const tabEl = screen.getByTestId("workspace-tab-notes/A-Very-Long-Note-Title-That-Should-Truncate.md");
-    expect(tabEl.style.flex).toContain("1 1 0");
+    expect(tabEl.style.flexGrow).toBe("1");
+    expect(tabEl.style.flexShrink).toBe("1");
     expect(tabEl.style.minWidth).toBe("48px");
     const titleBtn = within(tabEl).getByRole("button", {
       name: /^A Very Long Note Title That Should Truncate$/i,

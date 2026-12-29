@@ -83,8 +83,8 @@ func TestMindService_ListMindsSkipsConsolidatedDotBraindumpDir(t *testing.T) {
 	}
 
 	svc, err := mind.NewService(mind.Dependencies{
-		Clock:    system.NewRealClock(),
-		EventBus: testkit.NewInMemoryEventBus(),
+		Clock:       system.NewRealClock(),
+		EventBus:    testkit.NewInMemoryEventBus(),
 		SecretStore: testkit.NewFakeSecretStore(nil),
 		MindFSFactory: func(rootDir string) (ports.MindFS, error) {
 			return localfs.NewSandboxedMindFS(rootDir)

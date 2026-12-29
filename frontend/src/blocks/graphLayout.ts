@@ -124,7 +124,7 @@ export function renderGraphSpecToSvg(spec: GraphSpec, isDark: boolean): string {
     includePoint(x + pos.width + 8, y + pos.height + 8);
 
     const shape = meta?.shape ?? "rounded";
-    let shapeEl = "";
+    let shapeEl: string;
     if (shape === "circle") {
       const r = Math.min(pos.width, pos.height) / 2;
       shapeEl = `<circle cx="${pos.x.toFixed(1)}" cy="${pos.y.toFixed(1)}" r="${r.toFixed(1)}" fill="${nodeFill}" stroke="${nodeStroke}" stroke-width="1.5" />`;

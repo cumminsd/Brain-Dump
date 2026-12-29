@@ -79,9 +79,9 @@ export function hsvToHex(h: number, s: number, v: number): string {
   const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
   const m = val - c;
 
-  let r1 = 0;
-  let g1 = 0;
-  let b1 = 0;
+  let r1: number;
+  let g1: number;
+  let b1: number;
   if (hue < 60) [r1, g1, b1] = [c, x, 0];
   else if (hue < 120) [r1, g1, b1] = [x, c, 0];
   else if (hue < 180) [r1, g1, b1] = [0, c, x];
@@ -118,9 +118,9 @@ function hslToHex(h: number, sPct: number, lPct: number): string {
   const c = (1 - Math.abs(2 * l - 1)) * s;
   const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
   const m = l - c / 2;
-  let r1 = 0;
-  let g1 = 0;
-  let b1 = 0;
+  let r1: number;
+  let g1: number;
+  let b1: number;
   if (hue < 60) [r1, g1, b1] = [c, x, 0];
   else if (hue < 120) [r1, g1, b1] = [x, c, 0];
   else if (hue < 180) [r1, g1, b1] = [0, c, x];

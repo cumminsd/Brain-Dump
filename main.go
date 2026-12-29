@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/ed25519"
 	"embed"
@@ -809,7 +810,33 @@ func main() {
 	waitGroupWithTimeout(&updateWG, 1*time.Second)
 }
 
-func newMindAssetHandler(fsHandler http.Handler, ws *bootstrap.WorkspaceService) http.Handler {
+type mindAssetReader interface {
+	ReadHTMLAssetBytes(ctx context.Context, relPath string) ([]byte, error)
+	ReadAudioAssetBytes(ctx context.Context, relPath string) ([]byte, error)
+}
+
+func audioContentType(relPath string) string {
+	switch strings.ToLower(filepath.Ext(strings.TrimSpace(relPath))) {
+	case ".flac":
+		return "audio/flac"
+	case ".wav":
+		return "audio/wav"
+	case ".mp3":
+		return "audio/mpeg"
+	case ".ogg", ".opus":
+		return "audio/ogg"
+	case ".m4a":
+		return "audio/mp4"
+	case ".aac":
+		return "audio/aac"
+	case ".webm":
+		return "audio/webm"
+	default:
+		return "application/octet-stream"
+	}
+}
+
+func newMindAssetHandler(fsHandler http.Handler, ws mindAssetReader) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet && r.URL.Path == "/__mind_html__" {
 			relPath := r.URL.Query().Get("path")
@@ -822,6 +849,19 @@ func newMindAssetHandler(fsHandler http.Handler, ws *bootstrap.WorkspaceService)
 			w.Header().Set("X-Content-Type-Options", "nosniff")
 			w.Header().Set("Cache-Control", "no-store")
 			_, _ = w.Write(data)
+			return
+		}
+		if r.Method == http.MethodGet && r.URL.Path == "/__mind_audio__" {
+			relPath := r.URL.Query().Get("path")
+			data, err := ws.ReadAudioAssetBytes(r.Context(), relPath)
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusNotFound)
+				return
+			}
+			w.Header().Set("Content-Type", audioContentType(relPath))
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			w.Header().Set("Cache-Control", "no-store")
+			http.ServeContent(w, r, filepath.Base(relPath), time.Time{}, bytes.NewReader(data))
 			return
 		}
 		fsHandler.ServeHTTP(w, r)

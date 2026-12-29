@@ -49,6 +49,14 @@
   cursor: pointer;
 }
 
+select.bd-btn {
+  box-sizing: border-box;
+  height: 26px;
+  padding-top: 0;
+  padding-bottom: 0;
+  line-height: 24px;
+}
+
 .bd-btn:hover:not(:disabled) {
   background: var(--bd-border-strong, #3e4451);
 }

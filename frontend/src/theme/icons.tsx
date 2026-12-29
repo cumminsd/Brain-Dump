@@ -34,9 +34,11 @@ import {
   MonitorSmartphone,
   NotebookPen,
   Paperclip,
+  Pause,
   Pencil,
   Phone,
   Pin,
+  Play,
   Plus,
   Rows2,
   SlidersHorizontal,
@@ -68,6 +70,8 @@ export type AppIconName =
   | "search"
   | "history"
   | "recorder"
+  | "pause"
+  | "play"
   | "ai"
   | "settings"
   | "folderOpen"
@@ -134,6 +138,8 @@ export const ICON_COMPONENTS: Record<AppIconName, LucideIcon> = {
   search: Search,
   history: History,
   recorder: Mic,
+  pause: Pause,
+  play: Play,
   ai: Sparkles,
   settings: Settings,
   folderOpen: FolderOpen,

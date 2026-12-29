@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"runtime"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 	"unsafe"
@@ -135,6 +136,16 @@ type windowsCaptureSession struct {
 	spkMu      sync.Mutex
 	spkSamples []int16
 	spkErr     error
+	peak       peakTracker
+	paused     atomic.Bool
+}
+
+func (s *windowsCaptureSession) SetPaused(paused bool) {
+	s.paused.Store(paused)
+}
+
+func (s *windowsCaptureSession) PeakAmplitudeSinceLastCheck() int16 {
+	return s.peak.SwapReset()
 }
 
 func (s *windowsCaptureSession) pump(ep wasapiEndpoint, mu *sync.Mutex, dst *[]int16, errOut *error) {
@@ -159,12 +170,16 @@ func (s *windowsCaptureSession) pump(ep wasapiEndpoint, mu *sync.Mutex, dst *[]i
 				if frames == 0 {
 					break
 				}
+				if s.paused.Load() {
+					continue
+				}
 				var converted []int16
 				if silent {
 					outLen := frames * s.sampleRate / max(srcRate, 1)
 					converted = make([]int16, outLen)
 				} else {
 					converted = downmixAndResampleFloat32(samples, channels, srcRate, s.sampleRate)
+					s.peak.ObserveSamples(converted)
 				}
 				mu.Lock()
 				if len(*dst)+len(converted) <= maxWindowsCaptureBytes/2 {

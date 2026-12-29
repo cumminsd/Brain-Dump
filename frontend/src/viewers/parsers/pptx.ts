@@ -926,7 +926,7 @@ export async function parsePptx(data: ArrayBuffer, limits: PptxLimits = {}): Pro
   try {
     zip = await JSZip.loadAsync(data);
   } catch (err) {
-    throw new Error(`Could not read presentation: ${(err as Error).message}`);
+    throw new Error(`Could not read presentation: ${(err as Error).message}`, { cause: err });
   }
 
   const budget = new ByteBudget(maxUncompressedBytes);

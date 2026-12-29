@@ -1,6 +1,7 @@
 package bootstrap_test
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"io"
@@ -3450,5 +3451,44 @@ func TestWorkspaceService_MigratesLegacyMindAIConfigToGlobalProfiles(t *testing.
 	}
 	if len(profilesAgain) != 1 {
 		t.Fatalf("expected idempotent migration (1 profile), got %d", len(profilesAgain))
+	}
+}
+
+func TestWorkspaceService_ReadAudioAssetBytes(t *testing.T) {
+	t.Parallel()
+	ctx := context.Background()
+	c := newTestWorkspaceContainer(t)
+	ws := c.WorkspaceService
+
+	state, err := ws.CreateMind(ctx, "Audio Mind")
+	if err != nil {
+		t.Fatalf("CreateMind: %v", err)
+	}
+	if state.ActiveMind == nil {
+		t.Fatal("expected active mind")
+	}
+
+	want := []byte("fLaC-fake-audio-payload")
+	active := c.MindService.ActiveMind()
+	if err := active.FS.WriteFileAtomic(ctx, "assets/audio/rec.flac", want, ports.WriteScopeUser); err != nil {
+		t.Fatalf("WriteFileAtomic: %v", err)
+	}
+	if _, err := ws.CreateNote(ctx, "notes/secret.md"); err != nil {
+		t.Fatalf("CreateNote: %v", err)
+	}
+
+	got, err := ws.ReadAudioAssetBytes(ctx, "assets/audio/rec.flac")
+	if err != nil {
+		t.Fatalf("ReadAudioAssetBytes: %v", err)
+	}
+	if !bytes.Equal(got, want) {
+		t.Fatalf("got %q, want %q", got, want)
+	}
+
+	if _, err := ws.ReadAudioAssetBytes(ctx, "notes/secret.md"); err == nil {
+		t.Fatal("expected error for non-audio extension")
+	}
+	if _, err := ws.ReadAudioAssetBytes(ctx, "../outside.flac"); err == nil {
+		t.Fatal("expected error for path outside mind")
 	}
 }

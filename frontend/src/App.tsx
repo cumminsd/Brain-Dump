@@ -107,6 +107,13 @@ export interface SystemGateway {
   subscribeUpdateStatus?: (handler: (status: UpdateStatusEvent) => void) => () => void;
   selectDirectory?: (title?: string) => Promise<string | null>;
   selectFile?: (title?: string) => Promise<string | null>;
+  saveFile?: (
+    title: string,
+    defaultFilename: string,
+    initialDir?: string,
+    filterDisplay?: string,
+    filterPattern?: string,
+  ) => Promise<string | null>;
   exportPDF?: (defaultFilename: string, initialDir?: string) => Promise<string | null>;
   openExternalUrl?: (url: string) => void | Promise<void>;
 }
@@ -363,12 +370,27 @@ export interface WorkspaceGateway {
   ) => () => void;
   startRecording?: (eventRelPath: string) => Promise<{ active: boolean; assetPath?: string; eventPath?: string }>;
   stopRecording?: () => Promise<{ assetPath: string; eventPath?: string; duration?: number }>;
+  pauseRecording?: () => Promise<{ active: boolean; paused?: boolean; assetPath?: string; eventPath?: string }>;
+  resumeRecording?: () => Promise<{ active: boolean; paused?: boolean; assetPath?: string; eventPath?: string }>;
+  keepRecording?: () => Promise<void>;
+  subscribeRecorderSilencePrompt?: (
+    handler: (ev: { active: boolean; remainingSeconds?: number; silenceMinutes?: number }) => void,
+  ) => () => void;
+  subscribeRecorderAutoStopped?: (
+    handler: (ev: {
+      reason: string;
+      message: string;
+      result?: { assetPath: string; eventPath?: string; duration?: number };
+    }) => void,
+  ) => () => void;
   getRecordingStatus?: () => Promise<{ active: boolean; assetPath?: string; eventPath?: string; startedAt?: string }>;
   transcribeRecording?: (
     audioRelPath: string,
     eventRelPath: string,
   ) => Promise<{ text: string; provider: string }>;
   deleteEventRecording?: (audioRelPath: string, eventRelPath: string) => Promise<void>;
+  getAudioExportFormats?: () => Promise<string[]>;
+  exportAudio?: (audioRelPath: string, destPath: string, format: string) => Promise<void>;
   getAppSettings?: () => Promise<{
     semanticModelId?: string;
     whisperModelId?: string;
@@ -517,6 +539,12 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [backgroundActivity, setBackgroundActivity] = useState<string | null>(null);
+  const [silencePrompt, setSilencePrompt] = useState<{
+    active: boolean;
+    remainingSeconds: number;
+    silenceMinutes: number;
+  } | null>(null);
+  const [recorderAutoStopNotice, setRecorderAutoStopNotice] = useState<string | null>(null);
   const [workspace, setWorkspace] = useState<WorkspaceState | null>(null);
   const [workspaceLoaded, setWorkspaceLoaded] = useState(!workspaceGateway);
   const [newMindName, setNewMindName] = useState("Personal");
@@ -642,6 +670,7 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   const [aiSettings, setAiSettings] = useState<AISettings | null>(null);
   const [aiProfiles, setAiProfiles] = useState<AIProfile[]>([]);
   const [audioSettings, setAudioSettings] = useState<AudioProcessingSettings | null>(null);
+  const [audioExportFormats, setAudioExportFormats] = useState<string[]>(["wav"]);
   const [startupWarnings, setStartupWarnings] = useState<
     Array<{ code: string; title: string; message: string; path?: string }>
   >([]);
@@ -754,6 +783,16 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
         .catch((err: unknown) => {
           console.error("Failed to refresh audio settings:", err);
         });
+    }
+    if (workspaceGateway.getAudioExportFormats) {
+      workspaceGateway
+        .getAudioExportFormats()
+        .then((formats) => {
+          if (!cancelled && Array.isArray(formats) && formats.length > 0) {
+            setAudioExportFormats(formats);
+          }
+        })
+        .catch(() => {});
     }
     return () => {
       cancelled = true;
@@ -1485,6 +1524,74 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   }, [workspaceGateway]);
 
   useEffect(() => {
+    if (!workspaceGateway?.subscribeRecorderSilencePrompt) {
+      return;
+    }
+    return workspaceGateway.subscribeRecorderSilencePrompt((ev) => {
+      if (ev.active) {
+        setSilencePrompt({
+          active: true,
+          remainingSeconds: ev.remainingSeconds ?? 60,
+          silenceMinutes: ev.silenceMinutes ?? 5,
+        });
+      } else {
+        setSilencePrompt(null);
+      }
+    });
+  }, [workspaceGateway]);
+
+  useEffect(() => {
+    if (!silencePrompt?.active) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setSilencePrompt((prev) => {
+        if (!prev || !prev.active) return prev;
+        if (prev.remainingSeconds <= 1) {
+          return { ...prev, remainingSeconds: 0 };
+        }
+        return { ...prev, remainingSeconds: prev.remainingSeconds - 1 };
+      });
+    }, 1000);
+    return () => window.clearInterval(timer);
+  }, [silencePrompt?.active]);
+
+  useEffect(() => {
+    if (!workspaceGateway?.subscribeRecorderAutoStopped) {
+      return;
+    }
+    return workspaceGateway.subscribeRecorderAutoStopped((ev) => {
+      setSilencePrompt(null);
+      setRecorderStatus({ recording: false, elapsedSeconds: 0 });
+      if (ev.message) {
+        setRecorderAutoStopNotice(ev.message);
+      }
+      if (ev.result?.assetPath) {
+        const backendDurationSec =
+          typeof ev.result.duration === "number" && ev.result.duration > 0
+            ? ev.result.duration >= 1_000_000
+              ? Math.round(ev.result.duration / 1_000_000_000)
+              : Math.round(ev.result.duration)
+            : 0;
+        setLastRecordingResult({
+          audioPath: ev.result.assetPath,
+          eventPath: ev.result.eventPath ?? "",
+          durationSeconds: backendDurationSec,
+        });
+        if (ev.result.eventPath && workspaceGateway.readNote) {
+          void workspaceGateway
+            .readNote(ev.result.eventPath)
+            .then((updated) => {
+              setNoteBuffers((prev) => ({ ...prev, [ev.result!.eventPath!]: updated.content }));
+            })
+            .catch(() => {});
+        }
+      }
+      void refreshWorkspaceFilesAndTodos();
+    });
+  }, [refreshWorkspaceFilesAndTodos, setNoteBuffers, workspaceGateway]);
+
+  useEffect(() => {
     let cancelled = false;
     if (workspaceGateway?.getStartupWarnings) {
       void workspaceGateway
@@ -1615,16 +1722,18 @@ export function App({ gateway, workspaceGateway, initialPanes, pluginRegistry, c
   }, [workspace?.activeMind?.mindId, workspaceGateway]);
 
   useEffect(() => {
-    if (!recorderStatus.recording) {
+    if (!recorderStatus.recording || recorderStatus.paused) {
       return;
     }
     const timer = setInterval(() => {
       setRecorderStatus((prev) =>
-        prev.recording ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 } : prev,
+        prev.recording && !prev.paused
+          ? { ...prev, elapsedSeconds: prev.elapsedSeconds + 1 }
+          : prev,
       );
     }, 1000);
-  return () => clearInterval(timer);
-  }, [recorderStatus.recording]);
+    return () => clearInterval(timer);
+  }, [recorderStatus.paused, recorderStatus.recording]);
 
 function readFileAsArrayBuffer(file: File): Promise<ArrayBuffer> {
   if (typeof file.arrayBuffer === "function") {
@@ -2761,7 +2870,7 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
         });
       } catch (err) {
         const msg = formatUserError(err, "Failed to start recording");
-        throw new Error(msg);
+        throw new Error(msg, { cause: err });
       }
     },
     [workspaceGateway],
@@ -2769,8 +2878,9 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
 
   const handleStopRecording = useCallback(async () => {
     if (!workspaceGateway?.stopRecording) return;
+    setSilencePrompt(null);
     const elapsedBeforeStop = recorderStatus.elapsedSeconds;
-    setRecorderStatus({ recording: false, elapsedSeconds: 0 });
+    setRecorderStatus({ recording: false, paused: false, elapsedSeconds: 0 });
     try {
       const res = await workspaceGateway.stopRecording();
       const backendDurationSec =
@@ -2798,6 +2908,96 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       setError(msg);
     }
   }, [recorderStatus.elapsedSeconds, refreshWorkspaceFilesAndTodos, setNoteBuffers, workspaceGateway]);
+
+  const handlePauseRecording = useCallback(async () => {
+    if (!workspaceGateway?.pauseRecording) return;
+    try {
+      const st = await workspaceGateway.pauseRecording();
+      setSilencePrompt(null);
+      setRecorderStatus((prev) => ({
+        ...prev,
+        recording: st.active,
+        paused: st.paused ?? true,
+      }));
+    } catch (err) {
+      const msg = formatUserError(err, "Failed to pause recording");
+      throw new Error(msg, { cause: err });
+    }
+  }, [workspaceGateway]);
+
+  const handleResumeRecording = useCallback(async () => {
+    if (!workspaceGateway?.resumeRecording) return;
+    try {
+      const st = await workspaceGateway.resumeRecording();
+      setRecorderStatus((prev) => ({
+        ...prev,
+        recording: st.active,
+        paused: st.paused ?? false,
+      }));
+    } catch (err) {
+      const msg = formatUserError(err, "Failed to resume recording");
+      throw new Error(msg, { cause: err });
+    }
+  }, [workspaceGateway]);
+
+  const handleLoadAudioUrl = useCallback(
+    async (audioPath: string): Promise<string> => {
+      const cleanPath = audioPath.trim().replace(/^\/+/, "");
+      if (!cleanPath) {
+        throw new Error("Audio path is missing.");
+      }
+      const ext = (cleanPath.split(".").pop() ?? "flac").toLowerCase();
+      const mimeMap: Record<string, string> = {
+        flac: "audio/flac",
+        wav: "audio/wav",
+        mp3: "audio/mpeg",
+        ogg: "audio/ogg",
+        opus: "audio/ogg",
+        m4a: "audio/mp4",
+        aac: "audio/aac",
+        webm: "audio/webm",
+      };
+      const mime = mimeMap[ext] ?? "audio/flac";
+
+      if (typeof fetch === "function") {
+        try {
+          const res = await fetch(`/__mind_audio__?path=${encodeURIComponent(cleanPath)}`);
+          if (res.ok && res.headers.get("content-type")?.startsWith("audio/")) {
+            const buf = await res.arrayBuffer();
+            return URL.createObjectURL(new Blob([buf], { type: mime }));
+          }
+        } catch {
+          // Fall through to readAssetBase64 fallback.
+        }
+      }
+
+      if (!workspaceGateway?.readAssetBase64) {
+        throw new Error("Audio playback is unavailable.");
+      }
+      const b64 = await workspaceGateway.readAssetBase64(cleanPath);
+      return URL.createObjectURL(new Blob([base64ToArrayBuffer(b64)], { type: mime }));
+    },
+    [workspaceGateway],
+  );
+
+  const handleExportAudio = useCallback(
+    async (audioPath: string, format: string) => {
+      if (!workspaceGateway?.exportAudio || !gateway.saveFile) return;
+      const base = audioPath.split("/").pop() ?? "recording";
+      const stem = base.replace(/\.[^.]+$/, "");
+      const ext = format.toLowerCase();
+      const destPath = await gateway.saveFile(
+        `Export Audio as ${ext.toUpperCase()}`,
+        `${stem}.${ext}`,
+        "",
+        `${ext.toUpperCase()} Audio`,
+        `*.${ext}`,
+      );
+      if (!destPath) return;
+      await workspaceGateway.exportAudio(audioPath, destPath, ext);
+    },
+    [gateway, workspaceGateway],
+  );
 
   const handleTranscribeRecording = useCallback(
     async (audioPath: string, eventPath: string) => {
@@ -3060,6 +3260,11 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                 : "idle"
               : undefined
           }
+          recordingPaused={
+            isEventTab && recorderStatus.recording && recorderStatus.eventPath === tab.uri
+              ? Boolean(recorderStatus.paused)
+              : false
+          }
           recordingElapsedSeconds={
             isEventTab && recorderStatus.recording && recorderStatus.eventPath === tab.uri
               ? recorderStatus.elapsedSeconds
@@ -3076,6 +3281,19 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                 }
               : undefined
           }
+          onTogglePauseRecording={
+            isEventTab && workspaceGateway?.pauseRecording && workspaceGateway?.resumeRecording
+              ? async () => {
+                  if (recorderStatus.recording && recorderStatus.eventPath === tab.uri) {
+                    if (recorderStatus.paused) {
+                      await handleResumeRecording();
+                    } else {
+                      await handlePauseRecording();
+                    }
+                  }
+                }
+              : undefined
+          }
           onTranscribeRecording={
             isEventTab && workspaceGateway?.transcribeRecording
               ? (audioPath) => handleTranscribeRecording(audioPath, tab.uri)
@@ -3084,6 +3302,13 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
           onDeleteRecording={
             isEventTab && workspaceGateway?.deleteEventRecording
               ? (audioPath) => handleDeleteEventRecording(audioPath, tab.uri)
+              : undefined
+          }
+          audioExportFormats={audioExportFormats}
+          onLoadRecordingUrl={workspaceGateway?.readAssetBase64 ? handleLoadAudioUrl : undefined}
+          onExportRecording={
+            isEventTab && workspaceGateway?.exportAudio && gateway.saveFile
+              ? handleExportAudio
               : undefined
           }
           onSummarizeTranscript={
@@ -3223,8 +3448,14 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
       pluginRegistry,
       pluginSlashCommands,
       queueOpenUri,
+      audioExportFormats,
+      handleExportAudio,
+      handleLoadAudioUrl,
+      handlePauseRecording,
+      handleResumeRecording,
       recorderStatus.elapsedSeconds,
       recorderStatus.eventPath,
+      recorderStatus.paused,
       recorderStatus.recording,
       renderInlineEmbed,
       showLineNumbers,
@@ -3448,6 +3679,113 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             }}
           />
           <span>{backgroundActivity}</span>
+        </div>
+      )}
+      {silencePrompt?.active && (
+        <div
+          role="alertdialog"
+          aria-label="Recording silence check"
+          style={{
+            position: "fixed",
+            right: "16px",
+            bottom: "36px",
+            zIndex: 970,
+            background: "var(--bd-warning-bg, #2c251d)",
+            border: "1px solid var(--bd-warning-border, #5c4729)",
+            borderRadius: "8px",
+            padding: "12px 14px",
+            color: "var(--bd-text, #dcdfe4)",
+            fontSize: "12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+            maxWidth: "340px",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.4)",
+          }}
+        >
+          <div style={{ fontWeight: 600 }}>
+            No audio detected for {silencePrompt.silenceMinutes} min — stopping in{" "}
+            {silencePrompt.remainingSeconds}s
+          </div>
+          <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setSilencePrompt(null);
+                void workspaceGateway?.keepRecording?.().catch(() => {});
+              }}
+              style={{
+                background: "var(--bd-btn-primary-bg, #61afef)",
+                color: "var(--bd-btn-primary-text, #181a1f)",
+                border: "none",
+                borderRadius: "4px",
+                padding: "5px 10px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontSize: "12px",
+              }}
+            >
+              Keep Recording
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSilencePrompt(null);
+                void handleStopRecording();
+              }}
+              style={{
+                background: "var(--bd-bg-control, #2c313c)",
+                color: "var(--bd-text, #dcdfe4)",
+                border: "1px solid var(--bd-border-strong, #3e4451)",
+                borderRadius: "4px",
+                padding: "5px 10px",
+                cursor: "pointer",
+                fontSize: "12px",
+              }}
+            >
+              Stop Now
+            </button>
+          </div>
+        </div>
+      )}
+      {recorderAutoStopNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            right: "16px",
+            bottom: silencePrompt?.active ? "132px" : "36px",
+            zIndex: 965,
+            background: "var(--bd-bg-elevated, #21252b)",
+            border: "1px solid var(--bd-border-strong, #3e4451)",
+            borderRadius: "8px",
+            padding: "10px 12px",
+            color: "var(--bd-text, #dcdfe4)",
+            fontSize: "12px",
+            display: "flex",
+            alignItems: "center",
+            gap: "10px",
+            maxWidth: "360px",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+          }}
+        >
+          <span>{recorderAutoStopNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss recording notice"
+            onClick={() => setRecorderAutoStopNotice(null)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "var(--bd-text-muted, #9da5b4)",
+              cursor: "pointer",
+              fontSize: "12px",
+              padding: "2px 4px",
+            }}
+          >
+            Dismiss
+          </button>
         </div>
       )}
       {startupWarnings.length > 0 && (
@@ -3703,8 +4041,15 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
                   status={recorderStatus}
                   lastResult={lastRecordingResult}
                   transcript={lastTranscript}
+                  exportFormats={audioExportFormats}
                   onStart={handleStartRecording}
                   onStop={handleStopRecording}
+                  onPause={workspaceGateway.pauseRecording ? handlePauseRecording : undefined}
+                  onResume={workspaceGateway.resumeRecording ? handleResumeRecording : undefined}
+                  onExportAudio={
+                    workspaceGateway.exportAudio && gateway.saveFile ? handleExportAudio : undefined
+                  }
+                  onLoadAudioUrl={workspaceGateway.readAssetBase64 ? handleLoadAudioUrl : undefined}
                   onTranscribe={
                     workspaceGateway.transcribeRecording
                       ? handleTranscribeRecording
@@ -3884,6 +4229,113 @@ function resolveAssetTargetPath(rawTarget: string, files: ExplorerItem[]) {
             }}
           />
           <span>{backgroundActivity}</span>
+        </div>
+      )}
+      {silencePrompt?.active && (
+        <div
+          role="alertdialog"
+          aria-label="Recording silence check"
+          style={{
+            position: "fixed",
+            right: "16px",
+            bottom: "36px",
+            zIndex: 970,
+            background: "var(--bd-warning-bg, #2c251d)",
+            border: "1px solid var(--bd-warning-border, #5c4729)",
+            borderRadius: "8px",
+            padding: "12px 14px",
+            color: "var(--bd-text, #dcdfe4)",
+            fontSize: "12px",
+            display: "flex",
+            flexDirection: "column",
+            gap: "8px",
+            maxWidth: "340px",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.4)",
+          }}
+        >
+          <div style={{ fontWeight: 600 }}>
+            No audio detected for {silencePrompt.silenceMinutes} min — stopping in{" "}
+            {silencePrompt.remainingSeconds}s
+          </div>
+          <div style={{ display: "flex", gap: "8px", justifyContent: "flex-end" }}>
+            <button
+              type="button"
+              onClick={() => {
+                setSilencePrompt(null);
+                void workspaceGateway?.keepRecording?.().catch(() => {});
+              }}
+              style={{
+                background: "var(--bd-btn-primary-bg, #61afef)",
+                color: "var(--bd-btn-primary-text, #181a1f)",
+                border: "none",
+                borderRadius: "4px",
+                padding: "5px 10px",
+                fontWeight: 600,
+                cursor: "pointer",
+                fontSize: "12px",
+              }}
+            >
+              Keep Recording
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setSilencePrompt(null);
+                void handleStopRecording();
+              }}
+              style={{
+                background: "var(--bd-bg-control, #2c313c)",
+                color: "var(--bd-text, #dcdfe4)",
+                border: "1px solid var(--bd-border-strong, #3e4451)",
+                borderRadius: "4px",
+                padding: "5px 10px",
+                cursor: "pointer",
+                fontSize: "12px",
+              }}
+            >
+              Stop Now
+            </button>
+          </div>
+        </div>
+      )}
+      {recorderAutoStopNotice && (
+        <div
+          role="status"
+          aria-live="polite"
+          style={{
+            position: "fixed",
+            right: "16px",
+            bottom: silencePrompt?.active ? "132px" : "36px",
+            zIndex: 965,
+            background: "var(--bd-bg-elevated, #21252b)",
+            border: "1px solid var(--bd-border-strong, #3e4451)",
+            borderRadius: "8px",
+            padding: "10px 12px",
+            color: "var(--bd-text, #dcdfe4)",
+            fontSize: "12px",
+            display: "flex",
+            alignItems: "center",
+            gap: "10px",
+            maxWidth: "360px",
+            boxShadow: "0 8px 24px rgba(0, 0, 0, 0.35)",
+          }}
+        >
+          <span>{recorderAutoStopNotice}</span>
+          <button
+            type="button"
+            aria-label="Dismiss recording notice"
+            onClick={() => setRecorderAutoStopNotice(null)}
+            style={{
+              background: "transparent",
+              border: "none",
+              color: "var(--bd-text-muted, #9da5b4)",
+              cursor: "pointer",
+              fontSize: "12px",
+              padding: "2px 4px",
+            }}
+          >
+            Dismiss
+          </button>
         </div>
       )}
       {startupWarnings.length > 0 && (

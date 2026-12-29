@@ -88,7 +88,7 @@ function parseSheetRows(xml: string, sharedStrings: string[]): string[][] {
       while (cells.length < colIdx) cells.push("");
 
       const cellType = cellEl.getAttribute("t") ?? "";
-      let value = "";
+      let value: string;
       if (cellType === "inlineStr") {
         value = Array.from(cellEl.getElementsByTagName("t"))
           .map((t) => t.textContent ?? "")
@@ -180,7 +180,7 @@ export async function parseWorkbook(data: ArrayBuffer): Promise<Sheet[]> {
     try {
       sheets = await parseXlsx(data);
     } catch (err) {
-      throw new Error(`Could not read workbook: ${(err as Error).message}`);
+      throw new Error(`Could not read workbook: ${(err as Error).message}`, { cause: err });
     }
     if (sheets.length === 0) throw new Error("Could not read workbook: no sheets found");
     return sheets;

@@ -119,6 +119,14 @@ func (a *LocalWhisperAdapter) Transcribe(ctx context.Context, filename string, a
 	if ext == "" {
 		ext = ".wav"
 	}
+	if bytes.HasPrefix(audioBytes, []byte("fLaC")) {
+		wavBytes, decErr := decodeFLACToWAV(audioBytes)
+		if decErr != nil {
+			return TranscriptResult{}, fmt.Errorf("%w: %v", ErrTranscriptionFailed, decErr)
+		}
+		audioBytes = wavBytes
+		ext = ".wav"
+	}
 
 	tmpFile, err := os.CreateTemp("", "braindump-whisper-*"+ext)
 	if err != nil {

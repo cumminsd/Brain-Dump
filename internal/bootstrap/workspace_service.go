@@ -1140,6 +1140,30 @@ func (s *WorkspaceService) ReadHTMLAssetBytes(ctx context.Context, relPath strin
 	return active.FS.ReadFile(ctx, clean)
 }
 
+// ReadAudioAssetBytes reads a Mind-relative audio asset under assets/ for HTTP streaming/range playback.
+//
+//wails:ignore
+func (s *WorkspaceService) ReadAudioAssetBytes(ctx context.Context, relPath string) ([]byte, error) {
+	active, err := s.requireActiveMind(ctx)
+	if err != nil {
+		return nil, err
+	}
+	trimmed := strings.TrimSpace(strings.ReplaceAll(relPath, "\\", "/"))
+	clean := path.Clean(strings.TrimPrefix(trimmed, "/"))
+	if clean == "." || clean == "" || clean == ".." || strings.HasPrefix(clean, "../") {
+		return nil, ports.ErrPathOutsideMind
+	}
+	if !strings.HasPrefix(clean, "assets/") {
+		return nil, errors.New("only assets/ files may be read via ReadAudioAssetBytes")
+	}
+	switch strings.ToLower(path.Ext(clean)) {
+	case ".flac", ".wav", ".mp3", ".ogg", ".opus", ".m4a", ".aac", ".webm":
+	default:
+		return nil, fmt.Errorf("unsupported audio asset extension %q", path.Ext(clean))
+	}
+	return active.FS.ReadFile(ctx, clean)
+}
+
 // SetExternalFileOpenerFactory overrides the OS file opener factory (intended for DI tests).
 //
 //wails:ignore
@@ -1193,7 +1217,7 @@ func externalAppCategoryForExt(ext string) string {
 		return "powerpoint"
 	case ".png", ".jpg", ".jpeg", ".gif", ".webp":
 		return "images"
-	case ".opus", ".wav", ".mp3", ".m4a":
+	case ".opus", ".wav", ".mp3", ".m4a", ".flac":
 		return "audio"
 	case ".html", ".htm":
 		return "html"

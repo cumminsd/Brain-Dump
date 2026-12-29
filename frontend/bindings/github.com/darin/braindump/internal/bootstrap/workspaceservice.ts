@@ -202,6 +202,14 @@ export function ExecuteQueryBlock(code: string, language: string): $CancellableP
 }
 
 /**
+ * ExportAudio converts an audio recording inside assets/audio/ to targetFormat
+ * and writes it atomically to destPath.
+ */
+export function ExportAudio(audioRelPath: string, destPath: string, targetFormat: string): $CancellablePromise<void> {
+    return $Call.ByID(3894753600, audioRelPath, destPath, targetFormat);
+}
+
+/**
  * GetAISettings returns non-secret AI/STT settings for the active Mind.
  */
 export function GetAISettings(): $CancellablePromise<$models.AISettingsDTO> {
@@ -214,6 +222,14 @@ export function GetAISettings(): $CancellablePromise<$models.AISettingsDTO> {
  */
 export function GetAppSettings(): $CancellablePromise<config$0.AppSettings> {
     return $Call.ByID(3619265266);
+}
+
+/**
+ * GetAudioExportFormats returns audio export formats available on this host
+ * ("wav" always; "mp3", "ogg", "m4a" when ffmpeg is installed).
+ */
+export function GetAudioExportFormats(): $CancellablePromise<string[] | null> {
+    return $Call.ByID(3782014020);
 }
 
 /**
@@ -337,6 +353,13 @@ export function InvokePlugin(pluginID: string, fnName: string, payload: string):
 }
 
 /**
+ * KeepRecording acknowledges a silence prompt and keeps the active recording running.
+ */
+export function KeepRecording(): $CancellablePromise<void> {
+    return $Call.ByID(1754863768);
+}
+
+/**
  * ListAIProfiles returns all global AI provider configurations with HasSavedAPIKey populated.
  */
 export function ListAIProfiles(): $CancellablePromise<config$0.AIProfile[] | null> {
@@ -419,6 +442,13 @@ export function MoveFile(oldPath: string, newPath: string): $CancellablePromise<
  */
 export function OpenAssetInExternalApp(relPath: string): $CancellablePromise<void> {
     return $Call.ByID(3268148319, relPath);
+}
+
+/**
+ * PauseRecording temporarily pauses the active recording without finalizing the file.
+ */
+export function PauseRecording(): $CancellablePromise<recorder$0.RecordingStatus> {
+    return $Call.ByID(2564738017);
 }
 
 /**
@@ -538,6 +568,13 @@ export function RestoreFileHistory(relPath: string, snapshotID: string): $Cancel
  */
 export function RestoreFromTrash(trashID: string): $CancellablePromise<string> {
     return $Call.ByID(967041036, trashID);
+}
+
+/**
+ * ResumeRecording resumes a paused recording.
+ */
+export function ResumeRecording(): $CancellablePromise<recorder$0.RecordingStatus> {
+    return $Call.ByID(3461026014);
 }
 
 /**

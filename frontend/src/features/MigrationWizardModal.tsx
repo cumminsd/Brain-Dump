@@ -213,7 +213,7 @@ export function MigrationWizardModal({
         style={{
           display: "flex",
           flexDirection: "column",
-          width: "min(960px, 94vw)",
+          width: "960px",
           height: step === 1 ? "auto" : "min(760px, 90vh)",
           minWidth: "420px",
           minHeight: "320px",

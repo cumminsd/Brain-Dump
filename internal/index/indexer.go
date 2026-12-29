@@ -516,80 +516,80 @@ func (idx *Indexer) indexAll(ctx context.Context, force bool) (*IndexStats, erro
 
 	if force || hasPrepared || hasStale {
 		err = idx.store.withWriteTx(ctx, func(tx *sql.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT path FROM files`)
-		if err != nil {
-			return err
-		}
-		var stalePaths []string
-		for rows.Next() {
-			var p string
-			if err := rows.Scan(&p); err != nil {
-				_ = rows.Close()
+			rows, err := tx.QueryContext(ctx, `SELECT path FROM files`)
+			if err != nil {
 				return err
 			}
-			if !presentOnDisk[p] {
-				stalePaths = append(stalePaths, p)
-			}
-		}
-		if err := rows.Close(); err != nil {
-			return err
-		}
-
-		stmts, closeStmts, err := prepareTxStmts(ctx, tx)
-		if err != nil {
-			return err
-		}
-		defer closeStmts()
-
-		for _, stale := range stalePaths {
-			if _, err := stmts.delFile.ExecContext(ctx, stale); err != nil {
-				return err
-			}
-			if _, err := stmts.delFTS.ExecContext(ctx, stale); err != nil {
-				return err
-			}
-			stats.FilesRemoved++
-		}
-
-		for _, item := range results {
-			if item == nil {
-				continue
-			}
-			if item.diagnostic != nil {
-				alerts = append(alerts, *item.diagnostic)
-				stats.Diagnostics++
-				if _, err := stmts.delFile.ExecContext(ctx, item.path); err != nil {
+			var stalePaths []string
+			for rows.Next() {
+				var p string
+				if err := rows.Scan(&p); err != nil {
+					_ = rows.Close()
 					return err
 				}
-				if _, err := stmts.delFTS.ExecContext(ctx, item.path); err != nil {
-					return err
+				if !presentOnDisk[p] {
+					stalePaths = append(stalePaths, p)
 				}
-				continue
 			}
-
-			if err := writePreparedItem(ctx, stmts, item); err != nil {
+			if err := rows.Close(); err != nil {
 				return err
 			}
 
-			stats.FilesIndexed++
-			switch item.kind {
-			case KindNote:
-				stats.NotesCount++
-			case KindEvent:
-				stats.EventsCount++
-			case KindAsset:
-				stats.AssetsCount++
+			stmts, closeStmts, err := prepareTxStmts(ctx, tx)
+			if err != nil {
+				return err
 			}
-			if item.doc != nil {
-				stats.LinksCount += len(item.doc.Links)
-				stats.TodosCount += len(item.doc.Todos)
+			defer closeStmts()
+
+			for _, stale := range stalePaths {
+				if _, err := stmts.delFile.ExecContext(ctx, stale); err != nil {
+					return err
+				}
+				if _, err := stmts.delFTS.ExecContext(ctx, stale); err != nil {
+					return err
+				}
+				stats.FilesRemoved++
 			}
+
+			for _, item := range results {
+				if item == nil {
+					continue
+				}
+				if item.diagnostic != nil {
+					alerts = append(alerts, *item.diagnostic)
+					stats.Diagnostics++
+					if _, err := stmts.delFile.ExecContext(ctx, item.path); err != nil {
+						return err
+					}
+					if _, err := stmts.delFTS.ExecContext(ctx, item.path); err != nil {
+						return err
+					}
+					continue
+				}
+
+				if err := writePreparedItem(ctx, stmts, item); err != nil {
+					return err
+				}
+
+				stats.FilesIndexed++
+				switch item.kind {
+				case KindNote:
+					stats.NotesCount++
+				case KindEvent:
+					stats.EventsCount++
+				case KindAsset:
+					stats.AssetsCount++
+				}
+				if item.doc != nil {
+					stats.LinksCount += len(item.doc.Links)
+					stats.TodosCount += len(item.doc.Todos)
+				}
+			}
+			return nil
+		})
+		if err != nil {
+			return nil, err
 		}
-		return nil
-	})
-	if err != nil {
-		return nil, err
-	}
 	}
 
 	for _, alert := range alerts {

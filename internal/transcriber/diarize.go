@@ -9,9 +9,9 @@ import (
 )
 
 const (
-	minChannelRMS          = 5.0
-	speakerClusterThresh   = 0.35
-	maxLocalSpeakers       = 6
+	minChannelRMS        = 5.0
+	speakerClusterThresh = 0.35
+	maxLocalSpeakers     = 6
 )
 
 type stereoSplitResult struct {

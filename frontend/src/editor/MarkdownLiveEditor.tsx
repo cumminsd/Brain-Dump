@@ -128,10 +128,15 @@ export interface MarkdownLiveEditorProps {
   onPrint?: (linkedEvents: LinkedEventEntry[]) => void;
   isEvent?: boolean;
   recordingState?: "idle" | "this-event" | "other-event";
+  recordingPaused?: boolean;
   recordingElapsedSeconds?: number;
   onToggleRecording?: () => Promise<void> | void;
+  onTogglePauseRecording?: () => Promise<void> | void;
   onTranscribeRecording?: (audioPath: string) => Promise<void> | void;
   onDeleteRecording?: (audioPath: string) => Promise<void> | void;
+  onExportRecording?: (audioPath: string, format: string) => Promise<void> | void;
+  onLoadRecordingUrl?: (audioPath: string) => Promise<string>;
+  audioExportFormats?: string[];
   onSummarizeTranscript?: (transcriptText: string) => Promise<void> | void;
   onRenameTranscriptSpeaker?: (oldName: string, newName: string) => void;
   eventCategory?: string;
@@ -531,6 +536,8 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
     const [recordingBusy, setRecordingBusy] = useState(false);
     const [transcribingPath, setTranscribingPath] = useState<string | null>(null);
     const [deletingPath, setDeletingPath] = useState<string | null>(null);
+    const [playbackUrls, setPlaybackUrls] = useState<Record<string, string>>({});
+    const [loadingPlaybackPath, setLoadingPlaybackPath] = useState<string | null>(null);
     const [recordingActionError, setRecordingActionError] = useState<string | null>(null);
     const [summarizingTranscript, setSummarizingTranscript] = useState(false);
     const [summarizeError, setSummarizeError] = useState<string | null>(null);
@@ -1432,62 +1439,104 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
             </button>
           )}
           {props.isEvent && props.onToggleRecording && (
-            <button
-              type="button"
-              aria-label={props.recordingState === "this-event" ? "Stop Recording" : "Start Recording"}
-              title={
-                props.recordingState === "this-event"
-                  ? "Stop Recording"
-                  : props.recordingState === "other-event"
-                    ? "Recording active on another event"
-                    : "Record Mic + Speaker"
-              }
-              disabled={recordingBusy || props.recordingState === "other-event"}
-              onClick={() => {
-                if (!props.onToggleRecording || recordingBusy) return;
-                setRecordingActionError(null);
-                setRecordingBusy(true);
-                Promise.resolve(props.onToggleRecording())
-                  .catch((err: unknown) => {
-                    setRecordingActionError(err instanceof Error ? err.message : String(err));
-                  })
-                  .finally(() => {
-                    setRecordingBusy(false);
-                  });
-              }}
-              style={{
-                background:
-                  props.recordingState === "this-event"
-                    ? "rgba(224, 108, 117, 0.18)"
-                    : "transparent",
-                border:
-                  props.recordingState === "this-event"
-                    ? "1px solid var(--bd-danger-text, #e06c75)"
-                    : "none",
-                borderRadius: "4px",
-                color:
-                  props.recordingState === "this-event"
-                    ? "var(--bd-danger-text, #e06c75)"
-                    : "var(--bd-text-muted, #9da5b4)",
-                cursor:
-                  recordingBusy || props.recordingState === "other-event"
-                    ? "not-allowed"
-                    : "pointer",
-                display: "inline-flex",
-                alignItems: "center",
-                gap: "4px",
-                padding: props.recordingState === "this-event" ? "2px 6px" : "0",
-                fontSize: "11px",
-                fontVariantNumeric: "tabular-nums",
-                lineHeight: 1,
-                opacity: props.recordingState === "other-event" ? 0.45 : 1,
-              }}
-            >
-              <ThemeIcon name="recorder" size={14} />
-              {props.recordingState === "this-event" && (
-                <span>Stop ({formatDuration(props.recordingElapsedSeconds ?? 0)})</span>
+            <>
+              {props.recordingState === "this-event" && props.onTogglePauseRecording && (
+                <button
+                  type="button"
+                  aria-label={props.recordingPaused ? "Resume Recording" : "Pause Recording"}
+                  title={props.recordingPaused ? "Resume Recording" : "Pause Recording"}
+                  disabled={recordingBusy}
+                  onClick={() => {
+                    if (!props.onTogglePauseRecording || recordingBusy) return;
+                    setRecordingActionError(null);
+                    setRecordingBusy(true);
+                    Promise.resolve(props.onTogglePauseRecording())
+                      .catch((err: unknown) => {
+                        setRecordingActionError(err instanceof Error ? err.message : String(err));
+                      })
+                      .finally(() => {
+                        setRecordingBusy(false);
+                      });
+                  }}
+                  style={{
+                    background: props.recordingPaused
+                      ? "rgba(229, 192, 123, 0.18)"
+                      : "transparent",
+                    border: "1px solid var(--bd-border-strong, #3e4451)",
+                    borderRadius: "4px",
+                    color: props.recordingPaused
+                      ? "var(--bd-warning-text, #e5c07b)"
+                      : "var(--bd-text-muted, #9da5b4)",
+                    cursor: recordingBusy ? "not-allowed" : "pointer",
+                    display: "inline-flex",
+                    alignItems: "center",
+                    gap: "4px",
+                    padding: "2px 6px",
+                    fontSize: "11px",
+                    lineHeight: 1,
+                  }}
+                >
+                  <ThemeIcon name={props.recordingPaused ? "play" : "pause"} size={12} />
+                  <span>{props.recordingPaused ? "Resume" : "Pause"}</span>
+                </button>
               )}
-            </button>
+              <button
+                type="button"
+                aria-label={props.recordingState === "this-event" ? "Stop Recording" : "Start Recording"}
+                title={
+                  props.recordingState === "this-event"
+                    ? "Stop Recording"
+                    : props.recordingState === "other-event"
+                      ? "Recording active on another event"
+                      : "Record Mic + Speaker"
+                }
+                disabled={recordingBusy || props.recordingState === "other-event"}
+                onClick={() => {
+                  if (!props.onToggleRecording || recordingBusy) return;
+                  setRecordingActionError(null);
+                  setRecordingBusy(true);
+                  Promise.resolve(props.onToggleRecording())
+                    .catch((err: unknown) => {
+                      setRecordingActionError(err instanceof Error ? err.message : String(err));
+                    })
+                    .finally(() => {
+                      setRecordingBusy(false);
+                    });
+                }}
+                style={{
+                  background:
+                    props.recordingState === "this-event"
+                      ? "rgba(224, 108, 117, 0.18)"
+                      : "transparent",
+                  border:
+                    props.recordingState === "this-event"
+                      ? "1px solid var(--bd-danger-text, #e06c75)"
+                      : "none",
+                  borderRadius: "4px",
+                  color:
+                    props.recordingState === "this-event"
+                      ? "var(--bd-danger-text, #e06c75)"
+                      : "var(--bd-text-muted, #9da5b4)",
+                  cursor:
+                    recordingBusy || props.recordingState === "other-event"
+                      ? "not-allowed"
+                      : "pointer",
+                  display: "inline-flex",
+                  alignItems: "center",
+                  gap: "4px",
+                  padding: props.recordingState === "this-event" ? "2px 6px" : "0",
+                  fontSize: "11px",
+                  fontVariantNumeric: "tabular-nums",
+                  lineHeight: 1,
+                  opacity: props.recordingState === "other-event" ? 0.45 : 1,
+                }}
+              >
+                <ThemeIcon name="recorder" size={14} />
+                {props.recordingState === "this-event" && (
+                  <span>Stop ({formatDuration(props.recordingElapsedSeconds ?? 0)})</span>
+                )}
+              </button>
+            </>
           )}
           {props.isEvent && props.onChangeEventCategory && (
             <EventCategorySelect
@@ -1645,10 +1694,12 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                       const label = audioPath.split("/").pop() ?? audioPath;
                       const isTranscribing = transcribingPath === audioPath;
                       const isDeleting = deletingPath === audioPath;
+                      const isLoadingPlay = loadingPlaybackPath === audioPath;
+                      const playbackSrc = playbackUrls[audioPath];
                       const busy = transcribingPath !== null || deletingPath !== null;
                       return (
+                        <div key={audioPath} style={{ display: "flex", flexDirection: "column", gap: "6px" }}>
                         <div
-                          key={audioPath}
                           style={{
                             display: "flex",
                             alignItems: "center",
@@ -1660,6 +1711,45 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                             {label}
                           </span>
                           <div style={{ display: "inline-flex", alignItems: "center", gap: "6px", flexShrink: 0 }}>
+                            {props.onLoadRecordingUrl && (
+                              <button
+                                type="button"
+                                className="bd-btn"
+                                aria-label={playbackSrc ? `Hide player for ${label}` : `Play ${label}`}
+                                disabled={busy || isLoadingPlay}
+                                style={{ display: "inline-flex", alignItems: "center", gap: "4px" }}
+                                onClick={() => {
+                                  if (playbackSrc) {
+                                    if (playbackSrc.startsWith("blob:") && typeof URL.revokeObjectURL === "function") {
+                                      URL.revokeObjectURL(playbackSrc);
+                                    }
+                                    setPlaybackUrls((prev) => {
+                                      const next = { ...prev };
+                                      delete next[audioPath];
+                                      return next;
+                                    });
+                                    return;
+                                  }
+                                  setRecordingActionError(null);
+                                  setLoadingPlaybackPath(audioPath);
+                                  Promise.resolve(props.onLoadRecordingUrl?.(audioPath))
+                                    .then((url) => {
+                                      if (url) {
+                                        setPlaybackUrls((prev) => ({ ...prev, [audioPath]: url }));
+                                      }
+                                    })
+                                    .catch((err: unknown) => {
+                                      setRecordingActionError(err instanceof Error ? err.message : String(err));
+                                    })
+                                    .finally(() => {
+                                      setLoadingPlaybackPath(null);
+                                    });
+                                }}
+                              >
+                                <ThemeIcon name="play" size={12} />
+                                <span>{isLoadingPlay ? "Loading..." : playbackSrc ? "Hide" : "Play"}</span>
+                              </button>
+                            )}
                             {props.onTranscribeRecording && (
                               <button
                                 type="button"
@@ -1679,6 +1769,34 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                               >
                                 {isTranscribing ? "Transcribing..." : "Transcribe"}
                               </button>
+                            )}
+                            {props.onExportRecording && (
+                              <select
+                                aria-label={`Export ${label} as`}
+                                className="bd-btn"
+                                value=""
+                                disabled={busy}
+                                style={{ width: "auto" }}
+                                onChange={(e) => {
+                                  const fmt = e.target.value;
+                                  if (!fmt) return;
+                                  setRecordingActionError(null);
+                                  Promise.resolve(props.onExportRecording?.(audioPath, fmt)).catch(
+                                    (err: unknown) => {
+                                      setRecordingActionError(
+                                        err instanceof Error ? err.message : String(err),
+                                      );
+                                    },
+                                  );
+                                }}
+                              >
+                                <option value="">Export As...</option>
+                                {(props.audioExportFormats ?? ["wav"]).map((fmt) => (
+                                  <option key={fmt} value={fmt}>
+                                    {fmt.toUpperCase()} (.{fmt})
+                                  </option>
+                                ))}
+                              </select>
                             )}
                             {props.onDeleteRecording && (
                               <button
@@ -1710,6 +1828,23 @@ export const MarkdownLiveEditor = forwardRef<MarkdownLiveEditorHandle, MarkdownL
                               </button>
                             )}
                           </div>
+                        </div>
+                        {playbackSrc && (
+                          <audio
+                            aria-label={`Playback ${label}`}
+                            controls
+                            autoPlay
+                            src={playbackSrc}
+                            onError={(e) => {
+                              const mediaErr = e.currentTarget.error;
+                              const detail = mediaErr
+                                ? ` (code ${mediaErr.code}${mediaErr.message ? `: ${mediaErr.message}` : ""})`
+                                : "";
+                              setRecordingActionError(`Failed to play audio recording${detail}.`);
+                            }}
+                            style={{ width: "100%", height: "32px" }}
+                          />
+                        )}
                         </div>
                       );
                     })}
